@@ -158,6 +158,7 @@
 @media (prefers-color-scheme: dark) {
   .setting-line { border-color: rgba(244, 238, 226, .2); }
   .field-label { color: #F4EEE2; }
+  .section-hint { color: #C7C0B3; }
   .weather-preview-box { background: #131921; border-color: #F4EEE2; }
   .city-result-check { background: #2E6150; color: #F4EEE2; }
   .icon-weather {

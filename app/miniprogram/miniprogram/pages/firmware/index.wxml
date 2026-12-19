@@ -415,6 +415,7 @@
           {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : resetBusy ? '正在恢复出厂，请勿重复操作' : wifiBusy ? '正在修改 Wi-Fi 或待机设置' : '相框正在执行其他任务'}}
         </view>
         <button class="task-bar tone-coral" bindtap="confirmFactoryReset" disabled="{{diskBusy || resetBusy || busy || wifiBusy}}">
+          <view class="check-circle solid"><view class="line-icon sm icon-reset"></view></view>
           <view class="task-content">
             <view class="task-meta">{{resetBusy ? '请勿重复提交或关闭小程序' : '下一步核对目标相框'}}</view>
             <view class="task-title">{{resetBusy ? '正在恢复出厂…' : '继续恢复出厂'}}</view>

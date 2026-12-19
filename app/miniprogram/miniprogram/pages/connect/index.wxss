@@ -160,6 +160,11 @@
     color: #C7C0B3;
   }
 
+  .live-mat {
+    border-color: #F4EEE2;
+    background: #131921;
+  }
+
   .wifi-status {
     border-color: #F4EEE2;
     background: #24313D;

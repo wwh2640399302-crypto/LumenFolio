@@ -371,6 +371,10 @@
     color: #AFA89C;
   }
 
+  .section-hint {
+    color: #C7C0B3;
+  }
+
   .preview-progress-shell {
     border-color: #F4EEE2;
     background: #1B242E;
