@@ -72,6 +72,27 @@ function cancelCover(page) {
 /** 复用已核验且未超时的局域网会话，失败时沿用主通道。首页不主动拉起无线网络。 */
 async function fetchCover(session, id, signal) {
   const query = { source: "sd", id, scale: "20", format: "lth3" }
+  let channel = session
+  if (typeof session.transport === "function") {
+    try {
+      channel = await session.transport(true)
+    } catch (error) {
+      if (signal.aborted || session.closed) throw error
+    }
+  }
+  if (signal.aborted) return
+  if (channel && channel !== session && channel.link) {
+    try {
+      const response = await channel.link.request("GET", "/frame/thumb", { query, timeout: 12000, signal })
+      if (response.status === 200) session.lastLanOkAt = Date.now()
+      return response
+    } catch (error) {
+      if (signal.aborted || error.cancelled || session.closed || channel !== session.lanSession) throw error
+      session.lanSession = null
+      session.lastLanOkAt = 0
+      session.setWifiWarmState("idle")
+    }
+  }
   const lan = session.lanSession
   if (lan && !lan.closed && lan.identity === session.identity &&
       Date.now() - session.lastLanOkAt < session.lanIdleWindowMs()) {

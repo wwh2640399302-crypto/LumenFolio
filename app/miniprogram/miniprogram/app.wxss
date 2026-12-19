@@ -192,7 +192,7 @@ page {
   justify-content: space-between;
   min-height: 256rpx;
   padding: 28rpx;
-  border-radius: 30rpx;
+  border-radius: 40rpx;
   border: 4rpx solid #161616;
   background: #FFFDF8;
   color: #161616;
@@ -230,6 +230,11 @@ page {
   gap: 12rpx;
 }
 
+.bento-tile .line-icon {
+  width: 68rpx;
+  height: 68rpx;
+}
+
 .bento-tag {
   padding: 4rpx 16rpx;
   border-radius: 999rpx;
@@ -256,7 +261,7 @@ page {
 }
 
 .bento-name {
-  font-size: 34rpx;
+  font-size: 36rpx;
   font-weight: 800;
   line-height: 1.24;
   color: #161616;
@@ -283,10 +288,10 @@ page {
   align-items: center;
   gap: 22rpx;
   width: 100% !important;
-  min-height: 124rpx;
+  min-height: 138rpx;
   padding: 22rpx 28rpx !important;
   margin: 0 !important;
-  border-radius: 26rpx;
+  border-radius: 999rpx;
   border: 4rpx solid #161616;
   background: #FFFDF8;
   color: #161616;
@@ -294,6 +299,10 @@ page {
   line-height: 1.35;
   transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.2s ease, background-color 0.24s ease;
   animation: cardRise 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+button.task-bar {
+  border-radius: 999rpx;
 }
 
 .task-list .task-bar:nth-child(2) {
@@ -362,13 +371,23 @@ page {
 
 .task-pill {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   padding: 6rpx 18rpx;
   border-radius: 999rpx;
   border: 3rpx solid #161616;
   background: rgba(255, 253, 248, 0.9);
   font-size: 22rpx;
   font-weight: 800;
+  line-height: 1.2;
   color: #161616;
+}
+
+.setting-trigger .task-pill {
+  min-width: 96rpx;
+  padding: 4rpx 8rpx;
+  font-size: 20rpx;
 }
 
 /* ───────────── 通用线稿容器卡片与表单控件 ───────────── */
@@ -376,7 +395,7 @@ page {
 .panel-card {
   box-sizing: border-box;
   padding: 30rpx;
-  border-radius: 30rpx;
+  border-radius: 40rpx;
   background: #FFFDF8;
   border: 4rpx solid #161616;
   animation: cardRise 0.42s cubic-bezier(0.22, 1, 0.36, 1) 0.12s both;
@@ -398,14 +417,89 @@ page {
 .field {
   box-sizing: border-box;
   width: 100%;
-  height: 112rpx;
+  height: 96rpx;
   padding: 0 30rpx;
-  border-radius: 22rpx;
+  border-radius: 30rpx;
   background: #F7F5EE;
   border: 4rpx solid #161616;
-  font-size: 32rpx;
-  font-weight: 600;
+  font-size: 30rpx;
+  font-weight: 700;
   color: #161616;
+}
+
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10rpx;
+}
+
+.field-label {
+  padding-left: 12rpx;
+  font-size: 29rpx;
+  font-weight: 800;
+  color: #161616;
+}
+
+.capsule-field {
+  height: 96rpx;
+  padding: 0 32rpx;
+  border-radius: 30rpx;
+}
+
+.capsule-value {
+  font-size: 30rpx;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.loading-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14rpx;
+  padding: 28rpx 0;
+}
+
+.loading-bar-shell {
+  box-sizing: border-box;
+  width: 420rpx;
+  max-width: 100%;
+  padding: 10rpx 12rpx;
+  border-radius: 999rpx;
+  border: 4rpx solid #161616;
+  background: #FFFDF8;
+}
+
+.loading-bar-track {
+  width: 100%;
+  height: 18rpx;
+  border-radius: 999rpx;
+  background: #E8E3D5;
+  overflow: hidden;
+}
+
+.loading-bar-fill {
+  width: 38%;
+  height: 100%;
+  border-radius: 999rpx;
+  background: #161616;
+  animation: loadingBar 1.15s ease-in-out infinite;
+}
+
+.loading-text {
+  font-size: 28rpx;
+  font-weight: 700;
+  line-height: 1.4;
+  color: #161616;
+  text-align: center;
+}
+
+@keyframes loadingBar {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(270%); }
 }
 
 button {
@@ -414,7 +508,7 @@ button {
   width: 100%;
   min-height: 0;
   padding: 0 24rpx;
-  border-radius: 24rpx;
+  border-radius: 999rpx;
   font-size: 30rpx;
   font-weight: 800;
   line-height: 88rpx;
@@ -513,7 +607,7 @@ button[disabled] {
 .error {
   box-sizing: border-box;
   padding: 20rpx 24rpx;
-  border-radius: 22rpx;
+  border-radius: 30rpx;
   border: 4rpx solid #161616;
   background: #F8BDBD;
   color: #161616;
@@ -526,7 +620,7 @@ button[disabled] {
 .notice-banner {
   box-sizing: border-box;
   padding: 20rpx 24rpx;
-  border-radius: 22rpx;
+  border-radius: 30rpx;
   border: 4rpx solid #161616;
   background: #FAE69B;
   color: #161616;

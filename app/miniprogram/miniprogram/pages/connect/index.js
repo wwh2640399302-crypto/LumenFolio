@@ -76,8 +76,12 @@ Page({
       this.unsubscribe = workspace.subscribe((session) => {
         if (this.owner === session) {
           if (session) {
-            const currentLabel = session.label()
-            if (currentLabel !== this.data.currentLabel) this.setData({ currentLabel })
+            this.setData({
+              connected: true,
+              busy: false,
+              currentKind: session.link.kind,
+              currentLabel: session.label(),
+            })
           }
           return
         }
@@ -158,7 +162,7 @@ Page({
           }
           workspace.open(next)
           if (this.hidden) return
-          this.setData({ connected: true, currentKind: next.link.kind, currentLabel: next.label(), step: "", message: "" })
+          this.setData({ connected: true, busy: false, currentKind: next.link.kind, currentLabel: next.label(), step: "", message: "" })
           if (next.link.kind === "bluetooth") this.loadDeviceWifi()
           wx.showToast({ title: "相框已连接" })
           return
@@ -466,7 +470,7 @@ Page({
       const paired = session
       workspace.open(paired)
       session = null
-      this.setData({ step: "", connected: true, currentKind: "bluetooth", currentLabel: paired.label(), hasHistory: true, keyboardBottom: 0 })
+      this.setData({ step: "", connected: true, busy: false, currentKind: "bluetooth", currentLabel: paired.label(), hasHistory: true, keyboardBottom: 0 })
       const wifi = await this.loadDeviceWifi()
       if (this.hidden || pick !== this.pick || workspace.current() !== paired) return
       if (wifi && wifi.configured === false) {
@@ -581,7 +585,10 @@ Page({
 
   locateCurrent() {
     const session = workspace.current()
-    if (!session) return this.data.liveImage ? this.enlargeCurrent() : this.openConnect()
+    if (this.data.liveImage) return this.enlargeCurrent()
+    if (this.data.coverLoading) return
+    if (this.data.coverRetry) return this.retryCover()
+    if (!session) return this.openConnect()
     if (!this.data.diskBusy) session.focusFrame = this.data.livePending || this.data.liveCurrent
     this.openQuickGallery()
   },

@@ -7,8 +7,6 @@
       <view class="hero-subtitle">六色电子纸相框 · 自动选择传输方式</view>
     </view>
   </view>
-  <view class="lock-reason" wx:if="{{busy}}">正在连接或切换相框，请稍候</view>
-
   <view wx:if="{{connected || hasLast}}" class="task-bar live-card {{diskBusy ? 'disk-notice' : 'tone-mint'}}" bindtap="locateCurrent">
     <view class="live-mat" wx:if="{{!diskBusy}}">
       <image wx:if="{{liveImage}}" data-path="{{liveImage}}" class="live-photo" src="{{liveImage}}" mode="aspectFit" catchtap="enlargeCurrent" binderror="coverError" />
@@ -16,8 +14,8 @@
         <view class="line-icon icon-refresh"></view>
         <text>点按重试</text>
       </view>
-      <view wx:elif="{{coverLoading}}" class="cover-placeholder">
-        <view class="line-icon icon-refresh"></view>
+      <view wx:elif="{{coverLoading}}" class="cover-placeholder" catchtap="noop">
+        <view class="loading-bar-shell live-loading"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
         <text>加载预览</text>
       </view>
       <view wx:else class="line-icon icon-crop"></view>
@@ -57,7 +55,6 @@
     <view class="bento-tile tone-blue {{step === 'connect' || step === 'bluetooth' || step === 'wifi' ? 'active-tile' : ''}}" hover-class="tap-pressed" hover-stay-time="110" bindtap="openConnect">
       <view class="bento-top">
         <view class="line-icon icon-link"></view>
-        <view class="bento-tag">自动</view>
       </view>
       <view class="bento-body">
         <view class="bento-time">蓝牙 · Wi-Fi</view>
@@ -68,7 +65,6 @@
     <navigator class="bento-tile tone-mint" hover-class="tap-pressed" hover-stay-time="110" url="/pages/widgets/index" open-type="switchTab">
       <view class="bento-top">
         <view class="line-icon icon-widgets"></view>
-        <view class="bento-tag">画报</view>
       </view>
       <view class="bento-body">
         <view class="bento-time">天气、日历与更多</view>
@@ -79,7 +75,6 @@
     <view class="bento-tile tone-yellow" hover-class="tap-pressed" hover-stay-time="110" bindtap="{{connected ? 'resumeCurrent' : 'enterOffline'}}">
       <view class="bento-top">
         <view class="line-icon icon-crop"></view>
-        <view class="bento-tag">{{connected ? '照片' : '本地'}}</view>
       </view>
       <view class="bento-body">
         <view class="bento-time">{{connected ? '裁剪与六色预览' : '无需连接相框'}}</view>
@@ -90,7 +85,6 @@
     <view class="bento-tile tone-coral" hover-class="tap-pressed" hover-stay-time="110" bindtap="openQuickGallery">
       <view class="bento-top">
         <view class="line-icon icon-sparkles"></view>
-        <view class="bento-tag">图库</view>
       </view>
       <view class="bento-body">
         <view class="bento-time">{{connected ? '查看或切换画面' : 'SD 卡画面'}}</view>
@@ -102,8 +96,6 @@
   <view class="sheet-mask" wx:if="{{step}}" catchtap="closeSheet" catchtouchmove="noop">
     <view class="sheet-panel stack {{keyboardBottom ? 'keyboard-open' : ''}}" style="{{keyboardBottom ? 'padding-bottom:' + keyboardBottom + 'px' : ''}}" catchtap="noop">
       <view class="sheet-handle"></view>
-      <view class="lock-reason" wx:if="{{busy}}">正在连接或切换相框，请稍候</view>
-
       <block wx:if="{{step === 'connect'}}">
         <view class="row-between">
           <view class="row">
@@ -115,7 +107,7 @@
           </button>
         </view>
         <view class="muted">长按相框重刷键 2 秒，白灯慢闪时选择「配对新相框」。请按手机提示完成蓝牙配对。</view>
-        <button class="task-bar tone-mint" wx:if="{{hasHistory && !connected}}" bindtap="quickConnect" disabled="{{busy}}">
+        <button class="task-bar tone-mint quick-connect" wx:if="{{hasHistory && !connected}}" bindtap="quickConnect" disabled="{{busy}}">
           <view class="check-circle solid">
             <view class="line-icon sm icon-link"></view>
           </view>
@@ -123,7 +115,6 @@
             <view class="task-meta">优先蓝牙重连或局域网恢复</view>
             <view class="task-title">{{busy ? '正在连接…' : '自动连接上次相框'}}</view>
           </view>
-          <view class="task-pill">自动</view>
         </button>
         <button class="task-bar tone-blue" data-step="bluetooth" bindtap="choose" disabled="{{busy}}">
           <view class="check-circle solid">

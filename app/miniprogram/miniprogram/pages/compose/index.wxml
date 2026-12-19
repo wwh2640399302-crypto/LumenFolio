@@ -14,7 +14,6 @@
     <view class="bento-tile compact tone-mint {{busy ? 'is-disabled' : ''}}" hover-class="tap-pressed" hover-stay-time="110" bindtap="choosePicture">
       <view class="bento-top">
         <view class="line-icon icon-folder"></view>
-        <view class="bento-tag">选图</view>
       </view>
       <view class="bento-body">
         <view class="bento-time">{{picture ? '点击更换照片' : '从手机相册选择'}}</view>
@@ -25,7 +24,6 @@
     <view class="bento-tile compact {{previewMode ? 'tone-blue' : 'tone-yellow'}} {{busy ? 'is-disabled' : ''}}" hover-class="tap-pressed" hover-stay-time="110" bindtap="toggleMode">
       <view class="bento-top">
         <view class="line-icon icon-palette"></view>
-        <view class="bento-tag">视图</view>
       </view>
       <view class="bento-body">
         <view class="bento-time">{{picture ? '点击切换画布模式' : '载入后可预览'}}</view>

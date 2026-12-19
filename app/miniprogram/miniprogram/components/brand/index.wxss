@@ -12,7 +12,7 @@
   justify-content: center;
   background: #FFFDF8;
   border: 4rpx solid #161616;
-  border-radius: 22rpx;
+  border-radius: 30rpx;
   box-shadow: 0 4rpx 0 #161616;
 }
 
@@ -42,7 +42,7 @@
 .icon .icon-frame {
   width: 64rpx;
   height: 64rpx;
-  border-radius: 18rpx;
+  border-radius: 24rpx;
 }
 
 .icon .icon {
@@ -89,7 +89,7 @@
 .hero .icon-frame {
   width: 112rpx;
   height: 112rpx;
-  border-radius: 28rpx;
+  border-radius: 36rpx;
 }
 
 .hero .icon {

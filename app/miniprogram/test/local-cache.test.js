@@ -108,3 +108,43 @@ test("同一恢复出厂次数重连或重新编译不会重复清空缓存", ()
   assert.deepEqual(storage["lf-gallery-v1:aa:bb:cc:dd:ee:00"], { pictures: [{ id: "new.bin" }] })
   assert.equal(storage["lumenfolio-reset-epoch-aa:bb:cc:dd:ee:00"], 1)
 })
+
+test("Wi-Fi 上传遇到本地文件配额时清理预览缓存并重试", async () => {
+  const files = ["frame-thumb-1-2.bmp", "keep.txt"]
+  const removed = []
+  let writes = 0
+  global.wx = {
+    env: { USER_DATA_PATH: "/user" },
+    getFileSystemManager: () => ({
+      readdirSync: () => files.slice(),
+      unlinkSync: (path) => {
+        removed.push(path)
+        const name = path.split("/").pop()
+        const index = files.indexOf(name)
+        if (index >= 0) files.splice(index, 1)
+      },
+      unlink() {},
+      writeFile({ success, fail }) {
+        writes++
+        if (writes === 1) {
+          fail({ errMsg: "writeFile:fail the maximum size of the file storage limit is exceeded" })
+          return
+        }
+        success()
+      },
+    }),
+  }
+  const session = new FrameSession({
+    kind: "wifi",
+    async upload() {
+      return { status: 202, body: Buffer.from(JSON.stringify({ id: 7 })) }
+    },
+  })
+  session.waitTransfer = async () => "ok"
+
+  await session.submitFrame(new ArrayBuffer(8), "sd", "test.bin", null, false, {})
+
+  assert.equal(writes, 2)
+  assert.deepEqual(removed, ["/user/frame-thumb-1-2.bmp"])
+  assert.deepEqual(files, ["keep.txt"])
+})

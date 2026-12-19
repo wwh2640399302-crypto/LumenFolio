@@ -10,7 +10,7 @@
   flex: none;
   padding: 10rpx;
   overflow: hidden;
-  border-radius: 26rpx;
+  border-radius: 34rpx;
   border: 4rpx solid #161616;
   background: #FFFDF8;
   box-shadow: 0 6rpx 0 #161616;
@@ -59,7 +59,7 @@
   width: 100%;
   aspect-ratio: 3 / 4;
   padding: 48rpx;
-  border-radius: 26rpx;
+  border-radius: 34rpx;
   border: 4rpx dashed #161616;
   background: #F7F5EE;
   text-align: center;
@@ -95,7 +95,7 @@
 .tool-btn {
   width: 100% !important;
   margin: 0 !important;
-  border-radius: 22rpx;
+  border-radius: 30rpx;
   border: 4rpx solid #161616;
   font-size: 28rpx;
   font-weight: 800;
@@ -112,7 +112,7 @@
   justify-content: space-between;
   gap: 14rpx;
   padding: 18rpx 22rpx;
-  border-radius: 22rpx;
+  border-radius: 30rpx;
   border: 4rpx solid #161616;
   background: #F7F5EE;
 }

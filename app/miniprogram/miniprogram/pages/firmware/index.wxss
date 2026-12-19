@@ -21,7 +21,7 @@
   width: 100%;
   max-height: 1240rpx;
   padding: 18rpx 32rpx 40rpx;
-  border-radius: 36rpx 36rpx 0 0;
+  border-radius: 44rpx 44rpx 0 0;
   border-top: 4rpx solid #161616;
   border-left: 4rpx solid #161616;
   border-right: 4rpx solid #161616;
@@ -55,7 +55,7 @@
   min-height: 112rpx;
   margin: 10rpx 0 0 !important;
   padding: 0 32rpx !important;
-  border-radius: 26rpx;
+  border-radius: 34rpx;
   border: 4rpx solid #161616;
   font-size: 34rpx;
   font-weight: 800;
@@ -99,7 +99,7 @@
 .wifi-status {
   box-sizing: border-box;
   padding: 20rpx 24rpx;
-  border-radius: 22rpx;
+  border-radius: 30rpx;
   border: 4rpx solid #161616;
   background: #BCE0F7;
 }
@@ -122,7 +122,13 @@
 }
 
 .setting-item {
-  padding: 24rpx 28rpx;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.setting-trigger + .setting-body {
+  margin-top: 24rpx;
 }
 
 .setting-trigger {
@@ -135,8 +141,11 @@
 }
 
 .setting-body {
-  padding-top: 18rpx;
-  border-top: 2rpx solid rgba(22, 22, 22, .12);
+  padding-top: 30rpx;
+}
+
+.setting-body > .muted {
+  text-align: center;
 }
 
 .inline-action {

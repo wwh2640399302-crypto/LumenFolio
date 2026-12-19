@@ -1126,13 +1126,19 @@ function forgetAddress(identity) {
 }
 
 function writeUploadFile(path, data) {
-  return new Promise((resolve, reject) => {
+  const write = () => new Promise((resolve, reject) => {
     wx.getFileSystemManager().writeFile({
       filePath: path,
       data,
       success: () => resolve(path),
       fail: (error) => reject(new Error(error.errMsg || "无法准备 Wi-Fi 上传文件")),
     })
+  })
+  return write().catch((error) => {
+    if (!/storage limit|quota|ENOSPC|no space left/i.test(error.message || "")) throw error
+    // Wi-Fi 上传需要约 1 MB 临时文件；先回收本程序生成的预览缓存，再重试一次。
+    require("./thumb").clearAllThumbCaches()
+    return write()
   })
 }
 

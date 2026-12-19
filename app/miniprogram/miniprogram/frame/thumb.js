@@ -143,7 +143,7 @@ function writeThumbnail(data) {
   })
 }
 
-const MAX_THUMB_CACHE = 48
+const MAX_THUMB_CACHE = 8
 const THUMB_CACHE_STORAGE = "lumenfolio-thumb-cache-v1"
 
 function fileExists(path) {
@@ -289,7 +289,11 @@ function clearAllThumbCaches() {
     const files = fs.readdirSync(root)
     for (const file of files) {
       if (/^frame-thumb-\d+-\d+\.bmp$/.test(file) || /^lumen-upload-\d+-\d+\.bin$/.test(file)) {
-        removeFile(`${root}/${file}`)
+        const path = `${root}/${file}`
+        try {
+          if (typeof fs.unlinkSync === "function") fs.unlinkSync(path)
+          else removeFile(path)
+        } catch {}
       }
     }
   } catch {}

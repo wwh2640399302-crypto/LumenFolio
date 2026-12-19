@@ -1,6 +1,6 @@
 const live = require("../../frame/live")
 const { durationLabel, chooseDuration } = require("../../frame/duration")
-const { bmpFromThumb, writeThumbnail, removeFile } = require("../../frame/thumb")
+const { bmpFromThumb, writeThumbnail, removeFile, clearAllThumbCaches } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
 const widget = require("../../frame/widget")
 const location = require("../../frame/location")
@@ -46,7 +46,7 @@ function describeDate(dateText) {
 function initialData() {
   return {
     previewError: "", memoLines: 0, previewReady: false,
-    types, heading: "组件", kind: "", items: [], busy: false, connected: false,
+    types, heading: "组件", kind: "", items: [], itemsLoading: false, busy: false, connected: false,
     title: "", body: "", date: "", dateRelation: "", editing: "", editingRule: null, error: "", progress: "",
     playlist: null, playlistBusy: false, playlistError: "", weatherBusy: false,
     weatherError: "", weatherLabel: "", editingPlace: false, locating: false,
@@ -141,7 +141,8 @@ Page({
     const session = this.pageSession
     if (!session) return
     const ticket = this.listTicket = (this.listTicket || 0) + 1
-    const items = []
+    let items = []
+    this.setData({ itemsLoading: true })
     try {
       let widgets = null
       if (typeof session.widgets === "function") {
@@ -153,6 +154,8 @@ Page({
       }
       if (widgets) {
         let weatherState = null
+        let calendarAdded = false
+        const states = []
         for (const state of widgets.widgets) {
           const { id, kind, has_user_content: hasUserContent } = state
           const missing = Boolean(state.registered && !state.exists)
@@ -162,7 +165,19 @@ Page({
           }
           const template = /^(?:LF-calendar|LF-memo|LF-countdown)\.bin$/i.test(id)
           if (!hasUserContent && !missing && (template || !state.registered)) continue
-          if (session !== this.pageSession || ticket !== this.listTicket) return
+          if (kind === "calendar") {
+            if (calendarAdded) continue
+            calendarAdded = true
+          }
+          states.push(state)
+        }
+        if (session !== this.pageSession || ticket !== this.listTicket) return
+        const playlistPromise = weatherState
+          ? session.playlist().catch(() => null)
+          : Promise.resolve(null)
+        const loaded = await Promise.all(states.map(async (state) => {
+          const { id, kind } = state
+          const template = /^(?:LF-calendar|LF-memo|LF-countdown)\.bin$/i.test(id)
           let model = null
           if (state.exists) {
             model = await session.widget(id).catch((error) => {
@@ -172,27 +187,29 @@ Page({
             const type = types.find((t) => t.kind === kind)
             model = type ? { kind, title: type.name, body: "", target: 0 } : null
           }
-          if (!model) continue
+          if (!model) return null
           const type = types.find((t) => t.kind === model.kind)
           const minutes = Number(state.minutes) || 0
           const rule = state.registered
             ? { id, enabled: Boolean(state.enabled), minutes, label: durationLabel(minutes) }
             : null
-          if (type) {
-            items.push({
-              ...model, id, label: type.name, icon: type.icon, rule,
-              registered: Boolean(state.registered), carousel: Boolean(state.carousel),
-              template,
-            })
+          if (!type) return null
+          return {
+            ...model, id, label: type.name, icon: type.icon, rule,
+            registered: Boolean(state.registered), carousel: Boolean(state.carousel),
+            template,
           }
-        }
+        }))
+        if (session !== this.pageSession || ticket !== this.listTicket) return
+        items = loaded.filter(Boolean)
         if (weatherState) {
-          const playlist = await session.playlist().catch(() => null)
+          const playlist = await playlistPromise
           if (session !== this.pageSession || ticket !== this.listTicket) return
           items.unshift(weatherItem(playlist))
         }
       } else {
         let weatherPicture = null
+        let calendarAdded = false
         let after = ""
         do {
           const page = await session.pictures("sd", after)
@@ -213,6 +230,10 @@ Page({
               ? { id, enabled: picture.enabled, minutes: picture.minutes, label: durationLabel(picture.minutes) }
               : null
             const template = /^(?:LF-calendar|LF-memo|LF-countdown)\.bin$/i.test(id)
+            if (model.kind === "calendar") {
+              if (calendarAdded) continue
+              calendarAdded = true
+            }
             if (type) items.push({ ...model, id, label: type.name, icon: type.icon, rule, template })
           }
           after = page.next
@@ -229,6 +250,10 @@ Page({
     } catch (error) {
       if (session === this.pageSession && ticket === this.listTicket) {
         this.setData({ error: userMessage(error, "读取组件失败，请检查相框连接后重试。") })
+      }
+    } finally {
+      if (session === this.pageSession && ticket === this.listTicket) {
+        this.setData({ itemsLoading: false })
       }
     }
   },
@@ -273,7 +298,7 @@ Page({
 
   open(kind, item) {
     const type = types.find((t) => t.kind === kind)
-    const target = item ? item.target : widget.localDay() + 30
+    const target = item && Number.isFinite(item.target) ? item.target : widget.localDay() + 30
     const date = new Date(target * 86400000).toISOString().slice(0, 10)
     this.locationTicket = (this.locationTicket || 0) + 1
     this.citySearchTicket = (this.citySearchTicket || 0) + 1
@@ -639,6 +664,22 @@ Page({
     })
   },
 
+  chooseWidgetDuration() {
+    if (this.data.diskBusy) {
+      wx.showToast({ title: "请先在电脑上安全弹出相框磁盘", icon: "none" })
+      return
+    }
+    if (this.data.playlistBusy || this.data.busy) {
+      wx.showToast({ title: "正在同步轮播设置，请稍候", icon: "none" })
+      return
+    }
+    if (!this.data.editingRule) {
+      wx.showToast({ title: "请先保存组件", icon: "none" })
+      return
+    }
+    chooseDuration(false, (minutes) => this.updateWidgetRule({ minutes }))
+  },
+
   editPlace() {
     if (this.data.diskBusy) {
       wx.showToast({ title: "请先在电脑上安全弹出相框磁盘", icon: "none" })
@@ -805,7 +846,16 @@ Page({
     this.setData({ weatherPreviewLoading: true, weatherPreviewError: "" })
     try {
       const thumb = await session.thumbnail("sd", "weather.bin", 2, "rle")
-      const path = await writeThumbnail(bmpFromThumb(thumb.data, thumb.width, thumb.height))
+      const bmp = bmpFromThumb(thumb.data, thumb.width, thumb.height)
+      let path
+      try {
+        path = await writeThumbnail(bmp)
+      } catch (error) {
+        if (!/storage limit|quota|ENOSPC|no space left/i.test(error.message || "")) throw error
+        // 天气预览是 481 KB 的 BMP，旧图库缓存占满配额时先清掉本程序缓存再重试一次。
+        clearAllThumbCaches()
+        path = await writeThumbnail(bmp)
+      }
       if (this.weatherPreviewTicket !== ticket || this.pageSession !== session) {
         removeFile(path)
         return
@@ -824,16 +874,16 @@ Page({
     }
   },
 
-  async toggleWidgetRule(event) {
+  async updateWidgetRule(change) {
     const session = workspace.current()
     const rule = this.data.editingRule
     if (!session || !rule || this.data.busy || this.data.playlistBusy || this.data.diskBusy) return
-    const enabled = Boolean(event.detail.value)
+    const next = { ...rule, ...change }
     this.setData({ playlistBusy: true, error: "" })
     try {
-      await session.playlist({ id: rule.id, enabled, minutes: rule.minutes })
+      await session.playlist({ id: next.id, enabled: next.enabled, minutes: next.minutes })
       if (session === workspace.current()) {
-        this.setData({ editingRule: { ...rule, enabled } })
+        this.setData({ editingRule: { ...next, label: durationLabel(next.minutes) } })
       }
     } catch (error) {
       if (session === workspace.current()) {
@@ -845,6 +895,10 @@ Page({
     } finally {
       if (session === workspace.current()) this.setData({ playlistBusy: false })
     }
+  },
+
+  async toggleWidgetRule(event) {
+    return this.updateWidgetRule({ enabled: Boolean(event.detail.value) })
   },
 
   closeWidget() {

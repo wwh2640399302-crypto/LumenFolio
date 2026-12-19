@@ -18,25 +18,29 @@
   </view>
 
   <block wx:if="{{connected || snapshot}}">
-  <view wx:if="{{snapshot && !diskBusy}}" class="notice-banner" bindtap="goConnect">{{connected ? '正在同步相框，暂时仅供浏览' : '上次同步 · ' + snapshotTime + ' · 点击连接'}}</view>
+  <view wx:if="{{snapshot && !diskBusy && !busy}}" class="notice-banner" bindtap="goConnect">{{connected ? '已连接 · 显示上次同步内容' : '上次同步 · ' + snapshotTime + ' · 点击连接'}}</view>
   <view class="task-bar tone-yellow">
     <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
     <view class="task-content">
       <view class="task-meta">SD 存储卡</view>
       <view class="storage-usage">{{snapshot ? '本地预览' : (sd || '读取中…')}}</view>
     </view>
-
-  </view>
-
-  <view class="section-head">
-    <view class="section-title">SD 卡画面清单</view>
-    <view class="section-meta">{{orderBusy ? '正在保存顺序…' : ((next ? '已加载 ' : '共 ') + pictures.length + (snapshot ? ' 项' : ' 项 · 长按右侧排序'))}}</view>
     <view class="icon-circle-btn" hover-class="tap-pressed" bindtap="reload" disabled="{{busy || orderBusy || diskBusy}}">
       <view class="line-icon sm icon-refresh"></view>
     </view>
   </view>
-  <view class="lock-reason" wx:if="{{diskBusy || busy || orderBusy}}">
-    {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : orderBusy ? '正在保存顺序' : '正在处理，请稍候'}}
+
+  <view class="section-head">
+    <view class="section-title">SD 卡画面清单 · {{orderBusy ? '正在保存顺序…' : ((next ? '已加载 ' : '共 ') + pictures.length + ' 项')}}</view>
+    <view class="section-status" wx:if="{{busy || orderBusy || !snapshot}}">
+      <view class="loading-bar-shell section-loading" wx:if="{{busy || orderBusy}}">
+        <view class="loading-bar-track"><view class="loading-bar-fill"></view></view>
+      </view>
+      <view class="section-hint" wx:else>长按右侧排序</view>
+    </view>
+  </view>
+  <view class="lock-reason" wx:if="{{diskBusy}}">
+    电脑正在管理 SD 卡，请先在电脑上安全弹出
   </view>
 
   <view class="task-list">
@@ -89,7 +93,7 @@
                 <view class="preview-progress-fill"></view>
               </view>
             </view>
-            <view class="preview-placeholder-text">正在加载高清预览…</view>
+            <view class="loading-text">正在加载高清预览…</view>
           </view>
           <view wx:elif="{{previewError}}" class="preview-placeholder">
             <view class="line-icon icon-close"></view>
@@ -108,14 +112,20 @@
           <view class="lock-reason" wx:if="{{busy || diskBusy || liveBusy}}">
             {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : liveBusy ? '相框正在刷新画面或更新天气，请稍候' : '正在处理，请稍候'}}
           </view>
-          <view wx:if="{{rule.enabled}}" class="row-between {{busy || diskBusy || liveBusy ? 'is-disabled' : ''}}" bindtap="choosePhotoDuration">
-            <view class="muted">展示时长</view>
-            <view class="badge">{{rule.label}} ›</view>
+          <view class="field-group" wx:if="{{rule.enabled}}">
+            <view class="field-label">展示时长</view>
+            <view class="field capsule-field row-between {{busy || diskBusy || liveBusy ? 'is-disabled' : ''}}" bindtap="choosePhotoDuration">
+              <view class="capsule-value">{{rule.label}}</view>
+              <view class="muted">修改</view>
+            </view>
           </view>
         </block>
-        <view wx:if="{{!snapshot && item.removable}}" class="row-between rename-row {{item.removable && !busy && !orderBusy && !renameBusy ? '' : 'rename-disabled'}}" bindtap="{{item.removable ? 'openRename' : ''}}">
-          <view class="muted">重命名</view>
-          <view class="badge">{{item.name || item.id}} ›</view>
+        <view class="field-group" wx:if="{{!snapshot && item.removable}}">
+          <view class="field-label">重命名</view>
+          <view class="field capsule-field row-between rename-row {{item.removable && !busy && !orderBusy && !renameBusy ? '' : 'rename-disabled'}}" bindtap="{{item.removable ? 'openRename' : ''}}">
+            <view class="capsule-value">{{item.name || item.id}}</view>
+            <view class="muted">修改</view>
+          </view>
         </view>
         <view class="lock-reason" wx:if="{{!snapshot && item.removable && (busy || orderBusy || renameBusy)}}">
           {{orderBusy ? '正在保存顺序，请稍候' : renameBusy ? '正在保存名称，请稍候' : '正在处理，请稍候'}}

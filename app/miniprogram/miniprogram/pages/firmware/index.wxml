@@ -10,8 +10,8 @@
     </view>
   </view>
 
-  <view class="panel-card stack setting-item">
-    <view class="row-between setting-trigger" data-section="wifi" bindtap="toggleSection">
+  <view class="setting-item">
+    <view class="task-bar setting-trigger" data-section="wifi" bindtap="toggleSection">
       <view class="row grow">
         <view class="check-circle solid"><view class="line-icon sm icon-wifi"></view></view>
         <view class="task-content">
@@ -22,7 +22,7 @@
       <view class="task-pill">{{!connected ? '未连接' : (connectionKind === 'wifi' ? '仅查看' : (wifi && wifi.connected ? '已连接' : (wifi ? '未连接' : '读取中')))}}</view>
     </view>
 
-    <view class="setting-body stack" wx:if="{{openSection === 'wifi'}}">
+    <view class="panel-card stack setting-body" wx:if="{{openSection === 'wifi'}}">
       <block wx:if="{{connectionKind === 'bluetooth'}}">
         <view class="row-between">
           <view class="heading">设备 Wi-Fi</view>
@@ -64,8 +64,8 @@
     </view>
   </view>
 
-  <view class="panel-card stack setting-item">
-    <view class="row-between setting-trigger" data-section="standby" bindtap="toggleSection">
+  <view class="setting-item">
+    <view class="task-bar setting-trigger" data-section="standby" bindtap="toggleSection">
       <view class="row grow">
         <view class="check-circle solid"><view class="line-icon sm icon-battery"></view></view>
         <view class="task-content">
@@ -76,7 +76,7 @@
       <view class="task-pill">{{!connected ? '未连接' : (connectionKind !== 'bluetooth' ? '需蓝牙' : (standbyShort || '读取中'))}}</view>
     </view>
 
-    <view class="setting-body stack" wx:if="{{openSection === 'standby'}}">
+    <view class="panel-card stack setting-body" wx:if="{{openSection === 'standby'}}">
       <block wx:if="{{connectionKind === 'bluetooth' && wifi && standbyMode !== null}}">
         <view class="muted">电池供电下的蓝牙待机策略；接入 USB 供电时始终保持在线。</view>
         <view class="lock-reason" wx:if="{{wifiBusy || busy}}">{{wifiBusy ? '正在切换待机模式' : '相框正在执行其他任务'}}</view>
@@ -95,7 +95,6 @@
               <view class="task-title">关闭</view>
               <view class="task-meta">空闲 2 分钟进入深睡，按重刷键唤醒</view>
             </view>
-            <view class="task-pill">{{standbyMode === 0 ? '已选' : '切换'}}</view>
           </view>
 
           <view
@@ -112,7 +111,6 @@
               <view class="task-title">间歇（推荐）</view>
               <view class="task-meta">自动浅睡，平时每 1 秒广播，电量 6%～20% 时每 5 秒广播</view>
             </view>
-            <view class="task-pill">{{standbyMode === 1 ? '已选' : '切换'}}</view>
           </view>
 
           <view
@@ -129,7 +127,6 @@
               <view class="task-title">持续</view>
               <view class="task-meta">每 100 ms 广播，电量 6%～20% 时自动转为 5 秒广播与浅睡</view>
             </view>
-            <view class="task-pill">{{standbyMode === 2 ? '已选' : '切换'}}</view>
           </view>
         </view>
       </block>
@@ -143,14 +140,17 @@
         <view class="heading">尚未连接相框</view>
         <view class="muted">蓝牙连接相框后，可在这里选择关闭、间歇（推荐）或持续。</view>
       </view>
-      <view wx:elif="{{!wifi}}" class="muted">正在读取蓝牙待机设置…</view>
+      <view wx:elif="{{!wifi}}" class="loading-block">
+        <view class="loading-bar-shell"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
+        <view class="loading-text">正在读取蓝牙待机设置…</view>
+      </view>
       <view class="muted">电池供电时，电量 ≤5% 自动关机。按键红闪后回睡，接电后每分钟检查一次，电压恢复到安全范围后唤醒。</view>
       <view class="error-banner" wx:if="{{wifiError}}">{{wifiError}}</view>
     </view>
   </view>
 
-  <view class="panel-card stack setting-item">
-    <view class="row-between setting-trigger" data-section="usb" bindtap="toggleSection">
+  <view class="setting-item">
+    <view class="task-bar setting-trigger" data-section="usb" bindtap="toggleSection">
       <view class="row grow">
         <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
         <view class="task-content">
@@ -161,7 +161,7 @@
       <view class="task-pill">{{diskBusy ? '电脑占用' : (!connected ? '未连接' : (connectionKind !== 'bluetooth' ? '需蓝牙' : (usbDiskShort || '读取中')))}}</view>
     </view>
 
-    <view class="setting-body stack" wx:if="{{openSection === 'usb'}}">
+    <view class="panel-card stack setting-body" wx:if="{{openSection === 'usb'}}">
       <block wx:if="{{connectionKind === 'bluetooth' && wifi && usbDiskMode !== null}}">
         <view class="muted">默认仅供电并正常运行。选择移动磁盘后，只有电脑完成 USB 握手才会暂停轮播并交接 SD 卡；充电器接入不会暂停相框。</view>
         <view class="lock-reason" wx:if="{{usbBusy || busy}}">{{usbBusy ? '正在切换 USB 连接模式' : '相框正在执行其他任务'}}</view>
@@ -181,7 +181,6 @@
               <view class="task-title">仅供电与正常运行</view>
               <view class="task-meta">接入充电器或电脑时仍正常轮播，不把 SD 卡交给电脑</view>
             </view>
-            <view class="task-pill">{{usbDiskMode === 0 ? '已选' : '切换'}}</view>
           </button>
 
           <button
@@ -199,7 +198,6 @@
               <view class="task-title">连接电脑作为移动磁盘</view>
               <view class="task-meta">电脑握手后暂停轮播，紫灯常亮；实际读写时紫灯快闪</view>
             </view>
-            <view class="task-pill">{{usbDiskMode === 1 ? '已选' : '切换'}}</view>
           </button>
         </view>
         <view class="notice-banner" wx:if="{{usbDiskMessage}}">{{usbDiskMessage}}</view>
@@ -216,13 +214,16 @@
         <view class="heading">尚未连接相框</view>
         <view class="muted">蓝牙连接相框后，可在这里选择仅供电与正常运行，或连接电脑作为移动磁盘。</view>
       </view>
-      <view wx:elif="{{!wifi}}" class="muted">正在读取 USB 连接设置…</view>
+      <view wx:elif="{{!wifi}}" class="loading-block">
+        <view class="loading-bar-shell"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
+        <view class="loading-text">正在读取 USB 连接设置…</view>
+      </view>
       <view class="error-banner" wx:if="{{usbDiskError && !(connectionKind === 'bluetooth' && wifi && usbDiskMode !== null)}}">{{usbDiskError}}</view>
     </view>
   </view>
 
-  <view class="panel-card stack setting-item">
-    <view class="row-between setting-trigger" data-section="playlist" bindtap="toggleSection">
+  <view class="setting-item">
+    <view class="task-bar setting-trigger" data-section="playlist" bindtap="toggleSection">
       <view class="row grow">
         <view class="check-circle solid"><view class="line-icon sm icon-sliders"></view></view>
         <view class="task-content">
@@ -233,7 +234,7 @@
       <view class="task-pill">{{diskBusy ? '电脑占用' : (!connected ? '未连接' : (playlist ? (playlist.enabled ? '已开启' : '已关闭') : '读取中'))}}</view>
     </view>
 
-    <view class="setting-body stack" wx:if="{{openSection === 'playlist'}}">
+    <view class="panel-card stack setting-body" wx:if="{{openSection === 'playlist'}}">
       <view class="empty-card stack" wx:if="{{!connected}}">
         <view class="line-icon icon-sliders"></view>
         <view class="heading">尚未连接相框</view>
@@ -255,14 +256,17 @@
           </view>
           <view class="muted">在图库点选照片可单独设置。每张照片刷完后开始计时。</view>
         </block>
-        <view wx:elif="{{playlistBusy}}" class="muted">读取轮播设置…</view>
+        <view wx:elif="{{playlistBusy}}" class="loading-block">
+          <view class="loading-bar-shell"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
+          <view class="loading-text">正在读取轮播设置…</view>
+        </view>
         <view wx:if="{{playlistError}}" class="error-banner">{{playlistError}}</view>
       </block>
     </view>
   </view>
 
-  <view class="panel-card stack setting-item">
-    <view id="ota" class="row-between setting-trigger" data-section="ota" bindtap="toggleSection">
+  <view class="setting-item">
+    <view id="ota" class="task-bar setting-trigger" data-section="ota" bindtap="toggleSection">
       <view class="row grow">
         <view class="check-circle solid"><view class="line-icon sm icon-flash"></view></view>
         <view class="task-content">
@@ -273,7 +277,7 @@
       <view class="task-pill">{{!connected ? '未连接' : (update.available ? '有更新' : (selected ? '待安装' : '查看'))}}</view>
     </view>
 
-    <view class="setting-body stack" wx:if="{{openSection === 'ota'}}">
+    <view class="panel-card stack setting-body" wx:if="{{openSection === 'ota'}}">
       <view class="empty-card stack" wx:if="{{!connected}}">
         <view class="line-icon icon-flash"></view>
         <view class="heading">尚未连接相框</view>
@@ -334,8 +338,8 @@
     </view>
   </view>
 
-  <view class="panel-card stack setting-item">
-    <view class="row-between setting-trigger" data-section="info" bindtap="toggleSection">
+  <view class="setting-item">
+    <view class="task-bar setting-trigger" data-section="info" bindtap="toggleSection">
       <view class="row grow">
         <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
         <view class="task-content">
@@ -345,12 +349,12 @@
       </view>
       <view class="task-pill">{{currentVersion || '详情'}}</view>
     </view>
-    <view wx:if="{{openSection === 'info'}}" class="setting-body stack">
+    <view wx:if="{{openSection === 'info'}}" class="panel-card stack setting-body">
       <view wx:for="{{deviceInfo}}" wx:key="0" class="row-between">
         <view class="muted">{{item[0]}}</view><view>{{item[1]}}</view>
       </view>
       <view class="stack" wx:if="{{connected}}">
-        <view class="row-between">
+        <view class="row-between" wx:if="{{!deviceNameEditing}}">
           <view class="muted">设备名称</view>
           <view class="row">
             <view>{{deviceName}}</view>
@@ -359,8 +363,9 @@
         </view>
         <view class="muted" wx:if="{{connectionKind !== 'bluetooth'}}">设备改名需通过蓝牙连接相框。</view>
         <view class="lock-reason" wx:if="{{deviceNameBusy}}">正在保存设备名称，请稍候</view>
-        <view class="stack" wx:if="{{deviceNameEditing}}">
-          <input class="field" placeholder-class="field-placeholder" value="{{deviceNameDraft}}" placeholder="最多 11 个卷标字节（约 5 个汉字）" maxlength="-1" bindinput="changeDeviceName" disabled="{{deviceNameBusy}}" />
+        <view class="field-group" wx:if="{{deviceNameEditing}}">
+          <view class="field-label">设备名称</view>
+          <input class="field capsule-field" placeholder-class="field-placeholder" value="{{deviceNameDraft}}" placeholder="最多 11 个卷标字节（约 5 个汉字）" maxlength="-1" bindinput="changeDeviceName" disabled="{{deviceNameBusy}}" />
           <view class="error-banner" wx:if="{{deviceNameError}}">{{deviceNameError}}</view>
           <view class="row">
             <button class="quiet" bindtap="cancelDeviceName" disabled="{{deviceNameBusy}}">取消</button>
@@ -375,8 +380,8 @@
     </view>
   </view>
 
-  <view class="panel-card stack setting-item">
-    <view class="row-between setting-trigger" data-section="factory" bindtap="toggleSection">
+  <view class="setting-item">
+    <view class="task-bar setting-trigger" data-section="factory" bindtap="toggleSection">
       <view class="row grow">
         <view class="check-circle solid"><view class="line-icon sm icon-reset"></view></view>
         <view class="task-content">
@@ -387,7 +392,7 @@
       <view class="task-pill">{{!connected ? '未连接' : (connectionKind !== 'bluetooth' ? '需蓝牙' : (resetBusy ? '处理中' : '准备就绪'))}}</view>
     </view>
 
-    <view class="setting-body stack" wx:if="{{openSection === 'factory'}}">
+    <view class="panel-card stack setting-body" wx:if="{{openSection === 'factory'}}">
       <view class="stack" wx:if="{{resetMessage}}">
         <view class="notice-banner">{{resetMessage}}</view>
         <button class="primary" wx:if="{{!connected}}" bindtap="goConnect">重新配对相框</button>
