@@ -889,6 +889,11 @@ button[disabled] {
     color: #F4EEE2 !important;
   }
 
+  .disk-notice {
+    background: #4A3A6B !important;
+    color: #F4EEE2 !important;
+  }
+
   .field {
     background: #131921;
     border-color: #F4EEE2;
