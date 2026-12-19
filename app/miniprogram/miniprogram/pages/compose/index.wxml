@@ -71,8 +71,6 @@
           <view class="task-pill">切换 ▾</view>
         </view>
       </picker>
-      <view class="lock-reason" wx:if="{{busy}}">正在上传，完成前不能旋转、复位或切换抖动算法</view>
-
       <view class="ink-strip">
         <view class="ink" wx:for="{{inks}}" wx:key="name">
           <view class="dot" style="background: {{item.color}};"></view>
@@ -122,8 +120,8 @@
         </view>
         <view class="task-pill">发送</view>
       </button>
-      <view class="lock-reason" wx:if="{{connected && (busy || diskBusy || liveBusy || !picture || !sdMounted || photoNameError)}}">
-        {{busy ? '正在处理，请稍候' : diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : liveBusy ? '相框正在刷新画面或更新天气，请稍候' : !sdMounted ? '未检测到 SD 卡，请插卡后重新连接' : !picture ? '请先选择一张照片' : photoNameError}}
+      <view class="lock-reason" wx:if="{{connected && !busy && (diskBusy || liveBusy || !picture || !sdMounted || photoNameError)}}">
+        {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : liveBusy ? '相框正在刷新画面或更新天气，请稍候' : !sdMounted ? '未检测到 SD 卡，请插卡后重新连接' : !picture ? '请先选择一张照片' : photoNameError}}
       </view>
 
       <button class="danger-btn" wx:if="{{canCancel}}" bindtap="cancelUpload">取消上传</button>

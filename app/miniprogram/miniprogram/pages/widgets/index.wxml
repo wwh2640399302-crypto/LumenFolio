@@ -39,7 +39,7 @@
         <view class="row"><view class="line-icon sm icon-weather"></view><view class="heading">天气</view></view>
         <switch color="#249970" checked="{{playlist.weather.enabled}}" disabled="{{diskBusy || playlistBusy || busy || !playlist.weather.configured}}" bindchange="toggleWeather" />
       </view>
-      <view class="lock-reason" wx:if="{{!editingPlace && (diskBusy || playlistBusy || busy)}}">
+      <view class="lock-reason" wx:if="{{!editingPlace && !weatherBusy && (diskBusy || playlistBusy || busy)}}">
         {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : playlistBusy ? '正在同步天气设置' : '相框正在执行其他任务'}}
       </view>
       <view class="muted">{{playlist.enabled ? '可在图库调整顺序。轮到天气时，相框会联网更新。' : '单独开启时，相框按展示时长更新天气。'}}</view>
@@ -114,8 +114,8 @@
         <view class="task-content"><view class="task-meta">{{playlist.weather.status}}</view><view class="task-title">{{weatherBusy ? '相框正在处理' : '立即更新并显示'}}</view></view>
         <view class="task-pill">天气</view>
       </button>
-      <view class="lock-reason" wx:if="{{weatherVisible && !editingPlace && (diskBusy || weatherBusy || busy || playlistBusy)}}">
-        {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : weatherBusy ? '相框正在更新天气' : playlistBusy ? '正在同步天气设置' : '相框正在执行其他任务'}}
+      <view class="lock-reason" wx:if="{{weatherVisible && !editingPlace && weatherBusy}}">
+        相框正在更新天气
       </view>
     </view>
   </block>
@@ -145,8 +145,8 @@
       <view class="error-banner" wx:if="{{error}}">{{error}}</view>
       <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
       <button class="primary" wx:if="{{connected}}" bindtap="save" disabled="{{diskBusy || busy || !previewReady}}">{{busy ? '正在同步…' : (editing ? '更新并显示' : '保存到相框并显示')}}</button>
-      <view class="lock-reason" wx:if="{{connected && (diskBusy || busy || playlistBusy || !previewReady)}}">
-        {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : playlistBusy ? '正在同步轮播设置' : busy ? '正在同步组件，请稍候' : '预览尚未生成，请稍候'}}
+      <view class="lock-reason" wx:if="{{connected && !previewReady && !diskBusy && !busy && !playlistBusy}}">
+        预览尚未生成，请稍候
       </view>
     </view>
   </block>
