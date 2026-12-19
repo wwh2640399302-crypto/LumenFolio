@@ -93,6 +93,9 @@ Page({
         this.setData({
           connected: !!session, currentKind: session ? session.link.kind : "",
           currentLabel: session ? session.label() : "", address, targetLabel: targetLabel(address),
+          busy: session ? false : this.data.busy,
+          message: session ? "" : this.data.message,
+          error: session ? "" : this.data.error,
           wifi: null, wifiLoading: false, wifiBusy: false, wifiMessage: "", wifiError: "",
           wifiSummary: "", wifiBrief: "", wifiSsid: "", wifiPassword: "", homeWifiMessage: "",
           step: "", devices: [], keyboardBottom: 0,
@@ -108,6 +111,9 @@ Page({
       connected: Boolean(current),
       currentLabel: current ? current.label() : "",
       currentKind,
+      busy: current ? false : this.data.busy,
+      message: current ? "" : this.data.message,
+      error: current ? "" : this.data.error,
     })
     // 回到连接页视为一次新的尝试：蓝牙关掉再打开后要能重新连上。
     this.connectFailures = 0

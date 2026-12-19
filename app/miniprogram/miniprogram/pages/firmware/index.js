@@ -56,7 +56,7 @@ Page({
     deviceNameBusy: false,
     deviceNameError: "",
     deviceNameMessage: "",
-    footerText: "Rev 0.5.7 Designed by HankW & Dengdxx",
+    footerText: "Rev 0.5.8 Designed by HankW & Dengdxx",
   },
 
   onShow() {
@@ -644,6 +644,8 @@ Page({
       if (token !== this.resetToken) return
       this.setData({
         resetMessage: "相框已接受恢复出厂请求。重启后请在系统蓝牙中忽略旧设备，长按重刷键 2 秒重新配对，再配置 Wi-Fi。",
+        deviceName: "LumenFolio",
+        deviceNameDraft: "LumenFolio",
         wifi: null,
         wifiSummary: "",
         wifiBrief: "",
