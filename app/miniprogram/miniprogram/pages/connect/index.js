@@ -150,8 +150,8 @@ Page({
           next = create()
           // 电池浅睡下蓝牙建连加首包读取常超过 3.5 秒；仅局域网探活保持 3.5 秒快失败。
           const status = await withTimeout(
-            next.status(next.link.kind === "bluetooth" ? 8000 : 3500),
-            next.link.kind === "bluetooth" ? 10000 : 4500,
+            next.status(next.link.kind === "bluetooth" ? 12000 : 3500),
+            next.link.kind === "bluetooth" ? 30000 : 4500,
             "连接超时，请靠近相框后重试",
           )
           if (saved.identity && status.identity !== saved.identity) throw new Error("设备不匹配")
@@ -456,17 +456,18 @@ Page({
     console.log("[ble] pick", device.name, device.deviceId)
     this.setData({ busy: true, error: "", message: "正在连接相框…" })
     this.armBusyWatchdog()
+    // 扫描和建连并发会占住手机蓝牙控制器，Android 上常表现为 createBLEConnection 超时。
+    this.stopWatch()
     let session = null
     try {
       session = FrameSession.bluetooth(device)
-      await withTimeout(session.status(), 12000, "连接超时，请靠近相框后重试")
+      await withTimeout(session.status(), 30000, "连接超时，请靠近相框后重试")
       // 页面已经隐藏或选中的设备已经变了：这次成功不算数，也不能清零失败计数。
       if (this.hidden || pick !== this.pick) {
         session.close()
         return
       }
       this.connectFailures = 0
-      this.stopWatch()
       const paired = session
       workspace.open(paired)
       session = null
@@ -517,7 +518,7 @@ Page({
       if (!this.data.busy || this.owner) return
       this.attempt = null
       this.setData({ busy: false, message: "", error: "连接超时，请检查相框后重试。" })
-    }, 15000)
+    }, 35000)
   },
 
   /** 意外断联后有限次自动重连；用户主动离线或页面隐藏时不打扰。 */

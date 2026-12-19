@@ -501,7 +501,8 @@ class FrameLink {
     try {
       const closedStale = await promisify("closeBLEConnection", { deviceId: this.deviceId })
         .then(() => true, () => false)
-      if (closedStale) await delay(80)
+      // 固件断开后约 120ms 才重新广播；给足时间，避免清旧连接后立刻建连撞上广播空窗。
+      if (closedStale) await delay(400)
       console.log("[ble] connect", this.deviceId)
       await withTimeout(
         promisify("createBLEConnection", { deviceId: this.deviceId, timeout: CONNECT_TIMEOUT }),
