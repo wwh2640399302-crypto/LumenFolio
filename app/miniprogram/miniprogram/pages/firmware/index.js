@@ -360,8 +360,12 @@ Page({
     const ticket = this.playlistTicket = (this.playlistTicket || 0) + 1
     this.setData({ playlistBusy: true, playlistError: "" })
     this.refreshUpgradeLock()
+    let timer
     try {
-      const playlist = await session.playlist(rule)
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("读取相框设置超时，请重试")), 10000)
+      })
+      const playlist = await Promise.race([session.playlist(rule), timeout])
       if (session !== workspace.current() || ticket !== this.playlistTicket) return
       this.setData({ playlist, duration: durationLabel(playlist.minutes) })
     } catch (error) {
@@ -372,6 +376,7 @@ Page({
         })
       }
     } finally {
+      clearTimeout(timer)
       if (ticket === this.playlistTicket) {
         this.setData({ playlistBusy: false })
         this.refreshUpgradeLock()

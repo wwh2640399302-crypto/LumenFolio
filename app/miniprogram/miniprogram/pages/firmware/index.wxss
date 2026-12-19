@@ -193,10 +193,6 @@
     box-shadow: 0 2rpx 0 #F4EEE2;
   }
 
-  .setting-body {
-    border-color: rgba(244, 238, 226, .16);
-  }
-
   .settings-footer {
     color: rgba(244, 238, 226, .45);
   }
