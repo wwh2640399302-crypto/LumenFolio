@@ -4,7 +4,7 @@
 
 - [ ] `CHANGELOG.md` 顶部版本号与本次发布一致。
 - [ ] `README.md` 当前版本号已同步。
-- [ ] 设置页页脚 `Rev 0.5.x` 已同步。
+- [ ] 设置页页脚 `Rev 0.x.x` 已同步，且每段版本号均为单数字。
 - [ ] `project.config.json`、`app.json` 无临时调试配置。
 - [ ] 本次未改固件时，确认内置固件清单与 `ota-a` / `ota-b` 仍来自同一构建。
 - [ ] 本次改固件时，先运行 `python app/miniprogram/scripts/package-firmware.py --build`，再运行 `--check`。

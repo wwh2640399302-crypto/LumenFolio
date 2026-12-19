@@ -899,6 +899,11 @@ button[disabled] {
     color: #8C877D;
   }
 
+  .field-label,
+  .capsule-value {
+    color: #F4EEE2;
+  }
+
   .loading-bar-shell {
     background: #1B242E;
     border-color: #F4EEE2;
