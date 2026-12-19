@@ -127,6 +127,11 @@ class Mutex {
     this.pending = 0
   }
 
+  reset() {
+    this.tail = Promise.resolve()
+    this.pending = 0
+  }
+
   run(action) {
     this.pending += 1
     const run = this.tail.then(action, action)
@@ -171,7 +176,14 @@ async function releaseBridgeSlot(deviceId, session, link) {
   if (slot.links.size > 0) return
   clearTimeout(slot.timer)
   bridgeSlots.delete(String(deviceId || ""))
-  await gattRequest("close", session).catch(() => {})
+  const queue = bridgeDeviceQueues.get(String(deviceId || ""))
+  if (queue) queue.reset()
+  bridgeSlotLock.reset()
+  // 断联或设备复位时桥可能已经失去会话，关闭请求不能沿用 38 秒大包超时。
+  await Promise.race([
+    gattRequest("close", session, undefined, 3000).catch(() => {}),
+    delay(1000),
+  ])
 }
 
 // Windows 桥不转发微信原生的断连事件。每台设备仅监视一次，迟到的结果不能关闭新会话。
@@ -216,9 +228,13 @@ async function acquireBridgeSlot(deviceId) {
       clearTimeout(slot.timer)
       bridgeSlots.delete(otherKey)
       for (const link of slot.links) link.markDisconnected()
-      await gattRequest("close", slot.session).catch(() => {})
+      await Promise.race([
+        gattRequest("close", slot.session, undefined, 3000).catch(() => {}),
+        delay(1000),
+      ])
     }
-    const info = await gattRequest("connect", "", textBytes(deviceId))
+    // 建连必须有独立上限；默认 38 秒是给大包传输的，不能拿来卡住自动重连。
+    const info = await gattRequest("connect", "", textBytes(deviceId), 8000)
     const slot = { session: info.session, mtu: info.mtu, statusNotify: info.statusNotify, links: new Set(), misses: 0 }
     bridgeSlots.set(key, slot)
     if (info.canCheckConnection) watchBridgeSlot(key, slot)
@@ -275,6 +291,9 @@ class FrameLink {
     if (slot && slot.session === this.bridgeSession) {
       clearTimeout(slot.timer)
       bridgeSlots.delete(key)
+      const queue = bridgeDeviceQueues.get(key)
+      if (queue) queue.reset()
+      bridgeSlotLock.reset()
       for (const link of slot.links) {
         if (link !== this && link.bridgeSession === slot.session) link.markDisconnected()
       }

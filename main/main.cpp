@@ -1737,6 +1737,20 @@ bool app_storage_maintenance_active()
     return s_storage_maintenance_active.load() || s_boot_reset_pending.load();
 }
 
+bool app_frame_precache_allowed()
+{
+    if (app_storage_maintenance_active() || app_storage_transfer_pending()) return false;
+    if (weather_busy() || usb_disk_busy()) return false;
+    otaStatus_t ota = {};
+    otaUpdateGetStatus(&ota);
+    if (ota.phase != otaIdle || otaServicePendingVerification()) return false;
+    const auto display = s_display_state.load();
+    if (display == display_state::starting || display == display_state::busy) return false;
+    if (s_factory_reset_active.load() || s_boot_reset_pending.load() ||
+        s_going_to_sleep.load() || s_shutdown_latched) return false;
+    return true;
+}
+
 void app_wake_storage()
 {
     if (s_hotplug_task != nullptr) xTaskNotifyGive(s_hotplug_task);

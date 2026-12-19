@@ -1359,19 +1359,19 @@ void thumbnail_precache_task(void *)
     static board_sd_frame_names names;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        s_thumb_precache_active.store(true);
-        if (!app_storage_maintenance_active()) {
+        if (app_frame_precache_allowed()) {
             int count = 0;
             if (playlist_browse_frames(names, count) == ESP_OK) {
                 for (int index = 0; index < count; ++index) {
-                    if (app_storage_maintenance_active() || s_thumb_outstanding.load() > 0) break;
+                    if (!app_frame_precache_allowed() || s_thumb_outstanding.load() > 0) break;
                     if (!board_sd_can_embed_thumb(names[index])) continue;
+                    s_thumb_precache_active.store(true);
                     (void)build_and_store_thumbnail(names[index]);
+                    s_thumb_precache_active.store(false);
                     vTaskDelay(pdMS_TO_TICKS(80));
                 }
             }
         }
-        s_thumb_precache_active.store(false);
     }
 }
 

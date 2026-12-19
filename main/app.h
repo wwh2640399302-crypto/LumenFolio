@@ -145,6 +145,8 @@ void app_serial_console_resume();
 
 /** @brief 缩略图后台任务仍有排队或运行中的画面读取。 */
 bool app_frame_worker_busy();
+/** @brief 后台缩略图预缓存当前是否适合继续（OTA、显示、USB、维护或传输期间让出）。 */
+bool app_frame_precache_allowed();
 
 /** @brief 重命名后同步内存与 NVS 的最后画面恢复引用；未匹配时 changed 为 false。 */
 esp_err_t app_rename_frame_reference(const char *old_name, const char *new_name, bool &changed);

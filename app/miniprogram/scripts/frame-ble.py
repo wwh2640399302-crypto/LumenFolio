@@ -54,7 +54,7 @@ async def _find_os_connected(target_address=None, known_addresses=None):
             dev = await BluetoothLEDevice.from_bluetooth_address_async(addr_int)
             try:
                 if dev and dev.connection_status == BluetoothConnectionStatus.CONNECTED:
-                    found[target_address] = BLEDevice(target_address, dev.name or '相框', None)
+                    found[target_address] = BLEDevice(target_address, dev.name or '', None)
             finally:
                 if dev:
                     dev.close()
@@ -72,7 +72,7 @@ async def _find_os_connected(target_address=None, known_addresses=None):
             addr = info.id.rsplit('-', 1)[-1].lower()
             if len(addr) != 17 or ':' not in addr:
                 continue
-            candidates.append((addr, info.name or '相框'))
+            candidates.append((addr, info.name or ''))
         unknown = [addr for addr, _ in candidates if addr not in known]
         results = await asyncio.gather(*(_has_frame_service(addr) for addr in unknown))
         matched = set(known) | {addr for addr, ok in zip(unknown, results) if ok}
@@ -93,13 +93,15 @@ class FrameBridge:
         self.subscribed = False
         self.last_use = 0
         self.devices = {}
+        self.names = {}
         self.reset_response = None
         self.unpair_task = None
 
     async def scan(self, target_address=None, timeout=10.0, force=False):
         found = dict(self.devices)
         if not force and target_address and target_address in found:
-            return [{'deviceId': target_address, 'name': found[target_address].name or '相框'}]
+            return [{'deviceId': target_address,
+                     'name': self.names.get(target_address) or found[target_address].name or ''}]
 
         discovered = {}
         first_seen = asyncio.Event()
@@ -111,6 +113,9 @@ class FrameBridge:
             if SERVICE not in uuids and addr != target_address:
                 return
             discovered[addr] = device
+            name = device.name or getattr(adv, 'local_name', None)
+            if name:
+                self.names[addr] = name
             if not first_seen.is_set():
                 first_seen.set()
             if target_address and addr == target_address and not target_seen.is_set():
@@ -138,7 +143,8 @@ class FrameBridge:
         if self.client and self.client.is_connected:
             addresses.add(self.client.address.lower())
         return [{'deviceId': address,
-                 'name': (self.devices.get(address).name if self.devices.get(address) else None) or '相框'}
+                 'name': self.names.get(address) or
+                         ((self.devices.get(address).name if self.devices.get(address) else None) or '')}
                 for address in sorted(addresses)]
 
     async def close(self):

@@ -9,6 +9,14 @@ const { userMessage } = require("../../frame/errors")
 /** 连续建连失败达到该次数后停止自动重连，等待用户主动重试。 */
 const CONNECT_FAILURE_LIMIT = 3
 
+function withTimeout(promise, ms, message) {
+  let timer = null
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms)
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
+
 function targetLabel(value) {
   const trimmed = String(value || "").trim()
   if (!trimmed) return ""
@@ -63,6 +71,7 @@ Page({
   onShow() {
     live.observe(this, workspace, true)
     this.hidden = false
+    this.manualDisconnect = false
     if (!this.unsubscribe) {
       this.unsubscribe = workspace.subscribe((session) => {
         if (this.owner === session) {
@@ -74,7 +83,11 @@ Page({
         }
         this.owner = session
         this.wifiToken = (this.wifiToken || 0) + 1
-        if (!session) this.attempted = false
+        if (!session) {
+          this.attempted = false
+          this.attempt = null
+          this.setData({ busy: false })
+        }
         const saved = wx.getStorageSync("lastFrame") || {}
         const address = rememberedAddress(session?.identity || saved.identity)
         this.setData({
@@ -84,6 +97,7 @@ Page({
           wifiSummary: "", wifiBrief: "", wifiSsid: "", wifiPassword: "", homeWifiMessage: "",
           step: "", devices: [], keyboardBottom: 0,
         })
+        if (!session && !this.attempt) this.scheduleReconnect()
       })
     }
     const current = workspace.current()
@@ -104,10 +118,14 @@ Page({
   /** 同一台相框先尝试已绑定的系统设备，失败后再验证上次的局域网地址。 */
   async quickConnect() {
     if (this.data.busy) return
+    clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = null
+    this.manualDisconnect = false
     const attempt = this.attempt = {}
     this.attempted = true
     this.stopWatch()
     this.setData({ busy: true, error: "", message: "正在连接…" })
+    this.armBusyWatchdog()
     const saved = wx.getStorageSync("lastFrame") || {}
     const address = rememberedAddress(saved.identity)
     const targets = []
@@ -121,7 +139,11 @@ Page({
         try {
           next = create()
           // 电池浅睡下蓝牙建连加首包读取常超过 3.5 秒；仅局域网探活保持 3.5 秒快失败。
-          const status = await next.status(next.link.kind === "bluetooth" ? 8000 : 3500)
+          const status = await withTimeout(
+            next.status(next.link.kind === "bluetooth" ? 8000 : 3500),
+            next.link.kind === "bluetooth" ? 10000 : 4500,
+            "连接超时，请靠近相框后重试",
+          )
           if (saved.identity && status.identity !== saved.identity) throw new Error("设备不匹配")
           // 冷启动时用户可能已经切到图库，允许同一台相框完成后台重连。
           if (attempt !== this.attempt || workspace.current() !== current) {
@@ -144,13 +166,19 @@ Page({
       workspace.close()
       this.setData({ connected: false, currentKind: "", step: "bluetooth", message: "" })
     } finally {
-      if (attempt === this.attempt) this.setData({ busy: false })
+      if (attempt === this.attempt) {
+        this.attempt = null
+        this.setData({ busy: false })
+      }
     }
     this.refresh()
   },
 
   openConnect() {
     if (this.data.busy) return
+    clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = null
+    this.manualDisconnect = false
     this.attempt = null
     this.stopWatch()
     // 用户主动打开连接面板视为重试意图，清掉上一次的失败计数。
@@ -160,6 +188,9 @@ Page({
 
   /** 蓝牙关掉再打开后，用户点重试要能立刻重新连上。 */
   retryConnect() {
+    clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = null
+    this.manualDisconnect = false
     this.stopWatch()
     this.connectFailures = 0
     this.setData({ error: "", message: "", busy: false })
@@ -230,6 +261,10 @@ Page({
   onHide() {
     live.detach(this)
     this.hidden = true
+    clearTimeout(this.busyWatchdog)
+    this.busyWatchdog = null
+    clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = null
     this.brokenImages = null
     this.pick = (this.pick || 0) + 1
     this.addressRequest = null
@@ -244,7 +279,7 @@ Page({
     if (!session || session.link.kind !== "bluetooth") return null
     this.setData({ wifiLoading: true })
     try {
-      const wifi = await session.wifiStatus()
+      const wifi = await withTimeout(session.wifiStatus(8000), 9000, "读取 Wi-Fi 超时")
       if (session !== workspace.current()) return null
       this.setData({
         wifi,
@@ -360,7 +395,8 @@ Page({
   async refresh() {
     this.stopWatch()
     this.pick = (this.pick || 0) + 1
-    this.setData({ error: "", devices: [], message: "正在查找相框。长按重刷键约两秒，只有一台时会直接进入。" })
+    // 新一轮扫描会让旧连接结果失效；先解除旧尝试的 busy，避免旧结果被丢弃后界面永久卡在连接中。
+    this.setData({ busy: false, error: "", devices: [], message: "正在查找相框。长按重刷键约两秒，只有一台时会直接进入。" })
     const watch = watchFrames((found) => {
       if (!found.length || this.hidden) return
       this.setData({ devices: found })
@@ -409,10 +445,11 @@ Page({
     if (this.data.busy) return
     console.log("[ble] pick", device.name, device.deviceId)
     this.setData({ busy: true, error: "", message: "正在连接相框…" })
+    this.armBusyWatchdog()
     let session = null
     try {
       session = FrameSession.bluetooth(device)
-      await session.status()
+      await withTimeout(session.status(), 12000, "连接超时，请靠近相框后重试")
       // 页面已经隐藏或选中的设备已经变了：这次成功不算数，也不能清零失败计数。
       if (this.hidden || pick !== this.pick) {
         session.close()
@@ -462,6 +499,29 @@ Page({
     return (this.connectFailures || 0) < CONNECT_FAILURE_LIMIT
   },
 
+  /** 底层桥或队列异常时兜底释放 busy，避免页面永久停在“正在连接…”。 */
+  armBusyWatchdog() {
+    clearTimeout(this.busyWatchdog)
+    this.busyWatchdog = setTimeout(() => {
+      this.busyWatchdog = null
+      if (!this.data.busy || this.owner) return
+      this.attempt = null
+      this.setData({ busy: false, message: "", error: "连接超时，请检查相框后重试。" })
+    }, 15000)
+  },
+
+  /** 意外断联后有限次自动重连；用户主动离线或页面隐藏时不打扰。 */
+  scheduleReconnect() {
+    if (this.hidden || this.manualDisconnect || !wx.getStorageSync("lastFrame")) return
+    if (!this.shouldRetryConnect()) return
+    clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      if (this.hidden || this.manualDisconnect || workspace.current() || this.data.busy) return
+      this.refresh()
+    }, 1200)
+  },
+
   stopWatch() {
     if (this.finishWatch) this.finishWatch()
     this.finishWatch = null
@@ -471,6 +531,9 @@ Page({
   },
 
   enterOffline() {
+    this.manualDisconnect = true
+    clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = null
     this.attempt = null
     this.stopWatch()
     workspace.open(null)

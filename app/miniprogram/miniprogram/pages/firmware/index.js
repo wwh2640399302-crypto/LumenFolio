@@ -56,7 +56,7 @@ Page({
     deviceNameBusy: false,
     deviceNameError: "",
     deviceNameMessage: "",
-    footerText: "Rev 0.5.6 Designed by HankW & Dengdxx",
+    footerText: "Rev 0.5.7 Designed by HankW & Dengdxx",
   },
 
   onShow() {
@@ -214,7 +214,9 @@ Page({
 
   onFrameStatus(session, status, wasLocked) {
     if (session !== this.pageSession) this.bindSession(session)
-    const deviceName = status?.device_name || status?.project || "LumenFolio"
+    const savedName = (wx.getStorageSync("lastFrame") || {}).name || ""
+    const deviceName = status?.device_name || status?.project ||
+      this.data.deviceName || savedName || "LumenFolio"
     const nameUpdate = this.data.deviceNameEditing ? {} : { deviceNameDraft: deviceName }
     this.setData({ currentVersion: status?.version || "", update: updateInfo(status), deviceName, ...nameUpdate })
     if (this.data.diskBusy) {

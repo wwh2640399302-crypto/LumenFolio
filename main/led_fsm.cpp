@@ -194,7 +194,8 @@ void show(color c)
  * 后续动画直接从 s_current 继续衔接，保证全程无亮度突变。
  */
 bool fade_to(color target, uint32_t duration_ms, bool interruptible = false,
-             bool expect_state = false, led_state_t expected = LED_STATE_CHARGING)
+             bool expect_state = false, led_state_t expected = LED_STATE_CHARGING,
+             int interrupt_rank = -1)
 {
     if (s_led_written && same_color(s_current, target)) {
         return true;
@@ -204,12 +205,16 @@ bool fade_to(color target, uint32_t duration_ms, bool interruptible = false,
     constexpr float kPi = 3.14159265f;
     for (uint32_t step = 1; step <= steps; ++step) {
         if (interruptible) {
-            if (uxQueueMessagesWaiting(s_queue) > 0) {
+            if (interrupt_rank < 0 && uxQueueMessagesWaiting(s_queue) > 0) {
                 return false;
             }
             led_state_t now;
             const bool has_state = active_state(&now);
-            if (expect_state ? (!has_state || now != expected) : has_state) {
+            if (interrupt_rank >= 0) {
+                if (has_state && state_rank(now) <= interrupt_rank) {
+                    return false;
+                }
+            } else if (expect_state ? (!has_state || now != expected) : has_state) {
                 return false;
             }
         }
@@ -228,8 +233,9 @@ void play(const event_item &item)
     switch (item.event) {
     case LED_EV_ANOMALY:
         for (uint8_t n = 0; n < kAnomalyFlashes; ++n) {
-            fade_to(kRed, kFastHalfMs);
-            fade_to(kOff, kFastHalfMs);
+            // 异常灯语较长，但刷新/传输状态出现时必须立即让出，不能把设备状态灯锁死 3 秒。
+            if (!fade_to(kRed, kFastHalfMs, true, false, LED_STATE_CHARGING, 1)) return;
+            if (!fade_to(kOff, kFastHalfMs, true, false, LED_STATE_CHARGING, 1)) return;
         }
         break;
     case LED_EV_BATTERY: {
