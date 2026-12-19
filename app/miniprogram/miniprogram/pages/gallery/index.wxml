@@ -155,7 +155,7 @@
     </view>
     <view class="task-pill">下一页</view>
   </button>
-  <view class="lock-reason" wx:if="{{next && busy}}">
+  <view class="lock-reason" wx:if="{{next && busy && snapshot}}">
     正在处理，请稍候
   </view>
 
