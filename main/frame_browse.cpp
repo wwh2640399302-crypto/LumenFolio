@@ -607,10 +607,20 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
     uint8_t prefetched[1024] = {};
     size_t prefetched_bytes = 0;
     size_t extra_drained = 0;
+    auto close_after_text = [&](const char *status, const char *message) {
+        httpd_resp_set_hdr(request, "Connection", "close");
+        (void)send_text(request, status, message);
+        return ESP_FAIL;
+    };
+    auto close_after_err = [&](httpd_err_code_t code, const char *message) {
+        httpd_resp_set_hdr(request, "Connection", "close");
+        (void)httpd_resp_send_err(request, code, message);
+        return ESP_FAIL;
+    };
     if (multipart) {
         if (!receive_multipart_prefix(request, &prefix_bytes, prefetched, sizeof(prefetched), &prefetched_bytes) ||
             frame_bytes > request->content_len - prefix_bytes) {
-            return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "multipart 帧体不完整");
+            return close_after_err(HTTPD_400_BAD_REQUEST, "multipart 帧体不完整");
         }
         if (prefetched_bytes > frame_bytes) {
             // 极短压缩帧的末尾边界可能已随预读进入缓冲，扣减剩余待丢弃字节避免阻塞。
@@ -621,7 +631,7 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
     epd_frame_info_t info = {};
     if (prefetched_bytes < EPD_FRAME_ZLIB_HEADER_BYTES) {
         if (receive_exact(request, prefetched + prefetched_bytes, EPD_FRAME_ZLIB_HEADER_BYTES - prefetched_bytes) != ESP_OK) {
-            return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "没有收到完整帧头");
+            return close_after_err(HTTPD_400_BAD_REQUEST, "没有收到完整帧头");
         }
         prefetched_bytes = EPD_FRAME_ZLIB_HEADER_BYTES;
     }
@@ -631,7 +641,7 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
                    (frame_bytes > info.frame_bytes &&
                     (!board_sd_can_embed_thumb(sd_name) ||
                      frame_bytes - info.frame_bytes > kBoardSdThumbMaxBytes + kBoardSdThumbFooterBytes))))) {
-        return send_text(request, "422 Unprocessable Content", "帧头或帧长度无效\n");
+        return close_after_text("422 Unprocessable Content", "帧头或帧长度无效\n");
     }
     const int64_t upload_start = esp_timer_get_time();
     const esp_err_t err = save_sd_upload(request, sd_name, prefetched, prefetched_bytes, info, frame_bytes);
@@ -640,23 +650,22 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
     switch (err) {
     case ESP_OK: break;
     case ESP_ERR_INVALID_ARG:
-        return httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "帧文件名非法");
+        return close_after_err(HTTPD_400_BAD_REQUEST, "帧文件名非法");
     case ESP_ERR_NOT_ALLOWED:
-        return send_text(request, "409 Conflict", "SD 卡已有同名文件或目录\n");
+        return close_after_text("409 Conflict", "SD 卡已有同名文件或目录\n");
     case ESP_ERR_TIMEOUT:
-        send_text(request, "408 Request Timeout", "画面接收超时，请检查 Wi-Fi 后重试\n");
-        return ESP_FAIL;  // Close the connection with an unread request body.
+        return close_after_text("408 Request Timeout", "画面接收超时，请检查 Wi-Fi 后重试\n");
     case ESP_ERR_INVALID_CRC:
     case ESP_ERR_INVALID_RESPONSE:
-        return send_text(request, "422 Unprocessable Content", "帧未收完整或校验失败\n");
+        return close_after_text("422 Unprocessable Content", "帧未收完整或校验失败\n");
     case ESP_ERR_NO_MEM:
-        return send_text(request, "503 Service Unavailable", "相框暂时没有足够的解码内存\n");
+        return close_after_text("503 Service Unavailable", "相框暂时没有足够的解码内存\n");
     case ESP_ERR_INVALID_STATE:
-        return send_text(request, "503 Service Unavailable", "SD 卡未挂载\n");
+        return close_after_text("503 Service Unavailable", "SD 卡未挂载\n");
     case ESP_ERR_INVALID_SIZE:
-        return send_text(request, "507 Insufficient Storage", "SD 卡空间不足\n");
+        return close_after_text("507 Insufficient Storage", "SD 卡空间不足\n");
     default:
-        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "画面没有写入");
+        return close_after_err(HTTPD_500_INTERNAL_SERVER_ERROR, "画面没有写入");
     }
 
     if (multipart) drain_request(request, request->content_len - prefix_bytes - frame_bytes - extra_drained);
@@ -1345,11 +1354,18 @@ bool build_and_store_thumbnail(const char *name)
     auto *pixels = static_cast<uint8_t *>(
         heap_caps_malloc(2 * EPD_FRAME_PIXEL_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (pixels == nullptr) return false;
+    if (!app_frame_precache_allowed() || s_thumb_outstanding.load() > 0) {
+        heap_caps_free(pixels);
+        return false;
+    }
     uint8_t *scratch = pixels + EPD_FRAME_PIXEL_BYTES;
     const esp_err_t err = board_sd_decode_frame(name, pixels, scratch);
     size_t bytes = (EPD_FRAME_WIDTH / 2) * (EPD_FRAME_HEIGHT / 2) * 2;
-    const bool built = err == ESP_OK && make_thumbnail_lth2(pixels, scratch, &bytes);
-    if (built) (void)board_sd_append_thumb(name, scratch, bytes);
+    const bool built = err == ESP_OK && app_frame_precache_allowed() &&
+                       s_thumb_outstanding.load() == 0 && make_thumbnail_lth2(pixels, scratch, &bytes);
+    if (built && app_frame_precache_allowed() && s_thumb_outstanding.load() == 0) {
+        (void)board_sd_append_thumb(name, scratch, bytes);
+    }
     heap_caps_free(pixels);
     return built;
 }
@@ -1377,6 +1393,7 @@ void thumbnail_precache_task(void *)
 
 void request_thumb_precache(void)
 {
+    std::lock_guard lock(s_thumb_lock);
     if (s_thumb_precache_task == nullptr) {
         if (xTaskCreatePinnedToCore(thumbnail_precache_task, "thumb_precache", 8192, nullptr, 1,
                                     &s_thumb_precache_task, 1) != pdPASS) {

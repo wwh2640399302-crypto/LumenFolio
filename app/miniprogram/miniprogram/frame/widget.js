@@ -121,6 +121,10 @@ function memoMetadata(model) {
 function restoreMemo(data) {
   if (data?.kind !== "memo") return data
   const model = { ...data }
+  if (typeof model.body !== "string") {
+    if (model.runs == null && model.flow !== true) return model
+    throw new Error("备忘录格式数据损坏，请检查 TF 卡文件")
+  }
   if (model.flow && model.layout === "grid") model.title = gridTitle(model.body)
   if (model.runs == null) return model
   const invalid = () => new Error("备忘录格式数据损坏，请检查 TF 卡文件")
@@ -153,7 +157,8 @@ function styleAt(draft, index) {
 }
 
 function editorStyle(attributes, fallback) {
-  const color = String(attributes.color || "").toLowerCase().replace(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/,
+  const color = String(attributes.color || "").toLowerCase().replace(
+    /rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*[\d.]+)?\)/,
     (_, r, g, b) => "#" + [r, g, b].map(value => Number(value).toString(16).padStart(2, "0")).join(""))
   const size = Math.round(parseFloat(attributes.fontSize || attributes.size) * 2)
   return {
@@ -169,7 +174,7 @@ function readDelta(delta, fallback) {
   for (const { insert, attributes = {} } of delta.ops) {
     if (typeof insert !== "string") continue
     const mark = packStyle(editorStyle(attributes, fallback))
-    for (const char of insert) {
+    for (const char of insert.replace(/\r/g, "")) {
       body += char
       if (char === "\n") align += Math.max(0, alignment.indexOf(attributes.align))
       else marks += mark

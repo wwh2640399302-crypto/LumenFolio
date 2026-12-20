@@ -139,7 +139,10 @@ class FrameBridge:
 
         if not discovered or (target_address and target_address not in discovered):
             discovered.update(await _find_os_connected(target_address, self.devices.keys()))
-        self.devices = discovered
+        if target_address:
+            self.devices.update(discovered)
+        else:
+            self.devices = discovered
         addresses = set(self.devices)
         if self.client and self.client.is_connected:
             addresses.add(self.client.address.lower())
@@ -165,15 +168,19 @@ class FrameBridge:
     def on_disconnect(self, client):
         if self.client is client:
             self.session = ''
+            self.subscribed = False
+            self.reset_response = None
+            self.tx_prefix = bytearray()
             self.devices.pop(client.address.lower(), None)
+            self.changed.set()
 
     async def connect(self, address):
         if not self.client or not self.client.is_connected or self.client.address.lower() != address:
             await self.close()
             if address not in self.devices:
                 await self.scan(target_address=address, timeout=10.0)
-            # 电池 1 秒广播下 Windows WinRT 单次建连偶发卡满超时，用两次较短超时并重扫刷新句柄可显著提高首轮成功率。
-            for attempt, timeout_s in enumerate((8, 10)):
+            # 电池 1 秒广播下 Windows WinRT 单次建连偶发卡满超时，用两次较短超时并重扫刷新句柄。
+            for attempt, timeout_s in enumerate((6, 7)):
                 device = self.devices.get(address)
                 if not device:
                     raise ValueError('未发现相框，请长按重刷键两秒再连接')
@@ -203,10 +210,11 @@ class FrameBridge:
                         raise
                     print(time.strftime('%H:%M:%S'), 'GATT not ready, retry', type(exc).__name__, flush=True)
                     self.devices.pop(address, None)
-                    await self.scan(target_address=address, timeout=6.0, force=True)
+                    await self.scan(target_address=address, timeout=4.0, force=True)
         if not self.client.is_connected:
             raise ValueError('蓝牙已断开。恢复出厂后请在系统蓝牙中忽略旧设备，再长按重刷键 2 秒重新配对')
         self.reset_response = None
+        self.tx_prefix = bytearray()
         print('BLE status notifications:', self.subscribed, flush=True)
         self.session = secrets.token_hex(16)
         self.changed.set()
@@ -267,15 +275,13 @@ class FrameBridge:
             return {'changed': session == self.session}
         if action == '/connected':
             connected = bool(self.client and self.session and session == self.session and self.client.is_connected)
-            if connected:
-                self.last_use = time.monotonic()
             return {'connected': connected}
         async with self.lock:
             self.last_use = time.monotonic()
             if action == '/scan':
                 return await self.scan()
             if action == '/connect':
-                return await asyncio.wait_for(self.connect(data.decode('ascii').lower()), timeout=22)
+                return await asyncio.wait_for(self.connect(data.decode('ascii').lower()), timeout=28)
             if not self.session or session != self.session or not self.client.is_connected:
                 raise ValueError('蓝牙连接已断开，请重新连接')
             if action == '/close':
@@ -294,8 +300,15 @@ class FrameBridge:
                 await self.client.write_gatt_char(WRITE, data, response=data[0] != 4)
                 if data[0] in (1, 3):
                     self.reset_response = None
-                elif data.startswith(b'\x02POST /factory-reset HTTP/1.1\r\n'):
-                    self.reset_response = bytearray()
+                    self.tx_prefix = bytearray()
+                else:
+                    if not hasattr(self, 'tx_prefix'):
+                        self.tx_prefix = bytearray()
+                    chunk = data[1:] if data[0] == 2 else (data[2:] if data[0] == 4 else b'')
+                    if chunk and len(self.tx_prefix) < 40:
+                        self.tx_prefix.extend(chunk[:40 - len(self.tx_prefix)])
+                    if self.tx_prefix.startswith(b'POST /factory-reset HTTP/1.1\r\n'):
+                        self.reset_response = bytearray()
                 # Windows 首次连接可能先返回默认 MTU，收到 OPEN 确认后再取一次。
                 if data[0] == 1:
                     return {'mtu': self.client.mtu_size}

@@ -3149,6 +3149,10 @@ esp_err_t board_sd_browse_open(const char *name, size_t &size)
     if (s_card == nullptr) {
         return ESP_ERR_NOT_FOUND;
     }
+    if (s_browse_file != nullptr) {
+        fclose(s_browse_file);
+        s_browse_file = nullptr;
+    }
     s_browse_file = open_browse_frame(name, size);
     return s_browse_file != nullptr ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
@@ -3975,19 +3979,46 @@ esp_err_t board_sd_browse_read(uint8_t *data, size_t size)
     return fread(data, 1, size, s_browse_file) == size ? ESP_OK : ESP_FAIL;
 }
 
+struct MemoryFrameSource {
+    const uint8_t *data;
+    size_t size;
+};
+
+static esp_err_t read_frame_memory(void *context, size_t offset, uint8_t *data, size_t size)
+{
+    const auto *src = static_cast<const MemoryFrameSource *>(context);
+    if (src == nullptr || offset > src->size || size > src->size - offset) return ESP_FAIL;
+    if (size != 0) memcpy(data, src->data + offset, size);
+    return ESP_OK;
+}
+
 esp_err_t board_sd_decode_frame(const char *name, uint8_t *pixels, uint8_t *compressed)
 {
     if (!is_frame_name(name)) {
         return ESP_ERR_INVALID_ARG;
     }
-    std::lock_guard lock(s_sd_mutex);
+    std::unique_lock lock(s_sd_mutex);
     if (s_card == nullptr) {
         return ESP_ERR_NOT_FOUND;
     }
-    size_t size;
+    size_t size = 0;
     FILE *file = open_browse_frame(name, size);
     if (file == nullptr) {
         return ESP_ERR_NOT_FOUND;
+    }
+    if (!widget_dynamic(name) && size > 0 && size <= kBoardSdThumbMaxBytes + EPD_FRAME_PIXEL_BYTES + 4096) {
+        auto *raw = static_cast<uint8_t *>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (raw != nullptr) {
+            const bool read_ok = fread(raw, 1, size, file) == size;
+            fclose(file);
+            lock.unlock();
+            MemoryFrameSource source{raw, size};
+            const esp_err_t err = read_ok
+                ? epd_frame_decode(read_frame_memory, &source, size, pixels, compressed)
+                : ESP_FAIL;
+            heap_caps_free(raw);
+            return err;
+        }
     }
     const esp_err_t err = epd_frame_decode(read_frame_file, file, size, pixels, compressed);
     if (err == ESP_OK) widget_overlay(file, name, pixels);
@@ -4135,9 +4166,11 @@ esp_err_t board_sd_append_thumb(const char *name, const uint8_t *lth2, size_t lt
     if (fseek(file, static_cast<long>(info.frame_bytes), SEEK_SET) != 0 ||
         fwrite(lth2, 1, lth2_bytes, file) != lth2_bytes ||
         fwrite(footer, 1, sizeof(footer), file) != sizeof(footer) ||
-        fflush(file) != 0) {
+        !sync_file(file)) {
         err = errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
-        ftruncate(fileno(file), static_cast<off_t>(info.frame_bytes));
+        if (ftruncate(fileno(file), static_cast<off_t>(info.frame_bytes)) != 0) {
+            ESP_LOGW(kTag, "%s 缩略图回滚截断失败：%d", name, errno);
+        }
     } else {
         ESP_LOGI(kTag, "%s 尾部写入 LTH2 缩略图 (%zu B)", name, lth2_bytes);
     }
@@ -4274,11 +4307,30 @@ esp_err_t board_sd_load_frame(const char *path)
     }
 
     uint8_t *scratch = const_cast<uint8_t *>(epd_fb_front());
-    const esp_err_t result = epd_frame_decode(read_frame_file, file,
-                                             static_cast<size_t>(info.st_size), scratch, back);
-    if (result == ESP_OK) widget_overlay(file, strrchr(path, '/') ? strrchr(path, '/') + 1 : path, scratch);
-    fclose(file);
-    lock.unlock();
+    const char *base_name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+    const size_t file_size = static_cast<size_t>(info.st_size);
+    esp_err_t result = ESP_FAIL;
+    bool decoded_in_mem = false;
+    if (!widget_dynamic(base_name) && file_size > 0 && file_size <= kBoardSdThumbMaxBytes + EPD_FRAME_PIXEL_BYTES + 4096) {
+        auto *raw = static_cast<uint8_t *>(heap_caps_malloc(file_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (raw != nullptr) {
+            const bool read_ok = fread(raw, 1, file_size, file) == file_size;
+            fclose(file);
+            lock.unlock();
+            decoded_in_mem = true;
+            MemoryFrameSource source{raw, file_size};
+            result = read_ok
+                ? epd_frame_decode(read_frame_memory, &source, file_size, scratch, back)
+                : ESP_FAIL;
+            heap_caps_free(raw);
+        }
+    }
+    if (!decoded_in_mem) {
+        result = epd_frame_decode(read_frame_file, file, file_size, scratch, back);
+        if (result == ESP_OK) widget_overlay(file, base_name, scratch);
+        fclose(file);
+        lock.unlock();
+    }
     if (result == ESP_OK) {
         epd_fb_draw_rows(scratch);
     } else {
@@ -4316,6 +4368,7 @@ esp_err_t board_sd_save_system(const char *name, const void *bytes, size_t size)
         return ESP_FAIL;
     }
     if (rename(temp, path)) {
+        unlink(temp);
         rename(backup, path);
         return ESP_FAIL;
     }

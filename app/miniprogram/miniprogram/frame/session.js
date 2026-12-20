@@ -61,6 +61,7 @@ class FrameSession {
     this.lanAddress = link.kind === "wifi" ? link.host : ""
     this.closed = false
     if (this.link && typeof this.link === "object") {
+      this.link.pauseKeepalive = () => this.borrowingWifi > 0 || Boolean(this.upgrading)
       this.link.onStatusHint = () => {
         if (!this.closed && this.onStatusHint) this.onStatusHint()
       }
@@ -207,7 +208,7 @@ class FrameSession {
         : Boolean(this.lastStatus && this.lastStatus.display_result !== "factory-reset-ok")
     )
     if (resetDetected) {
-      localCache.clearMiniProgramCaches()
+      localCache.clearMiniProgramCaches({ preserveResetEpochs: true })
       if (resetEpoch > 0) localCache.rememberResetEpoch(this.identity, resetEpoch)
       this.invalidateReads()
     }
@@ -227,7 +228,7 @@ class FrameSession {
     if (!this.identity || typeof wx === "undefined" || !wx.getStorageSync) return
     const saved = wx.getStorageSync("lastFrame")
     if (saved && saved.identity === this.identity && saved.name !== name) {
-      wx.setStorageSync("lastFrame", { ...saved, name })
+      try { wx.setStorageSync("lastFrame", { ...saved, name }) } catch {}
     }
   }
 
@@ -316,7 +317,7 @@ class FrameSession {
       const expected = identityFromBluetooth(this.link.deviceId)
       if (reported && expected && reported !== expected) throw new Error("连上了另一台相框")
     }
-    if (this.identity && this.identity !== reported) throw new Error("相框地址已变化，请重新连接")
+    if (this.identity && reported && this.identity !== reported) throw new Error("相框地址已变化，请重新连接")
     this.identity = reported
     return this.recordStatus({ ...status, summary: formatStatus(status), identity: reported })
   }
@@ -407,11 +408,13 @@ class FrameSession {
       if (wifi.configured === false && !wifi.connected) throw new Error("相框尚未配网")
       if (!wifi.connected || !wifi.ip) {
         // ESP32-S3 启动 STA + 关联 + DHCP 通常需要 1.5–2.5 s，先等过握手前期再低频轮询蓝牙。
+        const { TERMINAL_REASONS } = require("./wifi")
         await new Promise((resolve) => setTimeout(resolve, 900))
         for (let i = 0; (!wifi.connected || !wifi.ip) && i < 12; i++) {
           if (this.closed || this.link.closed) break
           wifi = await this.wifiStatus(3000)
           if (wifi.connected && wifi.ip) break
+          if (wifi.configured === false || TERMINAL_REASONS.has(Number(wifi.reason) || 0)) break
           await new Promise((resolve) => setTimeout(resolve, 700))
         }
       }
@@ -472,8 +475,9 @@ class FrameSession {
   }
 
   /** 只在发送前降级，已发送的请求由回执判定结果，禁止跨通道重复提交。 */
-  async transport(preview = false) {
+  async transport(preview = false, options = {}) {
     if (this.closed || this.link.closed) throw new Error("连接已关闭")
+    const wake = options.wake !== false
     const reuseWindow = this.lanIdleWindowMs()
     if (this.link.kind === "wifi") {
       if (!preview || Date.now() - this.lastLanOkAt >= reuseWindow) {
@@ -483,6 +487,7 @@ class FrameSession {
       return this
     }
     if (preview && this.lanSession && Date.now() - this.lastLanOkAt < reuseWindow) return this.lanSession
+    if (!wake) return this
     if (!this.preparing) this.preparing = this.probeOrWake().finally(() => { this.preparing = null })
     try {
       return await this.preparing
@@ -805,11 +810,11 @@ class FrameSession {
   }
 
   /** 组件源数据和字形与 EPD1 一起提交，服务端按稳定 id 原位更新。 */
-  async saveWidget(frame, id, progress) {
+  async saveWidget(frame, id, progress, signal) {
     return this.withTransferChannel(async (channel) => {
       await channel.syncClock()
       try {
-        return await channel.sendFrame(frame, "sd", id, progress, true)
+        return await channel.sendFrame(frame, "sd", id, progress, true, { signal })
       } catch (error) {
         if (error && error.saved === true && error.registered === false &&
             typeof channel.registerWidget === "function") {
@@ -894,7 +899,9 @@ class FrameSession {
     if (source === "sd") query.id = (widget || options.exactName) ? name : frameFileName(name)
     let response
     if (this.link.kind === "wifi") {
-      const path = `${wx.env.USER_DATA_PATH}/lumen-upload-${Date.now()}-${Math.floor(Math.random() * 100000)}.bin`
+      const thumb = require("./thumb")
+      const path = `${wx.env.USER_DATA_PATH}/lumen-upload-0-0.bin`
+      thumb.retainFile(path)
       try {
         await writeUploadFile(path, frame)
         beginSend()
@@ -907,7 +914,8 @@ class FrameSession {
           signal: options.signal,
         })
       } finally {
-        removeUploadFile(path)
+        thumb.releaseFile(path)
+        await removeUploadFile(path)
       }
     } else {
       const payload = widget ? frame : stripThumbTrailer(frame)
@@ -1098,20 +1106,20 @@ function rememberedAddress(identity = "") {
 
 function rememberAddress(identity, address) {
   if (address === undefined) {
-    wx.setStorageSync(STORAGE, String(identity || ""))
+    try { wx.setStorageSync(STORAGE, String(identity || "")) } catch {}
     return
   }
   const key = String(identity || "")
   const value = String(address || "").trim()
   if (!value) return
   if (!key) {
-    wx.setStorageSync(STORAGE, value)
+    try { wx.setStorageSync(STORAGE, value) } catch {}
     return
   }
   const map = readAddressMap()
   map[key] = value
   try { wx.setStorageSync(ADDRESSES, map) } catch {}
-  wx.setStorageSync(STORAGE, value)
+  try { wx.setStorageSync(STORAGE, value) } catch {}
 }
 
 function forgetAddress(identity) {
@@ -1122,7 +1130,9 @@ function forgetAddress(identity) {
   if (previous === undefined) return
   delete map[key]
   try { wx.setStorageSync(ADDRESSES, map) } catch {}
-  if (wx.getStorageSync(STORAGE) === previous) wx.removeStorageSync(STORAGE)
+  try {
+    if (wx.getStorageSync(STORAGE) === previous) wx.removeStorageSync(STORAGE)
+  } catch {}
 }
 
 function writeUploadFile(path, data) {
@@ -1131,19 +1141,21 @@ function writeUploadFile(path, data) {
       filePath: path,
       data,
       success: () => resolve(path),
-      fail: (error) => reject(new Error(error.errMsg || "无法准备 Wi-Fi 上传文件")),
+      fail: (error) => reject(Object.assign(new Error(error.errMsg || "无法准备 Wi-Fi 上传文件"), error)),
     })
   })
-  return write().catch((error) => {
-    if (!/storage limit|quota|ENOSPC|no space left/i.test(error.message || "")) throw error
-    // Wi-Fi 上传需要约 1 MB 临时文件；先回收本程序生成的预览缓存，再重试一次。
-    require("./thumb").clearAllThumbCaches()
+  return write().catch(async (error) => {
+    const { isQuotaError } = require("./errors")
+    if (!isQuotaError(error)) throw error
+    // Wi-Fi 上传需要约 1 MB 临时文件；先回收孤立文件与未占用缓存，再重试一次，避免误删在途上传。
+    const thumb = require("./thumb")
+    await thumb.reclaimThumbSpace(new Set([path]))
     return write()
   })
 }
 
 function removeUploadFile(path) {
-  wx.getFileSystemManager().unlink({ filePath: path, fail: () => {} })
+  return require("./thumb").unlinkSyncOrAsync(path)
 }
 
 module.exports = { FrameSession, rememberedAddress, rememberAddress, forgetAddress }

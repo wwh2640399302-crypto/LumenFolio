@@ -119,6 +119,19 @@ void lumenfolio::board_sleep::enter(uint32_t timer_seconds)
 
     gpio_deep_sleep_hold_en();
 
+    // 关机刷屏或收尾期间若用户刚好按住按键，有限等待松开后再决定 EXT1 唤醒掩码。
+    for (int wait_ms = 0; wait_ms < 1500; wait_ms += 20) {
+        bool any_low = false;
+        for (gpio_num_t key : kWakeKeys) {
+            if (gpio_get_level(key) == 0) {
+                any_low = true;
+                break;
+            }
+        }
+        if (!any_low) break;
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+
     uint64_t mask = 0;
     for (gpio_num_t key : kWakeKeys) {
         if (gpio_get_level(key) != 0) {

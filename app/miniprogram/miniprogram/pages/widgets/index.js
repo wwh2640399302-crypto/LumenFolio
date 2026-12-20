@@ -1,10 +1,11 @@
 const live = require("../../frame/live")
 const { durationLabel, chooseDuration } = require("../../frame/duration")
-const { bmpFromThumb, writeThumbnail, removeFile, clearAllThumbCaches } = require("../../frame/thumb")
+const { bmpFromThumb, writeThumbnail, removeFile } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
 const widget = require("../../frame/widget")
 const location = require("../../frame/location")
 const cityLabels = require("../../frame/city-label")
+const { readWidgets, saveWidgets } = require("../../frame/gallery-cache")
 const { userMessage } = require("../../frame/errors")
 
 const types = [
@@ -86,6 +87,7 @@ Page({
   bindSession(session) {
     if (this.owner && this.owner !== session) {
       this.buffer = null
+      this.cachedIdentity = ""
       this.cancelPending()
       removeFile(this.weatherThumbPath)
       this.weatherThumbPath = ""
@@ -95,6 +97,17 @@ Page({
     if (this.pageHidden) return
     this.pageSession = session
     this.setData({ connected: !!session })
+    if (!this.data.kind) {
+      let identity = session?.identity || ""
+      if (!identity) {
+        try { identity = wx.getStorageSync("lastFrame")?.identity || "" } catch {}
+      }
+      if (identity && (this.cachedIdentity !== identity || !this.data.items.length)) {
+        const cached = readWidgets(identity)
+        this.cachedIdentity = identity
+        if (cached && cached.items.length) this.setData({ items: cached.items })
+      }
+    }
     if (this.data.kind && this.data.kind !== "weather") this.preview()
     if (!session || this.data.diskBusy || this.data.cardMissing) return
     if (this.data.kind === "weather") this.syncPlaylist()
@@ -105,15 +118,40 @@ Page({
     live.detach(this)
     this.pageHidden = true
     this.cancelPending()
+    this.clearWeatherThumb()
     this.buffer = null
+  },
+
+  clearWeatherThumb() {
+    if (this.weatherThumbPath) {
+      removeFile(this.weatherThumbPath)
+      this.weatherThumbPath = ""
+    }
+    if (this.data.weatherPreview) this.setData({ weatherPreview: "" })
   },
 
   cancelPending() {
     this.listTicket = (this.listTicket || 0) + 1
+    if (this.weatherPreviewSignal) {
+      this.weatherPreviewSignal.aborted = true
+      this.weatherPreviewSignal.cancel?.()
+      this.weatherPreviewSignal = null
+    }
+    if (this.saveSignal) {
+      this.saveSignal.aborted = true
+      this.saveSignal.cancel?.()
+      this.saveSignal = null
+    }
     this.setData({ itemsLoading: false, playlistBusy: false, weatherBusy: false })
     this.pageSession = null
     this.playlistTicket = (this.playlistTicket || 0) + 1
     this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
+    if (this.weatherPreviewSignal) {
+      this.weatherPreviewSignal.aborted = true
+      this.weatherPreviewSignal.cancel?.()
+      this.weatherPreviewSignal = null
+    }
+    this.clearWeatherThumb()
     this.locationTicket = (this.locationTicket || 0) + 1
     this.citySearchTicket = (this.citySearchTicket || 0) + 1
     if (this.data.locating || this.data.searchingCity) {
@@ -252,6 +290,8 @@ Page({
         }
       }
       if (session === this.pageSession && ticket === this.listTicket) {
+        this.cachedIdentity = session.identity || this.cachedIdentity || ""
+        saveWidgets(session, items)
         this.setData({ items })
       }
     } catch (error) {
@@ -271,6 +311,12 @@ Page({
     this.setData({ playlistBusy: false, weatherBusy: false })
     clearTimeout(this.weatherTimer)
     this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
+    if (this.weatherPreviewSignal) {
+      this.weatherPreviewSignal.aborted = true
+      this.weatherPreviewSignal.cancel?.()
+      this.weatherPreviewSignal = null
+    }
+    this.clearWeatherThumb()
     this.locationTicket = (this.locationTicket || 0) + 1
     this.citySearchTicket = (this.citySearchTicket || 0) + 1
     clearTimeout(this.paintTimer)
@@ -301,7 +347,7 @@ Page({
   },
 
   edit(event) {
-    if (this.data.busy || this.data.diskBusy) return
+    if (!this.pageSession || this.data.busy || this.data.diskBusy) return
     const item = this.data.items.find((entry) => entry.id === event.currentTarget.dataset.id)
     if (item) this.open(item.kind, item)
   },
@@ -557,19 +603,21 @@ Page({
     if (!session || session !== workspace.current() || !this.data.previewReady ||
         this.data.busy || this.data.diskBusy || this.data.cardMissing || this.data.liveBusy || this.data.playlistBusy) return
     const model = this.model()
-    const id = this.data.editing || (model.kind === "calendar" ? "LF-calendar.bin" : `LF-${model.kind}-${Date.now()}.bin`)
+    const previousEditing = this.data.editing
+    const id = previousEditing || (model.kind === "calendar" ? "LF-calendar.bin" : `LF-${model.kind}-${Date.now()}.bin`)
     this.buffer = null
-    this.setData({ editing: id, busy: true, progress: "正在生成六色画面…", error: "" })
+    const signal = this.saveSignal = { aborted: false }
+    this.setData({ busy: true, progress: "正在生成六色画面…", error: "" })
     try {
       await new Promise((resolve) => wx.nextTick(resolve))
-      if (session !== this.pageSession) return
+      if (session !== this.pageSession || signal.aborted) return
       const legacyMemo = model.kind === "memo" && !(Number(session.lastStatus?.build) >= 5002)
       const frame = widget.encode(model, widget.localDay(), legacyMemo)
       this.setData({ progress: "准备传输…" })
       const result = await session.saveWidget(frame, id, (sent, total) => {
         if (session !== workspace.current() || session !== this.pageSession) return
         this.setData({ progress: sent >= total ? "等待相框上屏…" : `正在传输 ${Math.floor(sent * 100 / total)}%` })
-      })
+      }, signal)
       if (session !== workspace.current() || session !== this.pageSession) return
       const registered = !result || result.registered !== false
       const enabled = result && typeof result.enabled === "boolean"
@@ -598,14 +646,16 @@ Page({
       })
     } catch (error) {
       if (session !== this.pageSession) return
+      const persisted = Boolean(error && error.saved === true)
       this.setData({
-        editing: id,
+        editing: persisted ? id : previousEditing,
         error: userMessage(error, "保存组件失败，请检查相框连接后重试。"),
-        progress: error && error.saved === true && error.registered === false
+        progress: persisted && error.registered === false
           ? "组件已保存，但轮播登记失败，请重试。"
           : "",
       })
     } finally {
+      if (this.saveSignal === signal) this.saveSignal = null
       if (session === this.owner) this.setData({ busy: false })
     }
   },
@@ -1020,35 +1070,41 @@ Page({
 
   async loadWeatherPreview(session = workspace.current()) {
     if (!session || this.data.kind !== "weather") return
+    if (this.weatherPreviewSignal) {
+      this.weatherPreviewSignal.aborted = true
+      this.weatherPreviewSignal.cancel?.()
+    }
+    const signal = this.weatherPreviewSignal = { aborted: false }
     const ticket = this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
     this.setData({ weatherPreviewLoading: true, weatherPreviewError: "" })
     try {
-      const thumb = await session.thumbnail("sd", "weather.bin", 2, "rle")
+      const thumb = await session.thumbnail("sd", "weather.bin", 2, "lth2", signal)
+      if (signal.aborted || this.weatherPreviewTicket !== ticket || this.pageSession !== session) return
       const bmp = bmpFromThumb(thumb.data, thumb.width, thumb.height)
-      let path
-      try {
-        path = await writeThumbnail(bmp)
-      } catch (error) {
-        if (!/storage limit|quota|ENOSPC|no space left/i.test(error.message || "")) throw error
-        // 天气预览是 481 KB 的 BMP，旧图库缓存占满配额时先清掉本程序缓存再重试一次。
-        clearAllThumbCaches()
-        path = await writeThumbnail(bmp)
+      // 先释放旧天气预览再写新图，避免刷新瞬间双份 481 KB BMP 叠加占用空间。
+      const { unlinkSyncOrAsync } = require("../../frame/thumb")
+      const previous = this.weatherThumbPath
+      if (previous) {
+        this.weatherThumbPath = ""
+        this.setData({ weatherPreview: "" })
+        await unlinkSyncOrAsync(previous)
       }
-      if (this.weatherPreviewTicket !== ticket || this.pageSession !== session) {
+      const path = await writeThumbnail(bmp, { kind: "weather", autoReclaim: true })
+      if (signal.aborted || this.weatherPreviewTicket !== ticket || this.pageSession !== session) {
         removeFile(path)
         return
       }
-      const previous = this.weatherThumbPath
       this.weatherThumbPath = path
       this.setData({ weatherPreview: path, weatherPreviewLoading: false, weatherPreviewError: "" })
-      if (previous && previous !== path) removeFile(previous)
     } catch (error) {
-      if (this.weatherPreviewTicket === ticket && this.pageSession === session) {
+      if (!signal.aborted && this.weatherPreviewTicket === ticket && this.pageSession === session) {
         this.setData({
           weatherPreviewLoading: false,
           weatherPreviewError: userMessage(error, "暂时无法读取天气预览。"),
         })
       }
+    } finally {
+      if (this.weatherPreviewSignal === signal) this.weatherPreviewSignal = null
     }
   },
 

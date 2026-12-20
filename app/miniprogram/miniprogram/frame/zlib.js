@@ -427,6 +427,7 @@ function buildDecodeTable(lengths, count, targetBuf = null) {
   }
   const size = 1 << maxBits
   const table = targetBuf || new Int32Array(size)
+  if (targetBuf) table.fill(0, 0, size)
   for (let sym = 0; sym < count; sym += 1) {
     const len = lengths[sym]
     if (len === 0) continue

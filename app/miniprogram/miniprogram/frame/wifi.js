@@ -64,9 +64,16 @@ function wifiFailure(wifi, options = {}) {
   return `连接${ssid || " Wi-Fi"}失败，请检查 Wi-Fi 名称和密码。`
 }
 
+function utf8Length(value) {
+  return encodeURIComponent(String(value || "")).replace(/%[0-9A-F]{2}/gi, "x").length
+}
+
 function validationError(ssid, password) {
-  if (!String(ssid || "").trim()) return "请输入 Wi-Fi 名称"
-  if (password && (password.length < 8 || password.length > 63)) return "Wi-Fi 密码必须为空或 8–63 位"
+  const trimmed = String(ssid || "").trim()
+  if (!trimmed) return "请输入 Wi-Fi 名称"
+  if (utf8Length(trimmed) > 32) return "Wi-Fi 名称不能超过 32 字节"
+  const pwd = String(password || "")
+  if (pwd && (utf8Length(pwd) < 8 || utf8Length(pwd) > 63)) return "Wi-Fi 密码必须为空或 8–63 位"
   return ""
 }
 
@@ -172,7 +179,7 @@ async function pollWifi(session, onStatus, options = {}) {
     const status = await session.wifiStatus(4000).catch(() => null)
     if (options.cancelled && options.cancelled()) return null
     if (status && onStatus) onStatus(status)
-    if (status && status.connected) return status
+    if (status && status.connected && status.ip) return status
     const reason = status && Number(status.reason) || 0
     if (TERMINAL_REASONS.has(reason)) {
       failureHits = reason === lastReason ? failureHits + 1 : 1
@@ -187,6 +194,7 @@ async function pollWifi(session, onStatus, options = {}) {
 }
 
 module.exports = {
+  TERMINAL_REASONS,
   wifiSummary,
   wifiBrief,
   wifiReasonLabel,

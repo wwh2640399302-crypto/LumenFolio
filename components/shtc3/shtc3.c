@@ -115,12 +115,13 @@ esp_err_t shtc3_read(shtc3_sample_t *out)
 
     esp_err_t err = wake();
     if (err == ESP_OK) {
-        vTaskDelay(1);
+        /* 唤醒到接收命令需留足余量，跨过 tick 边界避免不足 240 us。 */
+        vTaskDelay(2);
         err = send_cmd(kCmdMeasureT);
     }
     if (err == ESP_OK) {
-        /* T 先出时转换最长 12.1 ms；tick 默认 10 ms，取 20 ms 才能跨过它。 */
-        vTaskDelay(pdMS_TO_TICKS(20));
+        /* T 先出时转换最长 12.1 ms；tick 默认 10 ms，多等 1 个 tick 防止不足 12.1 ms。 */
+        vTaskDelay(pdMS_TO_TICKS(20) + 1);
         uint8_t data[6] = {};
         err = i2c_master_receive(s_dev, data, sizeof(data), SHTC3_TIMEOUT_MS);
         if (err == ESP_OK) {

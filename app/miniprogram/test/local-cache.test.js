@@ -145,6 +145,8 @@ test("Wi-Fi 上传遇到本地文件配额时清理预览缓存并重试", async
   await session.submitFrame(new ArrayBuffer(8), "sd", "test.bin", null, false, {})
 
   assert.equal(writes, 2)
-  assert.deepEqual(removed, ["/user/frame-thumb-1-2.bmp"])
+  assert.equal(removed[0], "/user/frame-thumb-1-2.bmp")
+  assert.match(removed[1], /^\/user\/lumen-upload-\d+-\d+\.bin$/)
+  assert.equal(removed.length, 2)
   assert.deepEqual(files, ["keep.txt"])
 })

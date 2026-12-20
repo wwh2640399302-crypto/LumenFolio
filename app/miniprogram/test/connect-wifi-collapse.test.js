@@ -111,7 +111,7 @@ async function testConnectedWithoutIpStaysOpen() {
   await page.saveDeviceWifi()
 
   assert.equal(page.data.step, "deviceWifi", "a connected status without an IP is not final proof")
-  assert.match(page.data.wifiError, /失败/, "the incomplete result must be visible")
+  assert.match(page.data.wifiError, /超时|失败/, "the incomplete result must be visible")
   assert.equal(page.data.homeWifiMessage, "", "no success message may be shown yet")
   console.log("connected without IP stays open ok")
 }

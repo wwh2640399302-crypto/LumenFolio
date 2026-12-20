@@ -33,8 +33,8 @@
   </view>
 
   <view class="section-head">
-    <view class="section-title" wx:if="{{!pictures.length && !sd}}">{{busy ? '正在同步图库…' : '相框画面'}}</view>
-    <view class="section-title" wx:else>画面 · {{orderBusy && !renameBusy ? '正在保存顺序…' : ((next ? '已加载 ' : '共 ') + pictures.length + ' 项')}}</view>
+    <view class="section-title" wx:if="{{!pictures.length && !sd}}">{{busy ? '正在读取…' : '相框画面'}}</view>
+    <view class="section-title" wx:else>画面 · {{orderBusy && !renameBusy ? '正在保存顺序…' : (busy ? '正在读取…' : ((next ? '已加载 ' : '共 ') + pictures.length + ' 项'))}}</view>
     <view class="section-status" wx:if="{{busy || orderBusy || !snapshot}}">
       <view class="loading-bar-shell section-loading" wx:if="{{busy || orderBusy}}">
         <view class="loading-bar-track"><view class="loading-bar-fill"></view></view>

@@ -128,8 +128,8 @@ class Mutex {
   }
 
   reset() {
-    this.tail = Promise.resolve()
-    this.pending = 0
+    // 禁止替换 tail 或清零 pending：否则在途操作仍在执行时会破坏互斥并把计数减成负数。
+    // 这里保留为无副作用兼容入口，由队列内取消标志结束旧操作。
   }
 
   run(action) {
@@ -233,8 +233,8 @@ async function acquireBridgeSlot(deviceId) {
         delay(1000),
       ])
     }
-    // Windows 桥含 10 秒扫描与 GATT 建连，给桥端 22 秒上限留出断开清理时间。
-    const info = await gattRequest("connect", "", textBytes(deviceId), 26000)
+    // Windows 桥含扫描与 GATT 建连，对齐桥端 28 秒上限留出断开清理余量。
+    const info = await gattRequest("connect", "", textBytes(deviceId), 32000)
     const slot = { session: info.session, mtu: info.mtu, statusNotify: info.statusNotify, links: new Set(), misses: 0 }
     bridgeSlots.set(key, slot)
     if (info.canCheckConnection) watchBridgeSlot(key, slot)
@@ -376,6 +376,7 @@ class FrameLink {
       return false
     }
     if (this.keepalivePending || (this.queue && this.queue.pending > 0)) return false
+    if (typeof this.pauseKeepalive === "function" && this.pauseKeepalive()) return false
     if (now - this.lastBluetoothActivityAt < BLE_KEEPALIVE_IDLE_MS) return false
     this.lastBluetoothActivityAt = now
     this.keepalivePending = this.request("GET", "/ota/status", { timeout: 8000 })
@@ -454,7 +455,10 @@ class FrameLink {
         const event = await gattRequest("events", session, undefined, 25000)
         if (event.changed && this.bridgeSession === session && this.onStatusHint) this.onStatusHint()
       } catch {
-        if (this.bridgeSession === session) this.statusNotify = false
+        if (this.bridgeSession === session) {
+          this.statusNotify = false
+          if (this.onStatusHint) this.onStatusHint()
+        }
         break
       }
     }
@@ -795,6 +799,10 @@ class FrameLink {
   async readResponse(timeout, signal = null) {
     const deadline = Date.now() + timeout
     const chunks = []
+    let totalBytes = 0
+    let headerEnd = -1
+    let expectedTotal = -1
+    let isChunked = false
     while (Date.now() < deadline) {
       if (signal && signal.aborted) throw cancelError("已取消请求")
       const value = await this.readPacket(deadline - Date.now(), signal)
@@ -806,9 +814,36 @@ class FrameLink {
         this.lastReadState = state
       }
       if (state === BYTES) {
-        chunks.push(value.subarray(1))
-        const buffer = join(...chunks)
-        if (isComplete(buffer)) return decodeHttp(buffer)
+        const slice = value.subarray(1)
+        chunks.push(slice)
+        totalBytes += slice.byteLength
+        if (headerEnd < 0) {
+          const buffer = join(...chunks)
+          const bytes = new Uint8Array(buffer)
+          let sep = -1
+          for (let i = 0; i <= bytes.length - 4; i += 1) {
+            if (bytes[i] === 13 && bytes[i + 1] === 10 && bytes[i + 2] === 13 && bytes[i + 3] === 10) {
+              sep = i
+              break
+            }
+          }
+          if (sep >= 0) {
+            headerEnd = sep + 4
+            const headText = decodeText(bytes.subarray(0, sep))
+            if (/^transfer-encoding:.*chunked/im.test(headText)) {
+              isChunked = true
+            } else {
+              const m = headText.match(/^content-length:\s*(\d+)\s*$/im)
+              if (m) expectedTotal = headerEnd + Number(m[1])
+            }
+            if (expectedTotal >= 0 && totalBytes >= expectedTotal) return decodeHttp(buffer)
+            if (isChunked && isComplete(buffer)) return decodeHttp(buffer)
+          }
+        } else if (expectedTotal >= 0 && totalBytes >= expectedTotal) {
+          return decodeHttp(join(...chunks))
+        } else if (isChunked && isComplete(join(...chunks))) {
+          return decodeHttp(join(...chunks))
+        }
       } else if (state === WAIT) await delay(20)
       else if (state === END) return decodeHttp(join(...chunks))
       else if (state === SOCKET_ERROR) throw new Error("相框的本地服务没有响应")

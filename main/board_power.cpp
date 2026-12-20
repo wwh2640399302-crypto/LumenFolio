@@ -117,7 +117,8 @@ esp_err_t board_power_read(board_power_sample_t *out)
     }
 
     gpio_set_level(lumenfolio::board::kBatteryAdcCtl, 1);
-    vTaskDelay(pdMS_TO_TICKS(kSettleMs));
+    // FreeRTOS 默认 10 ms tick，向上多等 1 个 tick，保证完整跨过 10 ms RC 建立时间。
+    vTaskDelay(pdMS_TO_TICKS(kSettleMs) + 1);
 
     int raw[kSampleCount] = {};
     esp_err_t err = ESP_OK;

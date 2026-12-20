@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 
 #include "board_led.h"
 #include "esp_check.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 namespace {
@@ -90,6 +92,8 @@ int state_rank(led_state_t state)
 // s_state_on 由调用方写、fsm_task 读，单字节不加锁。
 QueueHandle_t s_queue;
 TaskHandle_t s_task;
+SemaphoreHandle_t s_suspended_sem;
+std::atomic<bool> s_suspend_requested{false};
 event_item s_pending[kQueueDepth];
 uint8_t s_pending_count;
 std::atomic<bool> s_state_on[LED_STATE_COUNT];
@@ -196,23 +200,43 @@ void show(color c)
     s_led_written = true;
 }
 
+void check_suspend()
+{
+    if (!s_suspend_requested.load()) return;
+    (void)board_led_set(0, 0, 0);
+    s_current = kOff;
+    s_led_written = false;
+    if (s_suspended_sem) xSemaphoreGive(s_suspended_sem);
+    vTaskSuspend(nullptr);
+}
+
 /**
  * @brief 用 S 曲线在 duration_ms 内把当前灯色平滑渐变到 target。
  *
  * 持续状态或空闲熄灭期间允许被新事件或更高优先级状态在 20 ms 步界打断，
- * 后续动画直接从 s_current 继续衔接，保证全程无亮度突变。
+ * 按剩余色差等比缩放步数，后续动画从 s_current 衔接且不因微差空转 600 ms。
  */
 bool fade_to(color target, uint32_t duration_ms, bool interruptible = false,
              bool expect_state = false, led_state_t expected = LED_STATE_CHARGING,
              int interrupt_rank = -1)
 {
+    check_suspend();
     if (s_led_written && same_color(s_current, target)) {
         return true;
     }
     const color start = s_current;
-    const uint32_t steps = std::max<uint32_t>(1, duration_ms / kFadeStepMs);
+    const int max_delta = std::max({std::abs(static_cast<int>(target.r) - static_cast<int>(start.r)),
+                                    std::abs(static_cast<int>(target.g) - static_cast<int>(start.g)),
+                                    std::abs(static_cast<int>(target.b) - static_cast<int>(start.b))});
+    const uint32_t scaled_ms = (kBrightness > 0)
+        ? std::max<uint32_t>(kFadeStepMs, (duration_ms * static_cast<uint32_t>(max_delta) + kBrightness - 1) / kBrightness)
+        : duration_ms;
+    const uint32_t steps = std::max<uint32_t>(1, scaled_ms / kFadeStepMs);
     constexpr float kPi = 3.14159265f;
+    TickType_t last_wake = xTaskGetTickCount();
+    const TickType_t step_ticks = std::max<TickType_t>(1, pdMS_TO_TICKS(kFadeStepMs));
     for (uint32_t step = 1; step <= steps; ++step) {
+        if (s_suspend_requested.load()) return false;
         if (interruptible) {
             if (uxQueueMessagesWaiting(s_queue) > 0) {
                 return false;
@@ -231,7 +255,7 @@ bool fade_to(color target, uint32_t duration_ms, bool interruptible = false,
         show({ease_channel(start.r, target.r, ratio),
               ease_channel(start.g, target.g, ratio),
               ease_channel(start.b, target.b, ratio)});
-        vTaskDelay(pdMS_TO_TICKS(kFadeStepMs));
+        vTaskDelayUntil(&last_wake, step_ticks);
     }
     return true;
 }
@@ -240,11 +264,13 @@ bool fade_to(color target, uint32_t duration_ms, bool interruptible = false,
 void pulse(color target, uint32_t fade, uint32_t hold, int rank)
 {
     if (!fade_to(target, fade, true, false, LED_STATE_CHARGING, rank)) return;
+    TickType_t last_wake = xTaskGetTickCount();
+    const TickType_t step_ticks = std::max<TickType_t>(1, pdMS_TO_TICKS(kFadeStepMs));
     for (uint32_t elapsed = 0; elapsed < hold; elapsed += kFadeStepMs) {
         led_state_t state;
-        if (uxQueueMessagesWaiting(s_queue) ||
+        if (s_suspend_requested.load() || uxQueueMessagesWaiting(s_queue) ||
             (active_state(&state) && state_rank(state) <= rank)) return;
-        vTaskDelay(pdMS_TO_TICKS(kFadeStepMs));
+        vTaskDelayUntil(&last_wake, step_ticks);
     }
     fade_to(kOff, fade, true, false, LED_STATE_CHARGING, rank);
 }
@@ -311,6 +337,7 @@ void fsm_task(void *)
 {
     show(kOff);
     for (;;) {
+        check_suspend();
         event_item item;
         while (s_pending_count < kQueueDepth && xQueueReceive(s_queue, &item, 0) == pdTRUE) {
             enqueue(item);
@@ -345,8 +372,18 @@ esp_err_t led_fsm_init(void)
     if (s_queue == nullptr) {
         return ESP_ERR_NO_MEM;
     }
-    /* 优先级高于 display_task(5)：每次仅算 1 帧颜色并通过 RMT 硬件发送（~0.33 ms），避免刷屏解压时 50 Hz 渐变卡暗。 */
-    if (xTaskCreate(fsm_task, "led_fsm", 3072, nullptr, 6, &s_task) != pdPASS) {
+    s_suspended_sem = xSemaphoreCreateBinary();
+    if (s_suspended_sem == nullptr) {
+        vQueueDelete(s_queue);
+        s_queue = nullptr;
+        return ESP_ERR_NO_MEM;
+    }
+    /* 固定在 Core 1 且优先级高于 display_task(5)，避免 Core 0 无线/HTTP 抢占导致 50 Hz 渐变卡顿。 */
+    if (xTaskCreatePinnedToCore(fsm_task, "led_fsm", 3072, nullptr, 6, &s_task, 1) != pdPASS) {
+        vSemaphoreDelete(s_suspended_sem);
+        s_suspended_sem = nullptr;
+        vQueueDelete(s_queue);
+        s_queue = nullptr;
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
@@ -357,8 +394,13 @@ esp_err_t led_fsm_suspend(void)
     if (s_task == nullptr) {
         return ESP_ERR_INVALID_STATE;
     }
+    s_suspend_requested.store(true);
+    xTaskNotifyGive(s_task);
+    if (s_suspended_sem && xSemaphoreTake(s_suspended_sem, pdMS_TO_TICKS(1500)) == pdTRUE) {
+        return ESP_OK;
+    }
+    // 兜底：若任务未能及时响应，强制挂起后补黑。
     vTaskSuspend(s_task);
-    // 任务停住时可能刚写完一帧颜色，这里补一帧黑，保证睡着时灯是灭的。
     s_current = kOff;
     s_led_written = false;
     return board_led_set(0, 0, 0);

@@ -742,8 +742,9 @@ esp_err_t save_rule(cJSON *body)
         cleanup_ok = primary == ESP_OK && secondary == ESP_OK;
     }
     if (is_weather_id || is_weather_file) {
-        weather_snapshot_ready = (!invalidate_snapshot || weather_invalidate_snapshot()) &&
-                                 weather_ensure_file(weather_options_locked());
+        const bool invalidated = !invalidate_snapshot || weather_invalidate_snapshot() ||
+                                 weather_invalidate_snapshot();
+        weather_snapshot_ready = invalidated && weather_ensure_file(weather_options_locked());
     }
     if (current[0] && !component_visible_locked(current)) {
         current[0] = '\0';
@@ -1352,9 +1353,9 @@ esp_err_t load_playlist_settings(bool load_saved)
             cursor[0] = '\0';
         }
         config.swap(next);
-        plan_daily_locked();
         if (load_saved && board_sd_mounted()) {
             const bool weather_changed = normalize_weather_config(config.get());
+            plan_daily_locked();
             weather_snapshot_ready = weather_ensure_file(weather_options_locked());
             bool registered = false;
             const bool registry_changed =
@@ -1374,6 +1375,7 @@ esp_err_t load_playlist_settings(bool load_saved)
                 schedule(true);
             }
         } else {
+            plan_daily_locked();
             schedule(true);
         }
     }
@@ -1564,6 +1566,16 @@ esp_err_t playlist_apply_factory_reset(const PlaylistFactoryResetPlan &plan)
 esp_err_t playlist_restore_factory_reset(const PlaylistFactoryResetPlan &plan)
 {
     if (!plan.original_exact) return ESP_FAIL;
+    Json restored(nullptr, cJSON_Delete);
+    if (plan.had_file && plan.original != nullptr && plan.original_length != 0) {
+        restored.reset(cJSON_ParseWithOpts(reinterpret_cast<const char *>(plan.original), nullptr, true));
+    }
+    if (!valid_rule(restored.get(), false) || !cJSON_IsObject(field(restored.get(), "photos"))) {
+        restored.reset(cJSON_Parse(R"({"enabled":false,"minutes":60,"photos":{}})"));
+    }
+    // 先在内存中构建待恢复配置，避免落盘成功但 cJSON OOM 导致内存与磁盘分叉。
+    if (!restored) return ESP_ERR_NO_MEM;
+
     static constexpr uint8_t kEmpty = 0;
     const void *original = plan.original != nullptr ? static_cast<const void *>(plan.original)
                                                     : static_cast<const void *>(&kEmpty);
@@ -1573,14 +1585,6 @@ esp_err_t playlist_restore_factory_reset(const PlaylistFactoryResetPlan &plan)
     if (err != ESP_OK) return err;
 
     std::lock_guard lock(config_lock);
-    Json restored(nullptr, cJSON_Delete);
-    if (plan.had_file && plan.original != nullptr && plan.original_length != 0) {
-        restored.reset(cJSON_ParseWithOpts(reinterpret_cast<const char *>(plan.original), nullptr, true));
-    }
-    if (!valid_rule(restored.get(), false) || !cJSON_IsObject(field(restored.get(), "photos"))) {
-        restored.reset(cJSON_Parse(R"({"enabled":false,"minutes":60,"photos":{}})"));
-    }
-    if (!restored) return ESP_ERR_NO_MEM;
     config.swap(restored);
     plan_daily_locked();
     deadline = plan.deadline;
@@ -2004,7 +2008,8 @@ int playlist_snapshot(char *shown, char *next, size_t size)
             PhotoRule rule{};
             if (explicit_rule_locked(id, rule) && !rule.enabled) continue;
             if (!lumenfolio::storage::same_name(id, current) ||
-                !lumenfolio::storage::same_name(id, kWeatherFile) || date_changed()) {
+                lumenfolio::storage::same_name(id, kWeatherFile) ||
+                (widget_dynamic(id) && date_changed())) {
                 strlcpy(next, id, size);
             }
             break;

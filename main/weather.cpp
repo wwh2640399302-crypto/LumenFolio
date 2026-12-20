@@ -263,7 +263,10 @@ public:
         char url[640];
         const int written = snprintf(url, sizeof(url), "https://%s%s", c.host, path);
         if (written < 0 || written >= int(sizeof(url))) return empty;
-        if (esp_http_client_set_url(client, url) != ESP_OK || esp_http_client_open(client, 0) != ESP_OK) return empty;
+        if (esp_http_client_set_url(client, url) != ESP_OK || esp_http_client_open(client, 0) != ESP_OK) {
+            (void)esp_http_client_close(client);
+            return empty;
+        }
         const auto length = esp_http_client_fetch_headers(client);
         const int code = esp_http_client_get_status_code(client);
         ESP_LOGI(kTag, "%s HTTP %d", label, code);
@@ -272,10 +275,13 @@ public:
                 if (code == 401 || code == 403) status = "天气认证或权限错误";
                 if (code == 429) status = "天气服务请求过于频繁";
             }
+            (void)esp_http_client_close(client);
             return empty;
         }
         int used = esp_http_client_read_response(client, reinterpret_cast<char *>(raw.get()), kPayload);
-        if (used <= 0 || !esp_http_client_is_complete_data_received(client)) return empty;
+        const bool complete = esp_http_client_is_complete_data_received(client);
+        (void)esp_http_client_close(client);
+        if (used <= 0 || !complete) return empty;
         size_t decoded = inflate_body(raw.get(), used, json.get());
         if (!decoded) return empty;
         json.get()[decoded] = 0;
@@ -421,7 +427,7 @@ bool weather_provision(const char *line)
     if (sscanf(line, "%80[a-z0-9.-] %10[A-Z0-9] %10[A-Z0-9] %10[A-Z0-9] %47s",
                c.host, c.issuer, c.project, c.keyId, seed) != 5) return false;
     const char *domain = strstr(c.host, ".qweatherapi.com");
-    if (!domain || strcmp(domain, ".qweatherapi.com") || strlen(c.issuer) != 10 ||
+    if (!domain || domain == c.host || strcmp(domain, ".qweatherapi.com") || strlen(c.issuer) != 10 ||
         strlen(c.project) != 10 || strlen(c.keyId) != 10 || c.issuer[0] != 'Q') return false;
     size_t length = 0;
     const auto err = sodium_base642bin(c.seed, sizeof(c.seed), seed, strlen(seed), nullptr, &length,

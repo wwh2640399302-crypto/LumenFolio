@@ -75,7 +75,7 @@ async function fetchCover(session, id, signal) {
   let channel = session
   if (typeof session.transport === "function") {
     try {
-      channel = await session.transport(true)
+      channel = await session.transport(true, { wake: false })
     } catch (error) {
       if (signal.aborted || session.closed) throw error
     }
@@ -140,7 +140,7 @@ function syncCover(page, session, status, card, patch) {
       const response = await fetchCover(session, id, signal)
       if (signal.aborted) return
       if (response.status !== 200) throw new Error("缩略图读取失败 " + response.status)
-      const file = await writeThumbnail(bmpFromThumb(response.body, 60, 80))
+      const file = await writeThumbnail(bmpFromThumb(response.body, 60, 80), { kind: "cover", autoReclaim: true })
       if (signal.aborted) {
         removeFile(file)
         return

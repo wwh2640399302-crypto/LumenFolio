@@ -1,7 +1,16 @@
 const DEFAULT_FALLBACK = "操作失败，请稍后重试。"
+const QUOTA_PATTERN = /storage limit|quota|ENOSPC|EDQUOT|no space left|exceed.*(?:file|max).*size|存储空间不足/i
+
+function isQuotaError(error) {
+  if (!error) return false
+  if (typeof error === "object" && (error.errCode === 1300202 || error.code === 1300202)) return true
+  const raw = rawText(error)
+  if (!raw || /SD\s*卡空间不足/i.test(raw)) return false
+  return QUOTA_PATTERN.test(raw)
+}
 
 const RULES = [
-  [/storage limit|quota|ENOSPC|no space left/i,
+  [/storage limit|quota|ENOSPC|EDQUOT|no space left|exceed.*(?:file|max).*size/i,
     "微信本地文件空间不足，请清理缓存后重试。"],
   [/requirePrivacyAuthorize:fail|privacy.*(?:deny|denied|fail)/i,
     "需要同意隐私保护指引才能获取当前位置；也可以直接输入城市名称。"],
@@ -27,11 +36,11 @@ const RULES = [
     "网络连接失败，请检查网络后重试。"],
   [/device busy|already resetting|busy/i,
     "相框正在处理其他任务，请稍后重试。"],
-  [/\b429\b|too many requests/i,
+  [/(?:HTTP|status(?:Code)?)\s*[:=]?\s*429\b|too many requests/i,
     "请求过于频繁，请稍后再试。"],
-  [/\b(?:401|403)\b|unauthorized|forbidden/i,
+  [/(?:HTTP|status(?:Code)?)\s*[:=]?\s*(?:401|403)\b|unauthorized|forbidden/i,
     "服务认证失败，请检查配置后重试。"],
-  [/\b5\d\d\b|internal server error|service unavailable|bad gateway/i,
+  [/(?:HTTP|status(?:Code)?)\s*[:=]?\s*5\d\d\b|internal server error|service unavailable|bad gateway/i,
     "服务暂时不可用，请稍后重试。"],
   [/蓝牙.*(?:断开|中断)|not connected to device/i,
     "蓝牙连接已断开，请重新连接相框。"],
@@ -75,6 +84,7 @@ function sentence(text) {
  * 已知错误给出对应原因，未知技术字段一律退回当前操作的说明。
  */
 function userMessage(error, fallback = DEFAULT_FALLBACK) {
+  if (isQuotaError(error)) return "微信本地文件空间不足，请清理缓存后重试。"
   const raw = rawText(error)
   const nested = envelopeMessage(raw)
   const candidates = [raw, nested].filter(Boolean)
@@ -91,5 +101,6 @@ function userMessage(error, fallback = DEFAULT_FALLBACK) {
 }
 
 module.exports = {
+  isQuotaError,
   userMessage,
 }

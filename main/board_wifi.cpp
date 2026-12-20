@@ -47,6 +47,7 @@ bool initialized;
 std::atomic<bool> connected{false};
 std::atomic<bool> provisioned{false};
 std::atomic<bool> stopping{false};
+std::atomic<uint32_t> retry_gen{0};
 std::atomic<int> disconnect_reason{0};
 std::mutex state_mutex;
 std::mutex operation_mutex;
@@ -54,6 +55,10 @@ char current_ssid[33] = {};
 char current_password[64] = {};
 char current_ip[16] = {};
 TaskHandle_t retry_task_handle = nullptr;
+esp_netif_t *s_sta_netif = nullptr;
+bool s_wifi_inited = false;
+bool s_wifi_event_registered = false;
+bool s_ip_event_registered = false;
 
 void load_config()
 {
@@ -186,13 +191,14 @@ void retry_task(void *)
 {
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        const uint32_t gen = retry_gen.load();
         vTaskDelay(pdMS_TO_TICKS(kRetryDelayMs));
-        if (stopping.load()) {
+        if (stopping.load() || retry_gen.load() != gen) {
             continue;
         }
         if (!connected.load()) {
             std::lock_guard lock(operation_mutex);
-            if (stopping.load() || !started.load()) {
+            if (stopping.load() || !started.load() || retry_gen.load() != gen) {
                 continue;
             }
             const esp_err_t err = esp_wifi_connect();
@@ -266,21 +272,33 @@ void board_wifi_load_config()
 static esp_err_t init_sta()
 {
     if (initialized) return ESP_OK;
-    auto *sta_netif = esp_netif_create_default_wifi_sta();
-    if (!sta_netif) return ESP_ERR_NO_MEM;
+    if (!s_sta_netif) {
+        s_sta_netif = esp_netif_create_default_wifi_sta();
+        if (!s_sta_netif) return ESP_ERR_NO_MEM;
+        // 首次申请 DHCP 租约时就携带产品主机名。
+        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_set_hostname(s_sta_netif, "LumenFolio"));
+    }
 
-    // 首次申请 DHCP 租约时就携带产品主机名。
-    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_set_hostname(sta_netif, "LumenFolio"));
-
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_RETURN_ON_ERROR(esp_wifi_init(&cfg), kTag, "初始化 Wi-Fi");
-    ESP_RETURN_ON_ERROR(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &on_wifi_event, nullptr),
-                        kTag, "注册 Wi-Fi 事件");
-    ESP_RETURN_ON_ERROR(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &on_got_ip, nullptr),
-                        kTag, "注册 DHCP 事件");
+    if (!s_wifi_inited) {
+        wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+        ESP_RETURN_ON_ERROR(esp_wifi_init(&cfg), kTag, "初始化 Wi-Fi");
+        s_wifi_inited = true;
+    }
+    if (!s_wifi_event_registered) {
+        ESP_RETURN_ON_ERROR(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &on_wifi_event, nullptr),
+                            kTag, "注册 Wi-Fi 事件");
+        s_wifi_event_registered = true;
+    }
+    if (!s_ip_event_registered) {
+        ESP_RETURN_ON_ERROR(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &on_got_ip, nullptr),
+                            kTag, "注册 DHCP 事件");
+        s_ip_event_registered = true;
+    }
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), kTag, "设置 STA 模式");
 
-    if (xTaskCreate(retry_task, "wifi_retry", 3072, nullptr, 3, &retry_task_handle) != pdPASS) {
+    if (retry_task_handle == nullptr &&
+        xTaskCreate(retry_task, "wifi_retry", 3072, nullptr, 3, &retry_task_handle) != pdPASS) {
+        retry_task_handle = nullptr;
         return ESP_ERR_NO_MEM;
     }
     initialized = true;
@@ -319,6 +337,7 @@ esp_err_t board_wifi_start_sta(bool for_weather)
     if (!for_weather) board_wifi_touch();
     if (started.load()) return ESP_OK;
     ESP_RETURN_ON_ERROR(init_sta(), kTag, "初始化 STA");
+    retry_gen.fetch_add(1);
     stopping.store(false);
     disconnect_reason.store(0);
     char ssid[33];
@@ -386,6 +405,7 @@ esp_err_t board_wifi_configure(const char *ssid, const char *password)
 
     wifi_config_t sta = {};
     make_sta_config(&sta, ssid, password);
+    retry_gen.fetch_add(1);
     esp_wifi_disconnect();
     err = esp_wifi_set_config(WIFI_IF_STA, &sta);
     if (err != ESP_OK) {
@@ -418,6 +438,7 @@ void board_wifi_get_status(lumenfolio::board_wifi::status_t *out)
 /** @brief 调用者持有 operation_mutex，检查归属和关停之间禁止重启 STA。 */
 static void stop_sta_locked()
 {
+    retry_gen.fetch_add(1);
     stopping.store(true);
     if (!started.load()) {
         return;

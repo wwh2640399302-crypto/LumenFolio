@@ -600,9 +600,21 @@ Page({
     wx.switchTab({ url: "/pages/compose/index" })
   },
 
-  enlargeCurrent() {
+  /** 点按缩略图强制重新拉取当前画面的封面，丢弃本地缓存后由 syncCover 重新请求。 */
+  refreshCover() {
+    if (this.data.coverLoading) return
     const path = this.data.liveImage
-    if (path) wx.previewImage({ current: path, urls: [path] })
+    if (!path) return this.retryCover()
+    const thumb = require("../../frame/thumb")
+    const key = this.portrait?.key
+    const coverPath = key ? thumb.findCover(key) : ""
+    if (!this.brokenImages) this.brokenImages = new Set()
+    this.brokenImages.add(path)
+    if (coverPath) this.brokenImages.add(coverPath)
+    this.coverFailures = 0
+    this.portrait = null
+    this.setData({ liveImage: "", coverRetry: false })
+    workspace.notify()
   },
 
   retryCover() {
@@ -630,9 +642,6 @@ Page({
 
   locateCurrent() {
     const session = workspace.current()
-    if (this.data.liveImage) return this.enlargeCurrent()
-    if (this.data.coverLoading) return
-    if (this.data.coverRetry) return this.retryCover()
     if (!session) return this.openConnect()
     if (!this.data.diskBusy) session.focusFrame = this.data.livePending || this.data.liveCurrent
     this.openQuickGallery()

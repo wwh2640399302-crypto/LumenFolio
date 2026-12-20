@@ -120,9 +120,6 @@ esp_err_t handle_status(httpd_req_t *request)
     }
     lumenfolio::board_wifi::status_t status = {};
     board_wifi_get_status(&status);
-    if (status.connected) {
-        board_wifi_touch();
-    }
     char escaped[256];
     char json[768];
     escape_json(escaped, sizeof(escaped), status.ssid);

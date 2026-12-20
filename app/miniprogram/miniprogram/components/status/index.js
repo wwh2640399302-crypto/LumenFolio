@@ -107,13 +107,17 @@ Component({
         if (session) {
           this.observed = session
           this.hint = () => {
-            clearTimeout(this.hintTimer)
+            if (this.hintTimer) return
             this.hintTimer = setTimeout(() => {
+              this.hintTimer = null
               if (!this.visible || workspace.current() !== session) return
-              if (this.polling || session.statusPending || session.borrowingWifi || session.link?.queue?.pending) {
-                this.hint()
+              const queueBusy = Boolean(session.link && session.link.queue && session.link.queue.pending > 0)
+              if (this.polling || session.statusPending || session.prewarming || session.preparing ||
+                  session.previewBusy > 0 || session.borrowingWifi > 0 || session.upgrading || queueBusy) {
+                this.pendingHint = true
                 return
               }
+              this.pendingHint = false
               this.scheduleNext(500)
             }, 250)
           }
@@ -133,9 +137,10 @@ Component({
       }
       const kind = session.activeKind() === "bluetooth" ? "蓝牙" : "Wi-Fi"
       const last = session.lastStatus
-      const hasError = Boolean(session.statusError)
+      const linkDown = session.link.kind === "bluetooth" && session.link.connected === false
+      const hasError = Boolean(session.statusError || linkDown)
       this.setData({
-        connected: true,
+        connected: !linkDown,
         state: hasError ? "error" : "online",
         connectionText: hasError ? `${kind}异常` : `${kind}已连接`,
         batteryText: formatBattery(last, true),
@@ -162,15 +167,15 @@ Component({
       if (session.upgrading) return
       // 蓝牙通道繁忙或正在切换局域网时跳过定时轮询，避免争抢 GATT 串行队列和射频时隙。
       const queueBusy = Boolean(session.link && session.link.queue && session.link.queue.pending > 0)
-      if (!manual && session.link.kind === "bluetooth" &&
-          (session.prewarming || session.preparing || session.previewBusy > 0 || session.borrowingWifi > 0 || queueBusy)) return
+      if (!manual && (session.prewarming || session.preparing || session.previewBusy > 0 ||
+          session.borrowingWifi > 0 || queueBusy)) return
       if (this.polling && !manual) return
 
       this.polling = true
       if (manual) this.setData({ refreshing: true })
       this.syncFromSession()
       try {
-        await session.liveStatus()
+        await session.liveStatus(8000)
         if (!this.visible || workspace.current() !== session) return
         this.syncFromSession()
         if (manual) wx.showToast({ title: "状态已刷新", icon: "none" })
@@ -181,6 +186,10 @@ Component({
       } finally {
         this.polling = false
         if (this.visible && this.data.refreshing) this.setData({ refreshing: false })
+        if (this.visible && this.pendingHint && this.hint) {
+          this.pendingHint = false
+          this.scheduleNext(500)
+        }
       }
     },
   },

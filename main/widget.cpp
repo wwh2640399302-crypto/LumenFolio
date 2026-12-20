@@ -8,6 +8,7 @@
 #include "cJSON.h"
 #include "epd_frame.h"
 #include "esp_heap_caps.h"
+#include "storage_name.h"
 
 namespace {
 /** @brief 坐标与小程序模板保持一致。所有区域按偶数像素对齐，每字节存两个墨水色码。 */
@@ -341,7 +342,7 @@ void widget_overlay(FILE *file, const char *name, uint8_t *pixels)
     const size_t offset = widget_json_offset(data.get(), size);
     if (!offset) return;
     Sheet sheet{pixels, data.get() + 4};
-    if (!strcmp(name, "LF-calendar.bin")) {
+    if (lumenfolio::storage::same_name(name, "LF-calendar.bin")) {
         if (!memcmp(data.get(), "LFW2", 4)) {
             char *json = reinterpret_cast<char *>(data.get() + offset);
             std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(

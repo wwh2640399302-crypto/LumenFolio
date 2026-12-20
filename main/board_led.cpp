@@ -22,6 +22,7 @@ constexpr size_t kSymbolCount = kPixelSymbols + 1;
 rmt_channel_handle_t s_channel;
 rmt_encoder_handle_t s_copy_encoder;
 rmt_symbol_word_t s_symbols[kSymbolCount];
+bool s_enabled = false;
 
 }  // namespace
 
@@ -72,10 +73,21 @@ esp_err_t board_led_set(uint8_t red, uint8_t green, uint8_t blue)
     rmt_transmit_config_t transmit = {};
     transmit.loop_count = 0;
     transmit.flags.eot_level = 0;
-    // RMT 使能期间持有 APB 频率锁，空闲时释放，允许自动浅睡。
-    ESP_RETURN_ON_ERROR(rmt_enable(s_channel), kTag, "RMT 使能");
+    // 仅在有亮色输出期间保持 RMT 使能，避免 50 Hz 渐变反复开关 APB 频率锁；熄灭时释放以允许自动浅睡。
+    if (!s_enabled) {
+        ESP_RETURN_ON_ERROR(rmt_enable(s_channel), kTag, "RMT 使能");
+        s_enabled = true;
+    }
     esp_err_t result = rmt_transmit(s_channel, s_copy_encoder, s_symbols, sizeof(s_symbols), &transmit);
-    if (result == ESP_OK) result = rmt_tx_wait_all_done(s_channel, 1000);
-    const esp_err_t disabled = rmt_disable(s_channel);
-    return result == ESP_OK ? disabled : result;
+    if (result == ESP_OK) {
+        result = rmt_tx_wait_all_done(s_channel, 1000);
+    }
+    if (red == 0 && green == 0 && blue == 0 && result == ESP_OK && s_enabled) {
+        const esp_err_t disabled = rmt_disable(s_channel);
+        if (disabled == ESP_OK) {
+            s_enabled = false;
+        }
+        return disabled;
+    }
+    return result;
 }

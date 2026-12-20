@@ -10,16 +10,18 @@ const KNOWN_KEYS = [
 ]
 
 /** 恢复出厂后清空小程序本地状态，避免旧设备历史、图库和预览继续显示。 */
-function clearMiniProgramCaches() {
+function clearMiniProgramCaches(options = {}) {
+  const preserveResetEpochs = Boolean(options && options.preserveResetEpochs)
   const keys = new Set(KNOWN_KEYS)
   try {
     const info = wx.getStorageInfoSync && wx.getStorageInfoSync()
     for (const key of (info && info.keys) || []) keys.add(key)
   } catch {}
   for (const key of keys) {
+    if (preserveResetEpochs && String(key).startsWith("lumenfolio-reset-epoch-")) continue
     try { wx.removeStorageSync(key) } catch {}
   }
-  clearAllThumbCaches()
+  clearAllThumbCaches({ preserveActive: true })
 }
 
 function resetEpochKey(identity) {

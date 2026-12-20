@@ -73,11 +73,16 @@ Page({
       return
     }
     if (!status || !session) return
-    // 上传结束时图库可能已经打开，避免把旧索引写回并覆盖取景页的预览。
+    // 上传或全局缓存回收后重读索引，避免把旧索引写回覆盖新缩略图。
     const uploadKey = session.readState?.uploadKey
-    if (uploadKey !== this.uploadKey) {
+    const cacheVer = require("../../frame/thumb").getCacheVersion()
+    if (uploadKey !== this.uploadKey || cacheVer !== this.thumbCacheVersion) {
       this.uploadKey = uploadKey
-      if (session === this.cachedSession) this.thumbCache = loadThumbIndex()
+      this.thumbCacheVersion = cacheVer
+      if (session === this.cachedSession) {
+        this.thumbCache = loadThumbIndex()
+        this.prefetchFull = false
+      }
     }
     const version = status.gallery_version
     const changed = (this.version != null && version !== this.version) ||
@@ -278,14 +283,19 @@ Page({
     const decoded = Date.now()
     let path
     try {
-      path = await writeThumbnail(bmp)
+      path = await writeThumbnail(bmp, { kind: "thumb", exclude: new Set([this.data.preview, this.thumbPath].filter(Boolean)) })
     } catch (error) {
-      if (!/storage limit|quota|ENOSPC|no space left/i.test(error.message)) throw error
-      // 预取遇到空间限制就停止。点击时只回收本程序生成的旧预览，复用已解码的数据。
+      const { isQuotaError } = require("../../frame/errors")
+      if (!isQuotaError(error)) throw error
+      // 预取遇到空间限制就停止。点击时先回收孤立文件与旧槽位，复用已解码的数据并自动重试。
       this.prefetchFull = true
       if (!current() || (signal && this.data.selected !== item.id)) throw error
-      this.evictOldThumbs()
-      path = await writeThumbnail(bmp)
+      await this.evictOldThumbs()
+      path = await writeThumbnail(bmp, {
+        kind: "thumb",
+        autoReclaim: true,
+        exclude: new Set([this.data.preview, this.thumbPath].filter(Boolean)),
+      })
     }
     if (!current()) {
       removeFile(path)
@@ -389,6 +399,7 @@ Page({
     this.inShow = false
     this.storageRefreshPending = false
     this.cancelPrefetch()
+    this.cancelThumb()
     this.previewRequest += 1
     this.previewStartAt = 0
     if (this.unsubscribe) {
@@ -404,7 +415,8 @@ Page({
   },
 
   hydrateThumbCache() {
-    if (!this.thumbCache) this.thumbCache = loadThumbIndex()
+    this.thumbCache = loadThumbIndex()
+    this.thumbCacheVersion = require("../../frame/thumb").getCacheVersion()
     this.thumbPath = ""
   },
 
@@ -447,30 +459,21 @@ Page({
     if (changed) saveThumbIndex(this.thumbCache)
   },
 
-  /** 先等待空间释放再重试写入，保留正在显示的文件。 */
-  evictOldThumbs() {
-    if (!this.thumbCache) return
-    const root = wx.env.USER_DATA_PATH + "/"
-    const fs = wx.getFileSystemManager()
-    let removed = 0
-    for (const [key, path] of this.thumbCache) {
-      if (path === this.data.preview || !path.startsWith(root) ||
-          !/^frame-thumb-\d+-\d+\.bmp$/.test(path.slice(root.length))) continue
-      try {
-        fs.unlinkSync(path)
-      } catch {
-        continue
-      }
-      this.thumbCache.delete(key)
-      if (++removed >= 3) break
-    }
-    if (removed) saveThumbIndex(this.thumbCache)
+  /** 先等待孤立文件与旧缩略图释放后再重试写入，保留正在显示和上传的文件。 */
+  async evictOldThumbs() {
+    const { reclaimThumbSpace, loadThumbIndex: reload, getCacheVersion } = require("../../frame/thumb")
+    const exclude = new Set()
+    if (this.data.preview) exclude.add(this.data.preview)
+    if (this.thumbPath) exclude.add(this.thumbPath)
+    const extraCandidates = this.thumbCache ? [...this.thumbCache.values()] : []
+    await reclaimThumbSpace(exclude, undefined, extraCandidates)
+    this.thumbCache = reload()
+    this.thumbCacheVersion = getCacheVersion()
   },
 
   saveThumbCache(key, path) {
     if (!this.thumbCache) this.hydrateThumbCache()
     if (!cacheThumbnail(this.thumbCache, key, path, this.thumbPath)) {
-      this.thumbCache.set(key, path)
       this.prefetchFull = true
     }
   },

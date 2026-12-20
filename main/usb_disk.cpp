@@ -65,6 +65,7 @@ bool s_maintenance_held = false;
 // 安全弹出或会话级 I/O 错误后保持已结束状态，直到拔线或用户重新切换模式。
 bool s_session_done = false;
 bool s_written = false;
+std::atomic<bool> s_usb_rev_dirty{false};
 bool s_last_desired = false;
 int64_t s_session_start_us = 0;
 int64_t s_last_takeover_attempt_us = 0;
@@ -466,6 +467,9 @@ void service_session()
 {
     service_activity_led();
     poll_cdc_console();
+    if (s_usb_rev_dirty.exchange(false)) {
+        app_usb_written();
+    }
 
     if (s_eject_requested.load() || s_disconnect_requested.load() || s_io_error.load() || !cable_present() ||
         (s_media_ready.load() && !board_sd_present())) {
@@ -694,8 +698,8 @@ extern "C" int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset
         return -1;
     }
     if (!s_written) {
-        app_usb_written();
         s_written = true;
+        s_usb_rev_dirty.store(true);
     }
     const esp_err_t err = transfer_sectors(lba, offset, buffer, bufsize, true);
     if (err != ESP_OK) {

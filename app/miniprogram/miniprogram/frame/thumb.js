@@ -131,20 +131,140 @@ function bmpFromThumb(data, width, height) {
   return bmp(data, width, height)
 }
 
-function writeThumbnail(data) {
-  const path = `${wx.env.USER_DATA_PATH}/frame-thumb-${Date.now()}-${Math.floor(Math.random() * 100000)}.bmp`
+const MAX_THUMB_CACHE = 6
+const MAX_COVERS = 16
+const MAX_WEATHER_SLOTS = 2
+const THUMB_CACHE_STORAGE = "lumenfolio-thumb-cache-v1"
+const RING_STATE_STORAGE = "lf-ring-state-v1"
+const THUMB_FILE_PATTERN = /^frame-thumb-\d+-\d+\.bmp$/
+const RING_FILE_PATTERN = /^frame-thumb-[012]-\d+\.bmp$/
+const UPLOAD_FILE_PATTERN = /^lumen-upload-\d+-\d+\.bin$/
+
+// 固定槽位环形缓存：缩略图 0-0..0-5（~2.8 MB），首页封面 1-0..1-15（~96 KB），
+// 天气预览 2-0..2-1（交替写入并删除旧槽），上传临时包固定 0-0（用完即删）。
+const RING_LIMITS = {
+  thumb: { bucket: 0, count: MAX_THUMB_CACHE },
+  cover: { bucket: 1, count: MAX_COVERS },
+  weather: { bucket: 2, count: MAX_WEATHER_SLOTS },
+}
+
+function readRingState() {
+  try {
+    const raw = wx.getStorageSync(RING_STATE_STORAGE)
+    if (raw && typeof raw === "object") {
+      return {
+        thumb: Number.isInteger(raw.thumb) ? raw.thumb : 0,
+        cover: Number.isInteger(raw.cover) ? raw.cover : 0,
+        weather: Number.isInteger(raw.weather) ? raw.weather : 0,
+      }
+    }
+  } catch {}
+  return { thumb: 0, cover: 0, weather: 0 }
+}
+
+function saveRingState(state) {
+  try { wx.setStorageSync(RING_STATE_STORAGE, state) } catch {}
+}
+
+function allocateRingPath(kind = "thumb", extraProtected = new Set()) {
+  const spec = RING_LIMITS[kind] || RING_LIMITS.thumb
+  const root = wx.env.USER_DATA_PATH
+  const state = readRingState()
+  const key = kind in RING_LIMITS ? kind : "thumb"
+  const start = state[key] % spec.count
+  for (let offset = 0; offset < spec.count; offset += 1) {
+    const slot = (start + offset) % spec.count
+    const path = `${root}/frame-thumb-${spec.bucket}-${slot}.bmp`
+    if (isProtectedFile(path, extraProtected)) continue
+    state[key] = (slot + 1) % spec.count
+    saveRingState(state)
+    return path
+  }
+  const fallbackSlot = start
+  state[key] = (fallbackSlot + 1) % spec.count
+  saveRingState(state)
+  return `${root}/frame-thumb-${spec.bucket}-${fallbackSlot}.bmp`
+}
+
+function writeRingFile(path, data) {
   return new Promise((resolve, reject) => {
     wx.getFileSystemManager().writeFile({
       filePath: path,
       data,
       success: () => resolve(path),
-      fail: (error) => reject(new Error(error.errMsg || "缩略图暂时无法保存")),
+      fail: (error) => reject(Object.assign(new Error(error.errMsg || "缩略图暂时无法保存"), error)),
     })
   })
 }
 
-const MAX_THUMB_CACHE = 8
-const THUMB_CACHE_STORAGE = "lumenfolio-thumb-cache-v1"
+async function writeThumbnail(data, options = {}) {
+  const kind = typeof options === "string" ? options : (options.kind || "thumb")
+  const extraProtected = (options && options.exclude) || new Set()
+  const autoReclaim = Boolean(options && options.autoReclaim)
+  const path = allocateRingPath(kind, extraProtected)
+  try {
+    return await writeRingFile(path, data)
+  } catch (error) {
+    const { isQuotaError } = require("./errors")
+    if (!autoReclaim || !isQuotaError(error)) throw error
+    // 自动环形收缩：先清孤立/旧随机文件与最旧未占用槽位，必要时逐级收紧直到写入成功。
+    await reclaimThumbSpace(extraProtected, MAX_THUMB_CACHE + MAX_COVERS)
+    try {
+      return await writeRingFile(path, data)
+    } catch (retryError) {
+      if (!isQuotaError(retryError)) throw retryError
+      await reclaimThumbSpace(extraProtected, 999)
+      return writeRingFile(path, data)
+    }
+  }
+}
+
+// 记录正在上传或展示中的本地文件，避免空间回收与淘汰误删在途数据。
+const activeFiles = new Map()
+const pendingDelete = new Set()
+let cacheVersion = 0
+
+function retainFile(path) {
+  if (!path) return
+  pendingDelete.delete(path)
+  activeFiles.set(path, (activeFiles.get(path) || 0) + 1)
+}
+
+function releaseFile(path) {
+  if (!path) return
+  const next = (activeFiles.get(path) || 0) - 1
+  if (next > 0) {
+    activeFiles.set(path, next)
+    return
+  }
+  activeFiles.delete(path)
+  if (pendingDelete.delete(path)) removeFile(path)
+}
+
+function isProtectedFile(path, extra) {
+  return Boolean(path && ((activeFiles.get(path) || 0) > 0 || (extra && extra.has(path))))
+}
+
+function getCacheVersion() {
+  return cacheVersion
+}
+
+function unlinkSyncOrAsync(path) {
+  if (!path) return Promise.resolve()
+  try {
+    const fs = wx.getFileSystemManager && wx.getFileSystemManager()
+    if (!fs) return Promise.resolve()
+    if (typeof fs.unlinkSync === "function") {
+      try { fs.unlinkSync(path) } catch {}
+      return Promise.resolve()
+    }
+    return new Promise((resolve) => {
+      fs.unlink({ filePath: path, success: resolve, fail: resolve })
+    })
+  } catch {
+    return Promise.resolve()
+  }
+}
 
 function fileExists(path) {
   if (!path) return false
@@ -161,7 +281,6 @@ function fileExists(path) {
 
 // 首页小图独立限量，避免图库写回旧索引时覆盖新下载的封面。
 const COVER_STORAGE = "lf-covers-v1"
-const MAX_COVERS = 16
 
 function coverEntries() {
   try {
@@ -169,24 +288,29 @@ function coverEntries() {
     const root = wx.env.USER_DATA_PATH + "/"
     if (Array.isArray(entries)) return entries.filter(entry =>
       typeof entry?.key === "string" && typeof entry.path === "string" &&
-      entry.path.startsWith(root) && /^frame-thumb-\d+-\d+\.bmp$/.test(entry.path.slice(root.length)))
+      entry.path.startsWith(root) && RING_FILE_PATTERN.test(entry.path.slice(root.length)))
   } catch {}
   return []
 }
 
 function updateCovers(keep, added) {
   const entries = coverEntries()
-  const next = entries.filter(keep)
+  const next = entries.filter(entry => keep(entry) && (!added || entry.path !== added.path))
   if (added) next.unshift(added)
   next.length = Math.min(next.length, MAX_COVERS)
   try {
-    wx.setStorageSync(COVER_STORAGE, next)
+    if (next.length) wx.setStorageSync(COVER_STORAGE, next)
+    else if (typeof wx.removeStorageSync === "function") wx.removeStorageSync(COVER_STORAGE)
+    else wx.setStorageSync(COVER_STORAGE, next)
   } catch {
     return false
   }
   // 先提交索引，写入失败时旧图依旧可用。
   for (const entry of entries) {
-    if (!next.includes(entry) && entry.path !== added?.path) removeFile(entry.path)
+    if (!next.includes(entry) && entry.path !== added?.path) {
+      if (isProtectedFile(entry.path)) pendingDelete.add(entry.path)
+      else removeFile(entry.path)
+    }
   }
   return true
 }
@@ -222,16 +346,20 @@ function loadThumbIndex() {
       try { files = new Set(fs.readdirSync(root).map(name => root + "/" + name)) } catch {}
     }
     for (const entry of raw) {
-      if (entry && typeof entry.key === "string" && typeof entry.path === "string" && (files ? files.has(entry.path) : fileExists(entry.path))) {
+      if (!entry || typeof entry.key !== "string" || typeof entry.path !== "string") continue
+      if (root && (!entry.path.startsWith(root + "/") || !RING_FILE_PATTERN.test(entry.path.slice(root.length + 1)))) continue
+      if (files ? files.has(entry.path) : fileExists(entry.path)) {
+        map.delete(entry.key)
         map.set(entry.key, entry.path)
       }
     }
+    while (map.size > MAX_THUMB_CACHE) map.delete(map.keys().next().value)
   } catch {}
   return map
 }
 
 function saveThumbIndex(map) {
-  if (typeof wx === "undefined" || typeof wx.setStorageSync !== "function") return
+  if (typeof wx === "undefined" || typeof wx.setStorageSync !== "function") return false
   try {
     const entries = []
     for (const [key, path] of map.entries()) {
@@ -244,18 +372,33 @@ function saveThumbIndex(map) {
   }
 }
 
-/** 图库下载和上传回填共用淘汰规则，提交成功后才回收被替换的文件。 */
+/** 图库下载和上传回填共用淘汰规则，重读持久索引合并写入，提交成功后才回收被替换文件。 */
 function cacheThumbnail(index, key, path, displayed) {
-  const next = new Map(index)
+  const persisted = loadThumbIndex()
+  const base = persisted.size > 0 || !index ? persisted : new Map(index)
+  const previousPaths = new Set(base.values())
+  if (index) {
+    for (const oldPath of index.values()) previousPaths.add(oldPath)
+  }
+  const next = new Map(base)
+  // 槽位被环形覆写时，同时清掉旧索引里指向该路径的过期键，防止显示错图。
+  for (const [oldKey, oldPath] of [...next.entries()]) {
+    if (oldKey !== key && oldPath === path) next.delete(oldKey)
+  }
   next.delete(key)
   next.set(key, path)
   while (next.size > MAX_THUMB_CACHE) next.delete(next.keys().next().value)
   if (!saveThumbIndex(next)) return false
-  for (const [oldKey, oldPath] of index) {
-    if (next.get(oldKey) !== oldPath && oldPath !== displayed && oldPath !== path) removeFile(oldPath)
+  const retained = new Set(next.values())
+  for (const oldPath of previousPaths) {
+    if (retained.has(oldPath) || oldPath === path) continue
+    if (oldPath === displayed || isProtectedFile(oldPath)) pendingDelete.add(oldPath)
+    else removeFile(oldPath)
   }
-  index.clear()
-  for (const [name, file] of next) index.set(name, file)
+  if (index) {
+    index.clear()
+    for (const [name, file] of next) index.set(name, file)
+  }
   return true
 }
 
@@ -271,32 +414,127 @@ function forgetDeviceThumbs(identity) {
   if (!identity) return
   updateCovers(entry => entry.identity !== identity)
   const index = loadThumbIndex()
+  const removed = []
   for (const [key, path] of index) {
     if (!key.startsWith(`${identity}::`)) continue
     index.delete(key)
-    removeFile(path)
+    removed.push(path)
   }
-  saveThumbIndex(index)
+  if (!saveThumbIndex(index)) return
+  for (const path of removed) {
+    if (isProtectedFile(path)) pendingDelete.add(path)
+    else removeFile(path)
+  }
 }
 
-/** 恢复出厂时清空小程序自己的全部预览缓存，不依赖当前设备身份。 */
-function clearAllThumbCaches() {
-  try { wx.removeStorageSync(THUMB_CACHE_STORAGE) } catch {}
-  try { wx.removeStorageSync(COVER_STORAGE) } catch {}
+/** 空间不足时优先回收孤立缩略图与残留上传包，再淘汰最旧的未占用缓存，避免误删在途上传。 */
+async function reclaimThumbSpace(extraProtected = new Set(), maxEvict = MAX_THUMB_CACHE, extraCandidates = []) {
+  const tasks = []
+  let removed = 0
+  const index = loadThumbIndex()
+  const covers = new Set(coverEntries().map(entry => entry.path))
+  const indexedPaths = new Set(index.values())
+  const seen = new Set()
+  const reclaimOrphan = (path) => {
+    if (!path || seen.has(path)) return
+    const name = path.slice(path.lastIndexOf("/") + 1)
+    if (!THUMB_FILE_PATTERN.test(name) && !UPLOAD_FILE_PATTERN.test(name)) return
+    if (indexedPaths.has(path) || covers.has(path) || isProtectedFile(path, extraProtected)) return
+    seen.add(path)
+    pendingDelete.delete(path)
+    tasks.push(unlinkSyncOrAsync(path))
+    removed += 1
+  }
+  try {
+    const fs = wx.getFileSystemManager && wx.getFileSystemManager()
+    const root = wx.env && wx.env.USER_DATA_PATH
+    if (fs && root && typeof fs.readdirSync === "function") {
+      for (const file of fs.readdirSync(root)) reclaimOrphan(`${root}/${file}`)
+    }
+  } catch {}
+  for (const path of extraCandidates) reclaimOrphan(path)
+  let changed = false
+  for (const [key, path] of [...index.entries()]) {
+    if (removed >= maxEvict && tasks.length > 0) break
+    if (isProtectedFile(path, extraProtected)) continue
+    index.delete(key)
+    tasks.push(unlinkSyncOrAsync(path))
+    removed += 1
+    changed = true
+  }
+  if (changed) {
+    if (index.size) saveThumbIndex(index)
+    else if (typeof wx.removeStorageSync === "function") {
+      try { wx.removeStorageSync(THUMB_CACHE_STORAGE) } catch {}
+    } else saveThumbIndex(index)
+    cacheVersion += 1
+  }
+  if (maxEvict >= 999 && tasks.length === 0) {
+    const coverList = coverEntries()
+    const keepCovers = coverList.filter(entry => isProtectedFile(entry.path, extraProtected))
+    if (keepCovers.length !== coverList.length) {
+      updateCovers(entry => isProtectedFile(entry.path, extraProtected))
+      removed += coverList.length - keepCovers.length
+    }
+  }
+  if (tasks.length) await Promise.all(tasks)
+  return removed
+}
+
+/** 恢复出厂时清空小程序自己的全部预览缓存；preserveActive 为 true 时保留正在上传/展示的文件。 */
+function clearAllThumbCaches(options = {}) {
+  const preserveActive = Boolean(options && options.preserveActive)
+  const extraProtected = options && options.exclude
+  cacheVersion += 1
+  if (!preserveActive) {
+    try { wx.removeStorageSync(THUMB_CACHE_STORAGE) } catch {}
+    try { wx.removeStorageSync(COVER_STORAGE) } catch {}
+    try { wx.removeStorageSync(RING_STATE_STORAGE) } catch {}
+  } else {
+    const index = loadThumbIndex()
+    for (const [key, path] of [...index.entries()]) {
+      if (!isProtectedFile(path, extraProtected)) index.delete(key)
+    }
+    if (index.size) saveThumbIndex(index)
+    else {
+      try { wx.removeStorageSync(THUMB_CACHE_STORAGE) } catch {}
+    }
+    updateCovers(entry => isProtectedFile(entry.path, extraProtected))
+  }
   try {
     const fs = wx.getFileSystemManager()
     const root = wx.env.USER_DATA_PATH
     const files = fs.readdirSync(root)
     for (const file of files) {
-      if (/^frame-thumb-\d+-\d+\.bmp$/.test(file) || /^lumen-upload-\d+-\d+\.bin$/.test(file)) {
+      if (THUMB_FILE_PATTERN.test(file) || UPLOAD_FILE_PATTERN.test(file)) {
         const path = `${root}/${file}`
-        try {
-          if (typeof fs.unlinkSync === "function") fs.unlinkSync(path)
-          else removeFile(path)
-        } catch {}
+        if (preserveActive && isProtectedFile(path, extraProtected)) continue
+        pendingDelete.delete(path)
+        unlinkSyncOrAsync(path)
       }
     }
   } catch {}
 }
 
-module.exports = { MAX_THUMB_CACHE, cacheThumbnail, coverEntries, findThumb, findCover, saveCover, forgetDeviceThumbs, clearAllThumbCaches, bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex }
+module.exports = {
+  MAX_THUMB_CACHE,
+  MAX_COVERS,
+  getCacheVersion,
+  retainFile,
+  releaseFile,
+  reclaimThumbSpace,
+  unlinkSyncOrAsync,
+  allocateRingPath,
+  cacheThumbnail,
+  coverEntries,
+  findThumb,
+  findCover,
+  saveCover,
+  forgetDeviceThumbs,
+  clearAllThumbCaches,
+  bmpFromThumb,
+  writeThumbnail,
+  removeFile,
+  loadThumbIndex,
+  saveThumbIndex,
+}

@@ -24,6 +24,7 @@ function revisionTag(usb) {
 const uploadedPrefix = "lf-uploaded-v1:"
 const prefix = "lf-gallery-v1:"
 const currentPrefix = "lf-current-v1:"
+const widgetsPrefix = "lf-widgets-v1:"
 
 function readCurrent(identity) {
   try {
@@ -84,17 +85,20 @@ async function cacheUpload(session, id, receipt, frame) {
   const data = require("./dither").frameThumbnail(frame)
   if (!data) return
   const { bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, cacheThumbnail } = require("./thumb")
-  const path = await writeThumbnail(bmpFromThumb(data, 600, 800))
+  const bmp = bmpFromThumb(data, 600, 800)
+  const path = await writeThumbnail(bmp, { kind: "thumb", autoReclaim: true })
   const picture = { id, revision: receipt.revision }
   const key = thumbCacheKey({ identity, usb: receipt.usb_revision }, picture)
   if (session.closed || session.identity !== identity || !cacheThumbnail(loadThumbIndex(), key, path)) {
     removeFile(path)
     return
   }
-  if (session.readState) session.readState.uploadKey = key
-  wx.setStorageSync(uploadedPrefix + identity, {
-    ...picture, version: receipt.gallery_version, card: receipt.card_id, usb: receipt.usb_revision,
-  })
+  try {
+    wx.setStorageSync(uploadedPrefix + identity, {
+      ...picture, version: receipt.gallery_version, card: receipt.card_id, usb: receipt.usb_revision,
+    })
+    if (session.readState) session.readState.uploadKey = key
+  } catch {}
 }
 
 function uploadedPicture(identity, id, card, usb, version) {
@@ -105,11 +109,48 @@ function uploadedPicture(identity, id, card, usb, version) {
   return null
 }
 
+function readWidgets(identity) {
+  try {
+    const id = identity || wx.getStorageSync("lastFrame")?.identity
+    const saved = id && wx.getStorageSync(widgetsPrefix + id)
+    if (saved && saved.identity === id && Array.isArray(saved.items) &&
+        saved.items.every(item => item && typeof item.id === "string")) {
+      return saved
+    }
+  } catch {}
+  return null
+}
+
+function saveWidgets(session, items) {
+  if (!session || !session.identity || !Array.isArray(items)) return
+  const { identity, lastStatus } = session
+  const snapshot = items.map((item) => ({
+    id: item.id, kind: item.kind, title: item.title, label: item.label, hint: item.hint,
+    icon: item.icon, rule: item.rule || null, registered: Boolean(item.registered),
+    carousel: Boolean(item.carousel), template: Boolean(item.template),
+    body: item.body, date: item.date, target: item.target, layout: item.layout,
+    checked: item.checked, marks: item.marks, align: item.align, style: item.style, flow: item.flow,
+  }))
+  try {
+    wx.setStorageSync(widgetsPrefix + identity, {
+      identity, items: snapshot, version: lastStatus?.gallery_version,
+      card: lastStatus && lastStatus.card_id, usb: lastStatus && lastStatus.usb_revision,
+      updated: Date.now(),
+    })
+  } catch {}
+}
+
+function forgetWidgets(identity) {
+  if (!identity) return
+  try { wx.removeStorageSync(widgetsPrefix + identity) } catch {}
+}
+
 function forgetGallery(identity) {
   if (!identity) return
   try { wx.removeStorageSync(uploadedPrefix + identity) } catch {}
   try { wx.removeStorageSync(prefix + identity) } catch {}
   try { wx.removeStorageSync(currentPrefix + identity) } catch {}
+  forgetWidgets(identity)
 }
 
-module.exports = { cacheUpload, uploadedPicture, thumbCacheKey, sessionScope, readGallery, readCurrent, saveGallery, rememberCurrent, forgetGallery }
+module.exports = { cacheUpload, uploadedPicture, thumbCacheKey, sessionScope, readGallery, readCurrent, saveGallery, rememberCurrent, readWidgets, saveWidgets, forgetWidgets, forgetGallery }

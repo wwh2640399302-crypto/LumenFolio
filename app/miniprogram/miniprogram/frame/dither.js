@@ -632,7 +632,7 @@ function nearestPassSync(pixels, width, height) {
   return result
 }
 
-/** 组件专用：按设计纯色就近归类，不套用照片校准 LUT。 */
+/** 组件专用：纯色直接归类，抗锯齿边缘按最贴近的六墨线段收敛到两端，避免出现蓝/绿杂边。 */
 function renderPureSync(pixels, width, height) {
   const source = pixels instanceof Uint8ClampedArray ? pixels : new Uint8ClampedArray(pixels)
   const result = new Uint8Array(width * height)
@@ -651,6 +651,32 @@ function renderPureSync(pixels, width, height) {
         bestDistance = distance
         best = ink
       }
+    }
+    if (bestDistance > 625) {
+      let bestLine = bestDistance
+      let lineInk = best
+      for (let a = 0; a < PURE_INKS.length; a += 1) {
+        const [ar, ag, ab] = PURE_INKS[a]
+        for (let b = a + 1; b < PURE_INKS.length; b += 1) {
+          const [br, bg, bb] = PURE_INKS[b]
+          const dr = br - ar
+          const dg = bg - ag
+          const db = bb - ab
+          const len2 = dr * dr + dg * dg + db * db
+          if (len2 === 0) continue
+          const t = ((red - ar) * dr + (green - ag) * dg + (blue - ab) * db) / len2
+          if (t < 0 || t > 1) continue
+          const pr = ar + t * dr
+          const pg = ag + t * dg
+          const pb = ab + t * db
+          const perp = (red - pr) * (red - pr) + (green - pg) * (green - pg) + (blue - pb) * (blue - pb)
+          if (perp < bestLine) {
+            bestLine = perp
+            lineInk = t < 0.5 ? a : b
+          }
+        }
+      }
+      if (bestLine < bestDistance) best = lineInk
     }
     result[dst++] = best
     src += 4

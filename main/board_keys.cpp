@@ -50,6 +50,8 @@ bool s_released;
 std::atomic<bool> s_standby{false};
 std::atomic<bool> s_interacting{false};
 std::atomic<bool> s_aux_timed_out{false};
+std::atomic<uint32_t> s_irq_mask{0};
+std::atomic<bool> s_ble_opening{false};
 // 刷新期间置位；解锁后再保留一个短冷却窗。
 std::atomic<bool> s_locked;
 std::atomic<TickType_t> s_lock_until;
@@ -74,14 +76,32 @@ void post_event(board_key_t key)
     }
 }
 
-/** @brief 低电平中断只唤醒任务。先屏蔽本脚，防止按住时连续进入中断。 */
+/** @brief 低电平中断只唤醒任务并锁存触发脚。先屏蔽本脚，防止按住时连续进入中断。 */
 void key_isr(void *context)
 {
     const auto index = reinterpret_cast<size_t>(context);
+    s_irq_mask.fetch_or(1U << index, std::memory_order_release);
     gpio_intr_disable(kRoutes[index].pin);
     BaseType_t woken = pdFALSE;
     if (s_key_task) vTaskNotifyGiveFromISR(s_key_task, &woken);
     if (woken) portYIELD_FROM_ISR();
+}
+
+void ble_open_task(void *)
+{
+    board_ble_open_window();
+    s_ble_opening.store(false, std::memory_order_release);
+    vTaskDelete(nullptr);
+}
+
+/** @brief 异步开启蓝牙配对窗，避免启动 NimBLE 阻塞全部三枚按键。 */
+void trigger_ble_window_async()
+{
+    if (s_ble_opening.exchange(true, std::memory_order_acq_rel)) return;
+    if (xTaskCreate(ble_open_task, "ble_open", 4096, nullptr, 4, nullptr) != pdPASS) {
+        s_ble_opening.store(false, std::memory_order_release);
+        led_event_post(LED_EV_TIMEOUT, 0);
+    }
 }
 
 /** @brief 与充电检测共用 GPIO 中断服务。部分安装失败时仅回收本模块的引脚。 */
@@ -135,6 +155,7 @@ void key_task(void *)
     bool candidate[kKeyCount] = {};
     TickType_t changed_at[kKeyCount] = {};
     TickType_t pressed_at[kKeyCount] = {};
+    TickType_t release_at[kKeyCount] = {};
     bool long_fired[kKeyCount] = {};
 
     const TickType_t now0 = xTaskGetTickCount();
@@ -167,21 +188,25 @@ void key_task(void *)
         } else {
             vTaskDelay(pdMS_TO_TICKS(tracking || aux_pending ? kScanMs : 40));
         }
+        const uint32_t irq_mask = s_irq_mask.exchange(0, std::memory_order_acq_rel);
         tracking = false;
         const TickType_t now = xTaskGetTickCount();
 
         for (size_t i = 0; i < kKeyCount; ++i) {
             const bool raw = gpio_get_level(kRoutes[i].pin) == 0;
             const bool was_candidate = candidate[i];
-            tracking |= raw || stable[i];
+            const bool was_stable = stable[i];
+            const bool irq_hit = (irq_mask & (1U << i)) != 0;
+            tracking |= raw || stable[i] || irq_hit;
             if (raw != candidate[i]) {
-                if (raw && i == kAuxIndex) standby_press = s_standby.load();
+                if (raw && i == kAuxIndex) standby_press = s_standby.load() && !board_ble_encrypted();
+                if (!raw && i == kAuxIndex) release_at[i] = now;
                 candidate[i] = raw;
                 changed_at[i] = now;
             }
 
             if (kRoutes[i].key == BOARD_KEY_AUX && aux_waiting_second) {
-                if (raw) {
+                if (raw || irq_hit) {
                     // 第二次按下的起始沿落在窗口内即可，不因 50 ms 消抖把边界按压丢掉。
                     aux_second_candidate = true;
                 } else if (!candidate[i] && !stable[i]) {
@@ -189,10 +214,23 @@ void key_task(void *)
                 }
             }
 
+            // 松手恰好落在阈值时，用首次松开沿补判长按，不能把后续消抖时间算进按压时长。
+            if (kRoutes[i].key == BOARD_KEY_AUX && was_stable && !long_fired[i] && !aux_waiting_second) {
+                const TickType_t held = (raw ? now : (release_at[i] ? release_at[i] : changed_at[i])) - pressed_at[i];
+                if (held >= long_ticks) {
+                    aux_waiting_release = false;
+                    aux_skip_window = false;
+                    long_fired[i] = true;
+                    ESP_LOGI(kTag, "%s 长按，打开蓝牙窗口", kRoutes[i].name);
+                    trigger_ble_window_async();
+                }
+            }
+
             if (candidate[i] != stable[i] && now - changed_at[i] >= stable_ticks) {
                 stable[i] = candidate[i];
                 if (stable[i]) {
                     pressed_at[i] = changed_at[i];
+                    release_at[i] = 0;
                     long_fired[i] = false;
                     if (kRoutes[i].key != BOARD_KEY_AUX) {
                         if (aux_pending) {
@@ -233,6 +271,7 @@ void key_task(void *)
                     ESP_LOGI(kTag, "%s 短按", kRoutes[i].name);
                     if (s_locked) {
                         ESP_LOGI(kTag, "正在刷新，合并重刷请求");
+                        led_event_post(LED_EV_REFRESH, 0);
                     } else {
                         led_event_post(LED_EV_REFRESH, 0);
                         post_event(BOARD_KEY_AUX);
@@ -240,18 +279,7 @@ void key_task(void *)
                 }
             }
 
-            // 松手恰好落在阈值时，用松开沿补判，不能把后续消抖时间算进按压时长。
-            const TickType_t held = (raw ? now : changed_at[i]) - pressed_at[i];
-            if (kRoutes[i].key == BOARD_KEY_AUX && stable[i] && !long_fired[i] &&
-                !aux_waiting_second && held >= long_ticks) {
-                aux_waiting_release = false;
-                aux_skip_window = false;
-                long_fired[i] = true;
-                ESP_LOGI(kTag, "%s 长按，打开蓝牙窗口", kRoutes[i].name);
-                board_ble_open_window();
-            }
-
-            if (raw && !was_candidate) {
+            if ((raw && !was_candidate) || irq_hit) {
                 s_aux_timed_out.store(false);
             }
         }
@@ -274,7 +302,9 @@ void key_task(void *)
 
 void board_keys_set_standby(bool standby)
 {
-    s_standby.store(standby);
+    if (s_standby.exchange(standby) != standby && !standby) {
+        s_aux_timed_out.store(false);
+    }
 }
 
 bool board_keys_interacting()

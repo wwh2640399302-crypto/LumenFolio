@@ -6,6 +6,23 @@ const { inspectFirmware } = require("../../frame/protocol")
 const { release, updateInfo, loadFirmware } = require("../../frame/firmware")
 const { wifiBrief, wifiFailure, validationError, standbyInfo, usbDiskInfo, pollWifi } = require("../../frame/wifi")
 const { userMessage } = require("../../frame/errors")
+const { rememberedAddress } = require("../../frame/session")
+
+function bluetoothMacFromIdentity(identity) {
+  const parts = String(identity || "").trim().toLowerCase().split(":")
+  if (parts.length !== 6 || parts.some((part) => !/^[0-9a-f]{2}$/.test(part))) return ""
+  const last = Number.parseInt(parts[5], 16)
+  if (!Number.isFinite(last) || last > 253) return ""
+  parts[5] = (last + 2).toString(16).padStart(2, "0")
+  return parts.join(":").toUpperCase()
+}
+
+function currentLanIp(session, wifi) {
+  if (wifi && wifi.ip) return String(wifi.ip)
+  if (session?.lanSession?.link?.host) return String(session.lanSession.link.host)
+  if (session?.link?.kind === "wifi" && session.link.host) return String(session.link.host)
+  return rememberedAddress(session?.identity || "")
+}
 
 Page({
   data: {
@@ -56,7 +73,7 @@ Page({
     deviceNameBusy: false,
     deviceNameError: "",
     deviceNameMessage: "",
-    footerText: "Rev 0.6.1 Designed by HankW & Dengdxx",
+    footerText: "Rev 0.6.2 Designed by HankW & Dengdxx",
   },
 
   onShow() {
@@ -96,6 +113,7 @@ Page({
         wifiPassword: "",
         wifiError: "",
         wifiMessage: "",
+        deviceInfo: [],
         usbDiskMode: null,
         usbDiskShort: "",
         usbDiskDesc: "",
@@ -109,6 +127,7 @@ Page({
         error: "",
         wifiError: "",
         wifiMessage: "",
+        deviceInfo: [],
         usbDiskMode: null,
         usbDiskShort: "",
         usbDiskDesc: "",
@@ -168,6 +187,7 @@ Page({
         wifiPassword: "",
         wifiError: "",
         wifiMessage: "",
+        deviceInfo: [],
         usbDiskMode: null,
         usbDiskShort: "",
         usbDiskDesc: "",
@@ -232,14 +252,22 @@ Page({
       if (!this.data.wifi || this.data.openSection === "usb") this.loadWifi()
     }
     this.refreshUpgradeLock(status)
+    this.renderDeviceInfo(session, status)
+  },
+
+  renderDeviceInfo(session, status) {
     if (!status) {
       this.setData({ deviceInfo: [] })
       return
     }
+    const bleMac = bluetoothMacFromIdentity(session?.identity || status.id)
+    const lanIp = currentLanIp(session, this.data.wifi)
     const deviceInfo = [
       ["固件版本", status.version || "未知"],
       ["屏幕", "1200 × 1600 · 六色电子纸"],
       ["连接", session.link.kind === "bluetooth" ? "蓝牙" : "Wi-Fi"],
+      ...(bleMac ? [["蓝牙 MAC", bleMac]] : []),
+      ...(lanIp ? [["IP 地址", lanIp]] : []),
       ["相框时间", status.rtc ? new Date(status.rtc * 1000).toLocaleString() : "等待校时"],
       ["供电", status.charge === "charging" ? "充电中" : status.charge === "full" ? "已充满" : "电池供电"],
       ["存储", this.data.diskBusy ? "电脑占用" : status.mounted === false ? "未挂载" : status.mounted ? "已挂载" : "未知"],
@@ -305,12 +333,17 @@ Page({
   },
 
   copyDiagnostics() {
-    const status = workspace.current()?.lastStatus
+    const session = workspace.current()
+    const status = session?.lastStatus
     if (!status) return
-    // 仅复制诊断白名单，避免带出照片名、设备标识、地址和凭据。
+    // 复制白名单诊断信息（含用户要求的蓝牙 MAC 与 IP），不带出照片名和凭据。
     const keys = ["version", "reset_reason", "display_state", "display_result", "power_mode",
       "battery_mv", "battery_percent", "charge", "mounted", "storage_generation", "usb_state", "usb_error", "last_error"]
     const lines = keys.filter(key => status[key] != null).map(key => key + "=" + status[key])
+    const bleMac = bluetoothMacFromIdentity(session?.identity || status.id)
+    const lanIp = currentLanIp(session, this.data.wifi)
+    if (bleMac) lines.push("ble_mac=" + bleMac)
+    if (lanIp) lines.push("ip=" + lanIp)
     wx.setClipboardData({ data: ["LumenFolio", ...lines].join("\n") })
   },
 
@@ -346,6 +379,9 @@ Page({
       usbDiskError: usb.error,
       ...extra,
     })
+    if (this.pageSession && this.pageSession.lastStatus) {
+      this.renderDeviceInfo(this.pageSession, this.pageSession.lastStatus)
+    }
     clearTimeout(this.usbTimer)
     // 仅在展开的磁盘设置中跟踪异步握手与安全弹出，避免后台持续占用 BLE。
     if (this.data.openSection === "usb" && this.pageSession && !this.data.diskBusy &&

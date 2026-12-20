@@ -94,7 +94,7 @@
           <view class="line-icon sm icon-upload"></view>
         </view>
         <view class="task-content">
-          <view class="task-meta">SD 存储卡 · 自动选择传输方式</view>
+          <view class="task-meta">SD 存储卡</view>
           <view class="task-title">{{busy ? '正在处理…' : (error && picture ? '重新发送' : '上传到相框')}}</view>
         </view>
       </button>

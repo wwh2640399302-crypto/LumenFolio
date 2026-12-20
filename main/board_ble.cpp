@@ -37,7 +37,8 @@ constexpr uint32_t kWindowMs = 60000;
 constexpr uint32_t kResumeMarker = 0x4c46424c;
 constexpr uint16_t kPreferredMtu = 517;
 constexpr size_t kAttributeMax = 512;
-constexpr long kSocketTimeoutUs = 500000;
+constexpr long kSocketTimeoutUs = 200000;
+constexpr int64_t kMaxSendWindowUs = 1500000;
 constexpr char kOtaUpload[] = "POST /ota ";
 constexpr size_t kRequestPrefixMax = 32;
 
@@ -53,6 +54,7 @@ const ble_uuid128_t kStatus = BLE_UUID128_INIT(0x01, 0xac, 0x5e, 0xb2, 0x79, 0x5
                                                0x75, 0x4d, 0x6b, 0x7e, 0x03, 0x67, 0xa1, 0x9f);
 uint16_t s_status_handle;
 bool s_subscribed;
+std::atomic<bool> s_status_dirty{false};
 ble_npl_event s_status_event;
 
 enum : uint8_t { kOpen = 1, kData = 2, kClose = 3, kBurstData = 4, kBurstCommit = 5 };
@@ -112,7 +114,7 @@ void keep_awake()
     s_awake_until_s.store(static_cast<uint32_t>(now / 1000000) + kWindowMs / 1000 + 1);
     const uint32_t ms = static_cast<uint32_t>(now / 1000);
     const bool protect = lumenfolio::power::current() == lumenfolio::power::Level::protect;
-    const uint32_t previous = s_fast_until_ms.exchange(ms + (protect ? 1200 : 3000));
+    const uint32_t previous = s_fast_until_ms.exchange(ms + (protect ? 4000 : 4000));
     if (static_cast<int32_t>(previous - ms) <= 0) {
         app_wake_guard();
     }
@@ -184,11 +186,16 @@ void observe_request(const uint8_t *data, size_t size)
     }
 }
 
-/** @brief ATT 写成功表示整块已进入 TCP 发送缓冲；失败后关闭，避免重试造成重复字节。 */
+/** @brief ATT 写成功表示整块已进入 TCP 发送缓冲；有界超时避免宿主任务被 httpd 无限期拖死。 */
 bool send_bytes(const uint8_t *data, size_t size)
 {
     if (s_socket < 0) return false;
+    const int64_t start_us = esp_timer_get_time();
     while (size != 0) {
+        if (esp_timer_get_time() - start_us > kMaxSendWindowUs) {
+            close_socket(kSocketError);
+            return false;
+        }
         const int written = send(s_socket, data, size, 0);
         if (written > 0) {
             data += written;
@@ -280,8 +287,10 @@ int read_response(uint16_t conn, uint16_t, ble_gatt_access_ctxt *context, void *
     if (s_socket < 0) {
         data[0] = s_read_state;
     } else {
-        // 小于单次 READ_RSP 的上限，防止客户端把下一块作为 Read Blob 接着读。
-        const size_t limit = std::min(kAttributeMax, static_cast<size_t>(ble_att_mtu(conn) - 2));
+        // 小于单次 READ_RSP 的上限，防止客户端把下一块作为 Read Blob 接着读；同时防御小 MTU 无符号下溢。
+        const uint16_t mtu = ble_att_mtu(conn);
+        if (mtu < 4) return BLE_ATT_ERR_UNLIKELY;
+        const size_t limit = std::min(kAttributeMax, static_cast<size_t>(mtu - 2));
         const int received = recv(s_socket, data + 1, limit - 1, MSG_DONTWAIT);
         if (received > 0) {
             data[0] = kBytes;
@@ -306,6 +315,7 @@ int read_response(uint16_t conn, uint16_t, ble_gatt_access_ctxt *context, void *
 void notify_status(ble_npl_event *)
 {
     if (!s_subscribed || !s_encrypted || s_stopping || s_conn == BLE_HS_CONN_HANDLE_NONE) return;
+    s_status_dirty.store(false);
     const uint8_t changed = 1;
     auto *packet = ble_hs_mbuf_from_flat(&changed, sizeof(changed));
     if (packet) (void)ble_gatts_notify_custom(s_conn, s_status_handle, packet);
@@ -356,7 +366,10 @@ void update_advertising()
     if (ble_gap_adv_active()) {
         if (s_public == pairing && s_adv_interval == interval &&
             s_adv_name_revision == name_revision) return;
-        if (ble_gap_adv_stop() != 0) return;
+        if (ble_gap_adv_stop() != 0) {
+            schedule_advertising(200);
+            return;
+        }
     }
     led_state_set(LED_STATE_PAIR_WAIT, false);
     // 控制器按已绑定身份过滤连接；没有绑定或白名单装载失败时仅允许物理开窗。
@@ -364,9 +377,10 @@ void update_advertising()
     int count = 0;
     const bool bonded = ble_store_util_bonded_peers(peers, &count, CONFIG_BT_NIMBLE_MAX_BONDS) == 0 && count > 0;
     s_bonded.store(bonded);
-    if (!pairing && (!bonded || ble_gap_wl_set(peers, count) != 0)) return;
-    s_public = pairing;
-    s_adv_interval = interval;
+    if (!pairing && (!bonded || ble_gap_wl_set(peers, count) != 0)) {
+        if (!pairing && bonded) schedule_advertising(500);
+        return;
+    }
 
     ble_hs_adv_fields adv = {};
     adv.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
@@ -389,16 +403,16 @@ void update_advertising()
     if (result == 0) result = ble_gap_adv_rsp_set_fields(&response);
     if (result == 0) result = ble_gap_adv_start(s_addr_type, nullptr, BLE_HS_FOREVER, &params, on_gap_event, nullptr);
     if (result == 0) {
+        s_public = pairing;
+        s_adv_interval = interval;
         s_adv_failures = 0;
         s_adv_name_revision = name_revision;
         led_state_set(LED_STATE_PAIR_WAIT, pairing);
         ESP_LOGI(kTag, "BLE %s (%d) interval=%dms", pairing ? "pair" : "bonded", count, interval * 5 / 8);
     } else {
         ESP_LOGW(kTag, "启动 BLE 广播失败：%d", result);
-        if (s_adv_failures < 5) {
-            schedule_advertising(100U << s_adv_failures);
-            ++s_adv_failures;
-        }
+        const uint32_t delay_ms = s_adv_failures < 5 ? (100U << s_adv_failures++) : 5000U;
+        schedule_advertising(delay_ms);
     }
 }
 
@@ -424,6 +438,10 @@ int on_gap_event(ble_gap_event *event, void *)
     case BLE_GAP_EVENT_SUBSCRIBE:
         if (event->subscribe.conn_handle == s_conn && event->subscribe.attr_handle == s_status_handle) {
             s_subscribed = event->subscribe.cur_notify;
+            keep_awake();
+            if (s_subscribed && s_status_dirty.load()) {
+                ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_status_event);
+            }
         }
         break;
     case BLE_GAP_EVENT_ENC_CHANGE:
@@ -431,6 +449,7 @@ int on_gap_event(ble_gap_event *event, void *)
         if (event->enc_change.status == 0) {
             ESP_LOGI(kTag, "BLE 加密完成");
             s_encrypted.store(true);
+            keep_awake();
         } else {
             ESP_LOGW(kTag, "BLE 加密失败（%d），断开异常链路", event->enc_change.status);
             ble_gap_terminate(event->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
@@ -467,6 +486,9 @@ void on_reset(int reason)
 {
     ESP_LOGW(kTag, "BLE 宿主重置：%d", reason);
     s_synced = false;
+    s_subscribed = false;
+    s_announced = false;
+    s_adv_failures = 0;
     s_encrypted.store(false);
     s_conn = BLE_HS_CONN_HANDLE_NONE;
     close_socket();
@@ -513,6 +535,9 @@ void open_window(ble_npl_event *)
         // 连接占用时不能广播，保留会话，避免误中断传图或 OTA。
         ESP_LOGI(kTag, "已有 BLE 连接，请先断开再配对");
         led_event_post(LED_EV_OCCUPIED, 0);
+        if (s_status_dirty.load() && s_subscribed && s_encrypted) {
+            ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_status_event);
+        }
         return;
     }
     s_window_until_us = esp_timer_get_time() + kWindowMs * 1000LL;
@@ -642,7 +667,11 @@ void board_ble_status_changed()
 {
     if (!s_encrypted) return;
     std::unique_lock lock(s_init_mutex, std::try_to_lock);
-    if (!lock || !s_started || s_stopping) return;
+    if (!lock) {
+        s_status_dirty.store(true);
+        return;
+    }
+    if (!s_started || s_stopping) return;
     auto *queue = nimble_port_get_dflt_eventq();
     if (queue) ble_npl_eventq_put(queue, &s_status_event);
 }

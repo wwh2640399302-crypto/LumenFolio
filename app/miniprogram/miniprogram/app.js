@@ -12,9 +12,11 @@ App({
         const retained = new Set(loadThumbIndex().values())
         for (const entry of coverEntries()) retained.add(entry.path)
         for (const file of files) {
-          const match = /^frame-thumb-(\d+)-\d+\.bmp$/.exec(file)
+          const thumbMatch = /^frame-thumb-(\d+)-\d+\.bmp$/.exec(file)
+          const uploadMatch = /^lumen-upload-(\d+)-\d+\.bin$/.exec(file)
           const filePath = `${root}/${file}`
-          if (match && Number(match[1]) < started && !retained.has(filePath)) {
+          if ((thumbMatch && Number(thumbMatch[1]) < started && !retained.has(filePath)) ||
+              (uploadMatch && Number(uploadMatch[1]) < started)) {
             fs.unlink({ filePath, fail: () => {} })
           }
         }

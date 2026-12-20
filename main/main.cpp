@@ -68,6 +68,7 @@
 #include "freertos/semphr.h"
 #include "status.h"
 #include "storage_name.h"
+#include "transfer_light.h"
 #include "usb_disk.h"
 #include "wifi_config.h"
 #ifdef LUMEN_EPD_SELF_TEST
@@ -151,6 +152,9 @@ bool s_nvs_ready = false;
 enum class display_state { starting, idle, busy, dead };
 std::atomic<display_state> s_display_state = display_state::starting;
 std::atomic<unsigned> s_alloc_failures{0};
+std::atomic<size_t> s_alloc_fail_size{0};
+std::atomic<uint32_t> s_alloc_fail_caps{0};
+std::atomic<const char *> s_alloc_fail_func{""};
 std::atomic<const char *> s_last_result{"-"};   // 最近一次刷屏的结果，指向字符串常量
 lumenfolio::board_sleep::wake_info s_wake;  // 本次启动的唤醒来源，开机时填一次
 int64_t s_idle_since_us;           // 上一次有命令的时刻
@@ -262,6 +266,8 @@ constexpr int kMinChargeDropMv = 60;
 constexpr int kMaxChargeDropMv = 300;
 // 高于 4100 mV 已接近 TP4056 4.20 V 恒压限幅，插拔压差不再反映恒流内阻压降。
 constexpr int kCcLearnCeilingMv = 4100;
+constexpr int kFullHoldMv = 4080;
+constexpr int kFullVoltageMv = 4200;
 
 int32_t power_nvs_read(const char *key, int32_t fallback)
 {
@@ -489,6 +495,8 @@ uint8_t s_pre_charge_percent = 0;
 int64_t s_pre_charge_us = 0;
 int s_last_charging_mv = 0;
 int s_charging_floor_percent = -1;
+// TP4056 充满附近会在 CHRG#/STDBY# 之间抖动，充满后保持 100% 直到拔电。
+bool s_full_latched = false;
 
 // 由 s_sensor_mutex 串行保护。只复用最近一次空载样本，充电边沿始终重新采集。
 int64_t s_quiet_sample_us = 0;
@@ -519,17 +527,54 @@ esp_err_t init_auto_sleep()
 }
 #endif
 
+struct power_effects {
+    bool write_chg_drop = false;
+    int chg_drop_mv = 0;
+    bool write_charge_hint = false;
+    int charge_hint = 0;
+    bool notify_usb = false;
+    bool status_changed = false;
+    bool refresh_ble = false;
+    bool wake_guard = false;
+    bool wake_display = false;
+    bool reschedule_power = false;
+};
+
+void run_power_effects(const power_effects &fx)
+{
+    if (s_nvs_ready && fx.write_chg_drop) power_nvs_write("chg_drop_mv", fx.chg_drop_mv);
+    if (s_nvs_ready && fx.write_charge_hint) power_nvs_write("charge_hint", fx.charge_hint);
+    if (fx.reschedule_power) app_reschedule_power();
+    if (fx.notify_usb) usb_disk_notify_config_changed();
+    if (fx.status_changed) app_status_changed();
+    if (fx.refresh_ble) board_ble_refresh_advertising();
+    if (fx.wake_display) app_wake_display();
+    if (fx.wake_guard) app_wake_guard();
+}
+
 /** @brief 基于 TP4056 插拔压差自学习结果修正充电期间电量百分比，不写死电池容量。 */
-void apply_charge_compensation(board_power_sample_t &sample, bool quiet)
+void apply_charge_compensation(board_power_sample_t &sample, bool quiet, power_effects &fx)
 {
     const int64_t now_us = esp_timer_get_time();
     if (sample.charge == BOARD_CHARGE_FULL) {
+        s_full_latched = true;
         sample.percent = 100;
         s_charging_floor_percent = 100;
         s_last_charging_mv = 0;
         return;
     }
     if (sample.charge == BOARD_CHARGE_CHARGING) {
+        if (s_full_latched && sample.millivolts >= kFullHoldMv) {
+            // 充满后 TP4056 在 CHRG#/STDBY# 间抖动时同时锁存 100% 与 full，避免 99↔100 与图标来回闪。
+            sample.charge = BOARD_CHARGE_FULL;
+            sample.percent = 100;
+            s_charging_floor_percent = 100;
+            s_last_charging_mv = sample.millivolts;
+            return;
+        }
+        if (s_full_latched && sample.millivolts < kFullHoldMv) {
+            s_full_latched = false;
+        }
         if (s_last_charge == BOARD_CHARGE_IDLE && s_pre_charge_mv > 0) {
             s_charging_floor_percent = s_pre_charge_percent;
             if (s_pre_charge_mv < kCcLearnCeilingMv &&
@@ -537,11 +582,19 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet)
                 sample.millivolts > s_pre_charge_mv + 40) {
                 const int delta = std::clamp(sample.millivolts - s_pre_charge_mv, kMinChargeDropMv, kMaxChargeDropMv);
                 s_charge_drop_mv = (s_charge_drop_mv * 2 + delta) / 3;
-                power_nvs_write("chg_drop_mv", s_charge_drop_mv);
+                fx.write_chg_drop = true;
+                fx.chg_drop_mv = s_charge_drop_mv;
                 ESP_LOGI(kTag, "TP4056 充电抬升学习：+%d mV -> 补偿 %d mV", delta, s_charge_drop_mv);
             }
         }
-        const int comp_mv = std::max(0, sample.millivolts - s_charge_drop_mv);
+        // 恒压（CV）阶段充电电流趋近 0，IR 压降同步衰减；在 4080–4200 mV 区间线性收敛补偿值。
+        int effective_drop = s_charge_drop_mv;
+        if (sample.millivolts >= kFullHoldMv) {
+            const int span = kFullVoltageMv - kFullHoldMv;
+            const int remain = std::max(0, kFullVoltageMv - sample.millivolts);
+            effective_drop = (s_charge_drop_mv * remain + span / 2) / span;
+        }
+        const int comp_mv = std::max(0, sample.millivolts - effective_drop);
         uint8_t est = board_power_percent(comp_mv);
         if (s_charging_floor_percent >= 0 && est < s_charging_floor_percent) {
             est = static_cast<uint8_t>(s_charging_floor_percent);
@@ -554,11 +607,13 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet)
         return;
     }
     if (sample.charge == BOARD_CHARGE_IDLE) {
+        s_full_latched = false;
         if (s_last_charge == BOARD_CHARGE_CHARGING && s_last_charging_mv > 0 &&
             sample.millivolts < kCcLearnCeilingMv && s_last_charging_mv > sample.millivolts + 40) {
             const int delta = std::clamp(s_last_charging_mv - sample.millivolts, kMinChargeDropMv, kMaxChargeDropMv);
             s_charge_drop_mv = (s_charge_drop_mv * 2 + delta) / 3;
-            power_nvs_write("chg_drop_mv", s_charge_drop_mv);
+            fx.write_chg_drop = true;
+            fx.chg_drop_mv = s_charge_drop_mv;
             ESP_LOGI(kTag, "TP4056 拔电回落学习：-%d mV -> 补偿 %d mV", delta, s_charge_drop_mv);
         }
         s_charging_floor_percent = -1;
@@ -571,7 +626,7 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet)
     }
 }
 
-void publish_power(const board_power_sample_t &sample, bool valid)
+void publish_power(const board_power_sample_t &sample, bool valid, power_effects &fx)
 {
     deviceStatusSetPower(sample);
 
@@ -582,10 +637,12 @@ void publish_power(const board_power_sample_t &sample, bool valid)
                               s_last_charge != BOARD_CHARGE_FULL;
     const bool moved = plugged && s_last_percent >= 0 &&
                        std::abs(static_cast<int>(sample.percent) - s_last_percent) >= 5;
-    if (s_nvs_ready && plugged && (moved || just_plugged || sample.charge != s_last_charge)) {
-        power_nvs_write("charge_hint", (sample.millivolts << 8) | sample.percent);
-    } else if (s_nvs_ready && !plugged && s_last_charge != BOARD_CHARGE_IDLE) {
-        power_nvs_write("charge_hint", 0);
+    if (plugged && (moved || just_plugged)) {
+        fx.write_charge_hint = true;
+        fx.charge_hint = (sample.millivolts << 8) | sample.percent;
+    } else if (!plugged && s_last_charge != BOARD_CHARGE_IDLE) {
+        fx.write_charge_hint = true;
+        fx.charge_hint = 0;
     }
     if (s_last_percent < 0 || just_plugged || moved) {
         led_event_post(LED_EV_BATTERY, sample.percent);
@@ -597,23 +654,23 @@ void publish_power(const board_power_sample_t &sample, bool valid)
     const bool pending = s_low_battery.strikes == 1;
     if (!s_confirm_low.exchange(pending) && pending) {
         ESP_LOGW(kTag, "首次低电 %u%%，等待独立空载复测", static_cast<unsigned>(sample.percent));
-        app_reschedule_power();
+        fx.reschedule_power = true;
     }
     const auto level = power::classify(
         sample.percent, ext, false, power::shutdown_confirmed(s_low_battery.strikes, ext));
     const bool level_changed = s_level.exchange(level) != level;
     deviceStatusSetWifiIdleMs(ext ? 0 : (level == power::Level::protect ? 3000 : 10000));
     const bool changed = s_plugged.exchange(plugged) != plugged;
-    if (changed) usb_disk_notify_config_changed();
-    if (changed || level_changed || moved) app_status_changed();
-    if ((level_changed || changed) && level != power::Level::shutdown) board_ble_refresh_advertising();
+    fx.notify_usb = changed;
+    fx.status_changed = changed || level_changed || moved;
+    fx.refresh_ble = (level_changed || changed) && level != power::Level::shutdown;
     if (changed && plugged && s_display_state == display_state::idle && s_visible_screen != Normal &&
         s_visible_screen != StorageNotice) {
         s_restore_requested.store(true);
-        app_wake_display();
+        fx.wake_display = true;
     }
     s_last_charge = sample.charge;
-    if (changed || level_changed || level == power::Level::shutdown) app_wake_guard();
+    fx.wake_guard = changed || level_changed || level == power::Level::shutdown;
 
     ESP_LOGI(kTag, "电池 %d mV（%u%%），%s", sample.millivolts,
              static_cast<unsigned>(sample.percent), charge_name(sample.charge));
@@ -621,28 +678,32 @@ void publish_power(const board_power_sample_t &sample, bool valid)
 
 esp_err_t sample_power_sync(bool force = false)
 {
-    std::lock_guard lock(s_sensor_mutex);
-    if (s_going_to_sleep.load()) return ESP_ERR_INVALID_STATE;
-    if (!force && s_quiet_sample_us && esp_timer_get_time() - s_quiet_sample_us < 2000000 &&
-        board_power_charge() == s_last_charge) return ESP_OK;
+    power_effects fx;
+    {
+        std::lock_guard lock(s_sensor_mutex);
+        if (s_going_to_sleep.load()) return ESP_ERR_INVALID_STATE;
+        if (!force && s_quiet_sample_us && esp_timer_get_time() - s_quiet_sample_us < 2000000 &&
+            board_power_charge() == s_last_charge) return ESP_OK;
 
-    board_power_sample_t sample = {};
-    if (s_sampling_lock) esp_pm_lock_acquire(s_sampling_lock);
-    const bool quiet = quiet_for_power() && !board_wifi_active();
-    const esp_err_t result = read_power(sample);
-    if (s_sampling_lock) esp_pm_lock_release(s_sampling_lock);
-    if (result != ESP_OK) {
-        ESP_LOGW(kTag, "电池采样失败");
-        return result;
+        board_power_sample_t sample = {};
+        if (s_sampling_lock) esp_pm_lock_acquire(s_sampling_lock);
+        const bool quiet = quiet_for_power() && !board_wifi_active();
+        const esp_err_t result = read_power(sample);
+        if (s_sampling_lock) esp_pm_lock_release(s_sampling_lock);
+        if (result != ESP_OK) {
+            ESP_LOGW(kTag, "电池采样失败");
+            return result;
+        }
+        const bool valid = quiet && quiet_for_power() && !board_wifi_active();
+        s_quiet_sample_us = valid ? esp_timer_get_time() : 0;
+        if (!valid && sample.charge == BOARD_CHARGE_IDLE) {
+            board_power_sample_t previous = {};
+            if (deviceStatusPower(&previous)) sample.percent = previous.percent;
+        }
+        apply_charge_compensation(sample, valid, fx);
+        publish_power(sample, valid, fx);
     }
-    const bool valid = quiet && quiet_for_power() && !board_wifi_active();
-    s_quiet_sample_us = valid ? esp_timer_get_time() : 0;
-    if (!valid && sample.charge == BOARD_CHARGE_IDLE) {
-        board_power_sample_t previous = {};
-        if (deviceStatusPower(&previous)) sample.percent = previous.percent;
-    }
-    apply_charge_compensation(sample, valid);
-    publish_power(sample, valid);
+    run_power_effects(fx);
     return ESP_OK;
 }
 
@@ -650,6 +711,7 @@ void power_task(void *)
 {
     install_charge_edge_watch(xTaskGetCurrentTaskHandle());
     esp_err_t result = ESP_OK;
+    int64_t last_edge_us = 0;
     if (s_last_charge == BOARD_CHARGE_UNKNOWN || board_power_charge() != s_last_charge) {
         result = sample_power_sync(true);
     }
@@ -661,11 +723,22 @@ void power_task(void *)
         // 向上取整，避免在 RTC 截止时间前不足一个 tick 时反复零等待。
         const TickType_t ticks = pdMS_TO_TICKS(wait_ms + portTICK_PERIOD_MS - 1);
         const bool notified = xTaskNotifyWait(0, kPowerNotifyAll, &bits, ticks) == pdTRUE;
+        if (s_going_to_sleep.load()) vTaskSuspend(nullptr);
         if (notified && !(bits & (kPowerNotifyEdge | kPowerNotifyNow))) continue;
         const bool edge = (bits & kPowerNotifyEdge) != 0;
         if (edge) {
             vTaskDelay(pdMS_TO_TICKS(60));
+            const int64_t now_us = esp_timer_get_time();
+            // 插拔（IDLE <-> 充电/充满）立即响应；TP4056 在充满附近高频抖动时限流 1.5 s，防 ADC/NVS 风暴。
+            const bool oscillating_plugged = s_plugged.load() &&
+                board_power_charge() != BOARD_CHARGE_IDLE &&
+                last_edge_us != 0 && (now_us - last_edge_us) < 1500000;
+            if (oscillating_plugged) {
+                const uint32_t remain_ms = static_cast<uint32_t>((1500000 - (now_us - last_edge_us)) / 1000);
+                vTaskDelay(pdMS_TO_TICKS(remain_ms));
+            }
             (void)xTaskNotifyWait(0, kPowerNotifyAll, &bits, 0);
+            last_edge_us = esp_timer_get_time();
         }
         result = sample_power_sync(edge);
     }
@@ -696,6 +769,7 @@ void sample_environment()
 void env_task(void *)
 {
     for (;;) {
+        if (s_going_to_sleep.load()) vTaskSuspend(nullptr);
         sample_environment();
         const bool online = s_plugged || board_ble_active() || board_wifi_active();
         const bool protect = power::current() == power::Level::protect;
@@ -743,8 +817,9 @@ bool present_back(const char *what, uint32_t transfer_id = 0)
     return true;
 }
 
-/** @brief 统一从 SD 根目录加载并刷新画面；目标为 weather.bin 时先联网获取最新预报并重绘。 */
-esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_only = false, bool *sent = nullptr)
+/** @brief 统一从 SD 根目录加载并刷新画面；目标为 weather.bin 时释放存储锁完成联网与重绘。 */
+esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_only = false,
+                       bool *sent = nullptr, std::unique_lock<std::mutex> *storage_lock = nullptr)
 {
     if (sd_name == nullptr || sd_name[0] == '\0') return ESP_ERR_INVALID_ARG;
     if (!playlist_frame_visible(sd_name)) {
@@ -759,8 +834,17 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_onl
             playlist_shown(sd_name, false);
             return ESP_FAIL;
         }
+        const auto weather_cfg = playlist_weather();
+        const bool relock = storage_lock != nullptr && storage_lock->owns_lock();
+        if (relock) storage_lock->unlock();
         sample_environment();
-        if (!weather_prepare(playlist_weather(), true)) {
+        const bool ready = weather_prepare(weather_cfg, true);
+        if (relock) storage_lock->lock();
+        if (s_going_to_sleep.load() || app_factory_reset_in_progress() || app_storage_maintenance_active()) {
+            weather_finish(nullptr);
+            return ESP_ERR_INVALID_STATE;
+        }
+        if (!ready) {
             weather_finish(nullptr);
             playlist_shown(kWeatherFile, false);
             return ESP_FAIL;
@@ -819,9 +903,9 @@ struct display_request {
 };
 
 /** @brief 只刷指定来源，读取失败时保留屏幕现有画面。 */
-esp_err_t show_picked_frame(const display_request &request)
+esp_err_t show_picked_frame(const display_request &request, std::unique_lock<std::mutex> *storage_lock = nullptr)
 {
-    return show_sd_file(request.sd_name, request.transfer_id);
+    return show_sd_file(request.sd_name, request.transfer_id, false, nullptr, storage_lock);
 }
 
 struct embedded_frame_source {
@@ -934,18 +1018,15 @@ bool present_factory_reset_screen()
 {
     s_going_to_sleep.store(true);
     {
+        // 先持传感器锁等采样自然结束并让 SHTC3 回睡，再唤醒两个任务自行挂起，避免在 I2C/NVS 中途强行 Suspend。
         std::lock_guard lock(s_sensor_mutex);
         gpio_intr_disable(lumenfolio::board::kPowerChgStat);
         gpio_intr_disable(lumenfolio::board::kPowerFullStat);
-        if (s_env_task != nullptr) {
-            vTaskSuspend(s_env_task);
-        }
-        if (s_power_task != nullptr) {
-            vTaskSuspend(s_power_task);
-        }
         s_thermal.advance(esp_rtc_get_time_us(), false);
         (void)shtc3_sleep();
     }
+    if (s_env_task != nullptr) xTaskNotifyGive(s_env_task);
+    if (s_power_task != nullptr) xTaskNotify(s_power_task, kPowerNotifyEdge, eSetBits);
     board_keys_prepare_sleep();
     remove_sd_card_edge_watch();
     board_ble_suspend();
@@ -1038,6 +1119,9 @@ void power_guard_task(void *)
         }
         if (s_sleep_requested && !busy) {
             if (!begin_sleep_transition()) continue;
+#if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
+            if (speed_released && awake) esp_pm_lock_acquire(awake);
+#endif
             enter_deep_sleep();
         }
         const uint8_t standby_mode = power::effective_mode(board_wifi_standby_mode(), level);
@@ -1074,7 +1158,10 @@ void power_guard_task(void *)
             s_interactive_wake.store(true);
         }
         if (s_sleep_hold || powered || busy || keep_ble || board_keys_interacting() ||
-            board_ble_active() || !gpio_get_level(lumenfolio::board::kKey3)) {
+            board_ble_active() ||
+            !gpio_get_level(lumenfolio::board::kKey1) ||
+            !gpio_get_level(lumenfolio::board::kKey2) ||
+            !gpio_get_level(lumenfolio::board::kKey3)) {
             continue;
         }
         const bool aux_wake_timed_out = board_keys_aux_wake_timed_out();
@@ -1337,6 +1424,8 @@ void display_task(void *)
         }
         s_display_state = display_state::dead;
         s_last_result = "no-fb";
+        epdParkBus();
+        board_power_rail_off();
         vTaskDelete(nullptr);  // 没有帧缓冲，翻页也无从谈起
         return;
     }
@@ -1344,6 +1433,7 @@ void display_task(void *)
     s_idle_since_us = esp_timer_get_time();
     s_display_state = display_state::idle;
     report_startup_success();
+    if (!s_boot_reset_pending.load() && !factory_reset_screen_pending()) app_frame_precache_thumbs();
 
     // 按键队列可能为 NULL（按键初始化失败），照样要能刷屏，所以先取出来判空。
     QueueHandle_t keys = board_keys_queue();
@@ -1379,7 +1469,11 @@ void display_task(void *)
                 display_request rejected = {};
                 while (xQueueReceive(s_cmds, &rejected, 0) == pdTRUE) {
                     update_transfer(rejected.transfer_id, transfer_stage::failed, "电量恢复中，请稍后重试");
-                    if (rejected.cmd == display_cmd::weather) weather_finish("电量恢复中");
+                    if (rejected.cmd == display_cmd::weather ||
+                        (rejected.cmd == display_cmd::pick_sd &&
+                         lumenfolio::storage::same_name(rejected.sd_name, kWeatherFile))) {
+                        weather_finish("电量恢复中");
+                    }
                 }
                 continue;
             }
@@ -1491,7 +1585,8 @@ void display_task(void *)
         bool automatic = false;
         if (power::current() == power::Level::shutdown || s_going_to_sleep) {
             update_transfer(picked.transfer_id, transfer_stage::failed, "低电关机");
-            if (picked.cmd == display_cmd::pick_sd && strcmp(picked.sd_name, kWeatherFile) == 0) {
+            if (picked.cmd == display_cmd::pick_sd &&
+                lumenfolio::storage::same_name(picked.sd_name, kWeatherFile)) {
                 weather_finish("低电关机");
             }
             if (woke && !s_going_to_sleep) {
@@ -1513,19 +1608,21 @@ void display_task(void *)
 
         s_display_state = display_state::busy;
         const DisplayKeyLock key_lock;
-        // 丢弃从本轮取键到锁定之间到达的边沿，防止刷新结束后再补翻一张。
+        // 丢弃从本轮取键到锁定之间到达的翻页边沿，仅保留 KEY3 供下一轮重刷。
+        bool keep_aux = false;
         while (keys && xQueueReceive(keys, &key, 0) == pdTRUE) {
-            if (key.key == BOARD_KEY_AUX) {
-                xQueueSendToFront(keys, &key, 0);
-                app_wake_display();
-                break;
-            }
+            if (key.key == BOARD_KEY_AUX) keep_aux = true;
+        }
+        if (keep_aux && keys) {
+            const board_key_event_t aux = {BOARD_KEY_AUX};
+            xQueueSendToFront(keys, &aux, 0);
+            app_wake_display();
         }
 
         if (picked.cmd != display_cmd::refresh) {
             const bool is_weather =
                 lumenfolio::storage::same_name(picked.sd_name, kWeatherFile);
-            const esp_err_t err = show_picked_frame(picked);
+            const esp_err_t err = show_picked_frame(picked, &storage_lock);
             if (automatic && s_wake.timer && s_frame_transfer_count.load() == 0) {
                 s_idle_since_us = esp_timer_get_time() - int64_t(kTimerAutoSleepMs) * 1000;
             }
@@ -2222,19 +2319,24 @@ void app_describe(char *buf, size_t size)
     append(buf, size, &used, "cpu_pd=%d ", cpu_domain_pd_allowed());
 #endif
 #endif
-    append(buf, size, &used, "heap=%u/%u psram=%u largest=%u psram_min=%u alloc_fail=%u\n",
+    append(buf, size, &used, "heap=%u/%u psram=%u largest=%u psram_min=%u alloc_fail=%u last_fail=%u/%08lx/%s\n",
            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
            static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
            static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM)),
-           s_alloc_failures.load());
+           s_alloc_failures.load(),
+           static_cast<unsigned>(s_alloc_fail_size.load()),
+           static_cast<unsigned long>(s_alloc_fail_caps.load()),
+           s_alloc_fail_func.load());
 }
 
-/** @brief OTA 组件不依赖灯语模块，通过这个回调点亮对应通道的传输灯。 */
+/** @brief OTA 组件不依赖灯语模块，通过统一引用计数驱动对应通道的传输灯与共存偏好。 */
 extern "C" void ota_transfer_light(bool on, bool bluetooth)
 {
-    led_state_set(bluetooth ? LED_STATE_BLE_XFER : LED_STATE_WIFI_XFER, on);
+    const transfer_light_t channel = bluetooth ? TRANSFER_LIGHT_BLE : TRANSFER_LIGHT_WIFI;
+    if (on) transfer_light_begin(channel);
+    else transfer_light_end(channel);
 }
 
 namespace {
@@ -2253,7 +2355,10 @@ void cjson_psram_free(void *ptr)
 
 extern "C" void app_main(void)
 {
-    heap_caps_register_failed_alloc_callback([](size_t, uint32_t, const char *) {
+    heap_caps_register_failed_alloc_callback([](size_t bytes, uint32_t caps, const char *fn) {
+        s_alloc_fail_size.store(bytes, std::memory_order_relaxed);
+        s_alloc_fail_caps.store(caps, std::memory_order_relaxed);
+        s_alloc_fail_func.store(fn ? fn : "?", std::memory_order_relaxed);
         s_alloc_failures.fetch_add(1, std::memory_order_relaxed);
     });
     cJSON_Hooks hooks = {cjson_psram_malloc, cjson_psram_free};
@@ -2295,7 +2400,8 @@ extern "C" void app_main(void)
     if (s_shutdown_latched && sampled && initial.millivolts >= kShutdownUnlockMv) {
         s_shutdown_latched = false;
     }
-    bool plugged = !s_shutdown_latched && external_power();
+    // 早期启动阶段 USB-SERIAL-JTAG 驱动尚未安装，仅以 TP4056 充电状态判断外接供电。
+    bool plugged = !s_shutdown_latched && board_power_charge() != BOARD_CHARGE_IDLE;
     // 防止冷启动或插拔瞬变单次毛刺误触发关机刷屏：首次 <= 5% 时等 1.5 秒二次确认。
     if (!s_shutdown_latched && sampled && !plugged && initial.percent <= 5) {
         ESP_LOGW(kTag, "开机首次测得电量 %u%%（%d mV），等待 1.5 秒二次确认",
@@ -2308,7 +2414,7 @@ extern "C" void app_main(void)
             // 无有效复测时保持低负载，稍后再测，不能把首个样本算两次。
             lumenfolio::board_sleep::enter(power::kChargeCheckSeconds);
         }
-        plugged = external_power();
+        plugged = board_power_charge() != BOARD_CHARGE_IDLE;
     }
     if (sampled || s_shutdown_latched) {
         s_level.store(power::classify(initial.percent, plugged, s_shutdown_latched));
@@ -2408,9 +2514,11 @@ extern "C" void app_main(void)
     if (s_screen == Normal) s_screen = saved_screen;
     s_visible_screen.store(s_screen);
     // 耗尽后刚接电时先让电池恢复，避免启动无线和电子纸升压造成复位循环。
-    if (s_screen != Normal && sampled && initial.charge == BOARD_CHARGE_CHARGING &&
+    if (low_power_screen(s_screen) && sampled && initial.charge == BOARD_CHARGE_CHARGING &&
         initial.millivolts < kShutdownUnlockMv && !otaServicePendingVerification()) {
         s_shutdown_latched = true;
+        board_keys_prepare_sleep();
+        led_fsm_suspend();
         lumenfolio::board_sleep::enter(power::kChargeCheckSeconds);
     }
     if (sampled) {
@@ -2422,8 +2530,10 @@ extern "C" void app_main(void)
                 s_charging_floor_percent = hint & 255;
             }
         }
-        apply_charge_compensation(initial, true);
-        publish_power(initial, true);
+        power_effects boot_fx;
+        apply_charge_compensation(initial, true, boot_fx);
+        publish_power(initial, true, boot_fx);
+        run_power_effects(boot_fx);
         s_quiet_sample_us = esp_timer_get_time();
     }
     board_wifi_load_config();
@@ -2485,13 +2595,12 @@ extern "C" void app_main(void)
     if (!storage_recovery_pending) resume_frame();
     const bool factory_screen_pending =
         !storage_recovery_pending && factory_reset_screen_pending();
-    if (!storage_recovery_pending && !factory_screen_pending) app_frame_precache_thumbs();
     if (factory_screen_pending) s_restore_requested.store(true);
     if (board_power_init() == ESP_OK) {
 #if CONFIG_PM_ENABLE
         (void)esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "adc", &s_sampling_lock);
 #endif
-        if (xTaskCreate(power_task, "power", 3072, nullptr, 3, &s_power_task) != pdPASS) {
+        if (xTaskCreate(power_task, "power", 4096, nullptr, 3, &s_power_task) != pdPASS) {
             ESP_LOGE(kTag, "电池采样任务创建失败");
         }
     }
@@ -2578,8 +2687,8 @@ extern "C" void app_main(void)
         ESP_LOGE(kTag, "显示任务创建失败");
     }
 
-    // 睡眠由独立任务看管：显示任务挂了也不能让设备一直醒着耗电。
-    if (xTaskCreate(power_guard_task, "power_guard", 3072, nullptr, 4, &s_guard_task) != pdPASS) {
+    // 睡眠由独立任务看管：显示任务挂了也不能让设备一直醒着耗电。保留适中栈余量避免挤占内部堆。
+    if (xTaskCreate(power_guard_task, "power_guard", 5120, nullptr, 4, &s_guard_task) != pdPASS) {
         ESP_LOGE(kTag, "电源守护任务创建失败");
     }
     if (xTaskCreate(storage_hotplug_task, "sd_hotplug", 4096, nullptr, 3, &s_hotplug_task) != pdPASS) {

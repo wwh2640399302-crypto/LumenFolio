@@ -115,12 +115,28 @@ void otaUpdateGetStatus(otaStatus_t *out)
     const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
     *out = (otaStatus_t){.phase = phase, .ready = ready, .pendingVerify = pendingVerify,
         .capacity = next ? next->size : 0, .received = received, .total = total, .lastError = lastError};
-    memcpy(out->project, app->project_name, sizeof(app->project_name));
-    memcpy(out->version, app->version, sizeof(app->version));
+    const size_t project_len = strnlen(app->project_name, sizeof(out->project) - 1);
+    memcpy(out->project, app->project_name, project_len);
+    out->project[project_len] = '\0';
+    const size_t version_len = strnlen(app->version, sizeof(out->version) - 1);
+    memcpy(out->version, app->version, version_len);
+    out->version[version_len] = '\0';
     currentImageId(out->imageId);
-    if (running) memcpy(out->runningPartition, running->label, sizeof(running->label));
-    if (boot) memcpy(out->bootPartition, boot->label, sizeof(boot->label));
-    if (next) memcpy(out->updatePartition, next->label, sizeof(next->label));
+    if (running) {
+        const size_t len = strnlen(running->label, sizeof(out->runningPartition) - 1);
+        memcpy(out->runningPartition, running->label, len);
+        out->runningPartition[len] = '\0';
+    }
+    if (boot) {
+        const size_t len = strnlen(boot->label, sizeof(out->bootPartition) - 1);
+        memcpy(out->bootPartition, boot->label, len);
+        out->bootPartition[len] = '\0';
+    }
+    if (next) {
+        const size_t len = strnlen(next->label, sizeof(out->updatePartition) - 1);
+        memcpy(out->updatePartition, next->label, len);
+        out->updatePartition[len] = '\0';
+    }
     xSemaphoreGive(lock);
 }
 

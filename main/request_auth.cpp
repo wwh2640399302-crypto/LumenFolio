@@ -39,10 +39,12 @@ bool app_request_is_trusted_ble(httpd_req_t *request)
     // 某些 lwIP 配置会把本机回环连接呈现为设备自己的 STA 地址。
     lumenfolio::board_wifi::status_t status = {};
     board_wifi_get_status(&status);
-    if (status.connected) board_wifi_touch();
     char peer_ip[16] = {};
     inet_ntoa_r(peer.sin_addr, peer_ip, sizeof(peer_ip));
-    if (status.ip[0] != '\0' && strcmp(peer_ip, status.ip) == 0) return true;
+    if (status.ip[0] != '\0' && strcmp(peer_ip, status.ip) == 0) {
+        if (status.connected) board_wifi_touch();
+        return true;
+    }
 
     ESP_LOGW(kTag, "拒绝非 BLE 回环来源：%s", peer_ip);
     return false;

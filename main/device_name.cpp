@@ -416,7 +416,7 @@ esp_err_t device_name_rename(const char *input, char *out, size_t out_size)
 
     bool notify = false;
     {
-        std::lock_guard lock(s_mutex);
+        std::unique_lock lock(s_mutex);
         if (!s_loaded) {
             err = load_locked();
             if (err != ESP_OK) return err;
@@ -447,8 +447,11 @@ esp_err_t device_name_rename(const char *input, char *out, size_t out_size)
             err = persist_locked(next);
             if (err != ESP_OK) return err;
 
+            // 写卷标期间释放 s_mutex（已有 MaintenanceGuard 串行化改名），避免阻塞 BLE 广播读取。
+            lock.unlock();
             char readback[kDeviceNameTextBytes] = {};
             err = write_label_locked(normalized, readback, sizeof(readback));
+            lock.lock();
             if (err != ESP_OK) {
                 Persisted restored = old;
                 clear_pending(restored);
@@ -464,8 +467,13 @@ esp_err_t device_name_rename(const char *input, char *out, size_t out_size)
             clear_pending(next);
             err = persist_locked(next);
             if (err != ESP_OK) {
+                lock.unlock();
                 char ignored[kDeviceNameTextBytes] = {};
                 (void)write_label_locked(old.name, ignored, sizeof(ignored));
+                lock.lock();
+                Persisted restored = old;
+                clear_pending(restored);
+                (void)persist_locked(restored);
                 return err;
             }
             strlcpy(out, s_state.name, out_size);
