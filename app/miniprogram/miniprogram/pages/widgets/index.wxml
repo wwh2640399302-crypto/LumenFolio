@@ -170,26 +170,34 @@
         <view class="row memo-styles">
           <button wx:for="{{memoLayouts}}" wx:key="id" class="chip {{memoStyle.id === item.id ? 'selected' : ''}}" data-layout="{{item.id}}" bindtap="chooseMemoStyle" disabled="{{busy}}">{{item.name}}</button>
         </view>
-        <view class="row-between"><view class="field-label">正文字号</view><text>{{style.size}} px</text></view>
-        <slider min="32" max="72" step="2" activeColor="#249970" value="{{style.size}}" data-key="size" bindchange="setMemoFont" disabled="{{busy}}" />
-        <view class="row memo-styles">
-          <button class="chip {{style.bold ? 'selected' : ''}}" data-key="bold" bindtap="setMemoFont" disabled="{{busy}}">粗体</button>
-          <button class="chip {{style.italic ? 'selected' : ''}}" data-key="italic" bindtap="setMemoFont" disabled="{{busy}}">斜体</button>
-          <button class="chip {{style.underline ? 'selected' : ''}}" data-key="underline" bindtap="setMemoFont" disabled="{{busy}}">下划线</button>
-        </view>
-        <view class="row memo-colors">
-          <view class="field-label">文字颜色</view>
-          <button wx:for="{{memoColors}}" wx:key="name" class="ink-choice" style="background: {{item.ink}} !important" aria-label="{{item.name}}" data-key="color" data-color="{{index}}" bindtap="setMemoFont" disabled="{{busy}}">{{style.color === index ? '✓' : ''}}</button>
-        </view>
-        <view class="field-label">备忘内容</view>
-        <textarea class="field capsule-area widget-notes" placeholder-class="field-placeholder" placeholder="{{memoStyle.id === 'plan' ? '每行一项，点击下方方框标记完成' : '输入备忘内容'}}" value="{{body}}" maxlength="-1" bindinput="change" data-key="body" disabled="{{busy}}" />
-        <view class="error-banner" wx:if="{{previewError}}">{{previewError}}</view>
-        <block wx:if="{{memoStyle.id === 'plan' && !previewError}}">
-          <button wx:for="{{tasks}}" wx:key="index" class="plan-task" bindtap="toggleTask" data-index="{{item.index}}" disabled="{{busy}}">
-            <view class="task-box {{item.done ? 'tone-mint' : ''}}">{{item.done ? '✓' : ''}}</view>
-            <text>{{item.text}}</text>
-          </button>
+        <block wx:if="{{memoStyle.id === 'plan'}}">
+          <view class="field-label">计划事项</view>
+          <view class="plan-task" wx:for="{{tasks}}" wx:key="index">
+            <button class="task-box {{item.done ? 'tone-mint' : ''}}" aria-label="{{item.done ? '取消完成' : '标记完成'}}" bindtap="toggleTask" data-index="{{index}}" disabled="{{busy || !item.text}}">{{item.done ? '✓' : ''}}</button>
+            <input class="field capsule-field task-input" placeholder-class="field-placeholder" placeholder="输入计划事项" value="{{item.text}}" maxlength="-1" data-index="{{index}}" focus="{{taskFocus === index}}" bindinput="editTask" bindconfirm="addTask" confirm-type="next" disabled="{{busy}}" />
+            <button class="task-minus" aria-label="删除这一项" bindtap="removeTask" data-index="{{index}}" disabled="{{busy}}">−</button>
+          </view>
+          <button class="quiet task-add" bindtap="addTask" disabled="{{busy}}">＋ 添加一项</button>
         </block>
+        <block wx:else>
+          <view class="field-label">备忘内容</view>
+          <editor id="memo-editor" class="memo-editor" style="font-size: {{style.size / 2}}px" placeholder="输入文字，选中后调整格式" read-only="{{busy}}" bindready="editorReady" bindinput="editorInput" bindstatuschange="editorStatus"></editor>
+          <view class="row-between"><view class="field-label">字号</view><text>{{formats.size || style.size}} px</text></view>
+          <slider min="32" max="72" step="2" activeColor="#249970" value="{{formats.size || style.size}}" data-key="size" bindchange="setMemoFont" disabled="{{busy}}" />
+          <view class="row memo-styles">
+            <button class="chip {{formats.bold ? 'selected' : ''}}" data-key="bold" bindtap="setMemoFont" disabled="{{busy}}">粗体</button>
+            <button class="chip {{formats.italic ? 'selected' : ''}}" data-key="italic" bindtap="setMemoFont" disabled="{{busy}}">斜体</button>
+            <button class="chip {{formats.underline ? 'selected' : ''}}" data-key="underline" bindtap="setMemoFont" disabled="{{busy}}">下划线</button>
+          </view>
+          <view class="row memo-styles">
+            <button wx:for="{{alignments}}" wx:key="*this" class="chip {{(formats.align || 'left') === (index === 0 ? 'left' : index === 1 ? 'center' : 'right') ? 'selected' : ''}}" data-key="align" data-index="{{index}}" bindtap="setMemoFont" disabled="{{busy}}">{{item}}</button>
+          </view>
+          <view class="row memo-colors">
+            <view class="field-label">文字颜色</view>
+            <button wx:for="{{memoColors}}" wx:key="name" class="ink-choice" style="background: {{item.ink}} !important" aria-label="{{item.name}}" data-key="color" data-color="{{index}}" bindtap="setMemoFont" disabled="{{busy}}">{{(formats.color || 0) === index ? '✓' : ''}}</button>
+          </view>
+        </block>
+        <view class="error-banner" wx:if="{{previewError}}">{{previewError}}</view>
       </view>
       <block wx:else>
         <view class="field-group" wx:if="{{kind === 'countdown'}}">

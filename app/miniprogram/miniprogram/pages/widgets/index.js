@@ -46,6 +46,7 @@ function describeDate(dateText) {
 function initialData() {
   return {
     previewError: "", previewReady: false,
+    formats: {}, taskFocus: -1, alignments: ["左对齐", "居中", "右对齐"],
     memoLayouts: widget.MEMO_LAYOUTS, memoColors: widget.MEMO_COLORS, ...widget.memoDraft(), tasks: [],
     types, heading: "组件", kind: "", items: [], itemsLoading: false, busy: false, connected: false,
     title: "", body: "", date: "", dateRelation: "", editing: "", editingRule: null, error: "", progress: "",
@@ -305,6 +306,8 @@ Page({
   },
 
   open(kind, item) {
+    this.editor = null
+    clearTimeout(this.paintTimer)
     const type = types.find((t) => t.kind === kind)
     const target = item && Number.isFinite(item.target) ? item.target : widget.localDay() + 30
     const date = new Date(target * 86400000).toISOString().slice(0, 10)
@@ -331,8 +334,8 @@ Page({
   memoFields(draft) {
     const tasks = draft.body.split("\n").map((text, index) => ({
       text, index, done: draft.checked.includes(index),
-    })).filter(task => task.text.trim())
-    return { ...draft, tasks }
+    }))
+    return { ...draft, tasks, taskFocus: -1, formats: {} }
   },
 
   updateMemo(patch) {
@@ -341,21 +344,105 @@ Page({
     this.setData({ ...patch, previewReady: false, previewError: "", error: "", progress: "" }, () => this.preview())
   },
 
+  /** 编辑时按行维护完成状态，删除中间项会同步移动后面的勾选。 */
+  setTasks(tasks, focus = -1) {
+    const body = tasks.map(task => task.text).join("\n")
+    const checked = tasks.flatMap((task, index) => task.done && task.text.trim() ? [index] : [])
+    const patch = { ...this.memoFields({ body, checked }), taskFocus: focus }
+    if (body !== this.data.body) Object.assign(patch, { marks: "", align: "" })
+    this.updateMemo(patch)
+  },
+
+  addTask() {
+    const tasks = this.data.tasks.slice()
+    const blank = tasks.findIndex(task => !task.text.trim())
+    if (blank >= 0) {
+      this.setData({ taskFocus: -1 }, () => this.setData({ taskFocus: blank }))
+      return
+    }
+    tasks.push({ text: "", done: false })
+    this.setTasks(tasks, tasks.length - 1)
+  },
+
+  removeTask(event) {
+    const index = Number(event.currentTarget.dataset.index)
+    this.setTasks(this.data.tasks.filter(task => task.index !== index))
+  },
+
+  editTask(event) {
+    const index = Number(event.currentTarget.dataset.index)
+    const text = event.detail.value.replace(/[\r\n]+/g, " ")
+    if (this.data.busy || !this.data.tasks[index]) return
+    const body = this.data.tasks.map(task => task.index === index ? text : task.text).join("\n")
+    const patch = { body, marks: "", align: "", previewReady: false, previewError: "", progress: "", error: "" }
+    // 只更新当前行，避免重建输入框导致光标跳到末尾或键盘收起。
+    patch[`tasks[${index}].text`] = text
+    if (!text.trim()) {
+      patch[`tasks[${index}].done`] = false
+      patch.checked = this.data.checked.filter(i => i !== index)
+    }
+    this.setData(patch)
+    clearTimeout(this.paintTimer)
+    this.paintTimer = setTimeout(() => this.preview(), 150)
+    if (text !== event.detail.value) return text
+  },
+
   toggleTask(event) {
     const index = Number(event.currentTarget.dataset.index)
-    const checked = new Set(this.data.checked)
-    if (checked.has(index)) checked.delete(index)
-    else checked.add(index)
-    this.updateMemo(this.memoFields({ body: this.data.body, checked: [...checked] }))
+    this.setTasks(this.data.tasks.map(task => task.index === index ? { ...task, done: !task.done } : task))
+  },
+
+  editorReady() {
+    this.createSelectorQuery().select("#memo-editor").context(res => {
+      if (!res?.context || this.data.kind !== "memo" || this.data.memoStyle.id === "plan") return
+      this.editor = res.context
+      const editor = this.editor
+      editor.setContents({
+        delta: widget.toDelta(this.model()),
+        fail: () => {
+          if (this.editor === editor) this.setData({ error: "正文加载失败，请重新打开备忘录" })
+        },
+      })
+    }).exec()
+  },
+
+  editorStatus(event) {
+    const attrs = event.detail || {}
+    const style = widget.editorStyle(attrs, this.data.style)
+    this.setData({ formats: { ...style, align: attrs.align || "left" } })
+  },
+
+  editorInput(event) {
+    if (!this.editor || this.data.memoStyle.id === "plan" || this.data.busy) return
+    const { delta } = event.detail
+    if (!delta?.ops) return
+    const content = widget.readDelta(delta, this.data.style)
+    const lines = content.body.split("\n")
+    const checked = []
+    for (const task of this.data.tasks) {
+      if (!task.done) continue
+      const index = lines[task.index] === task.text && !checked.includes(task.index)
+        ? task.index : lines.findIndex((text, i) => text === task.text && !checked.includes(i))
+      if (index >= 0) checked.push(index)
+    }
+    const { tasks } = this.memoFields({ ...content, checked })
+    this.setData({ ...content, tasks, checked, previewReady: false, previewError: "", progress: "", error: "" })
+    clearTimeout(this.paintTimer)
+    this.paintTimer = setTimeout(() => this.preview(), 150)
   },
 
   setMemoFont(event) {
-    const { key, color } = event.currentTarget.dataset
-    const style = { ...this.data.style }
-    if (key === "size") style.size = Number(event.detail.value)
-    else if (key === "color") style.color = Number(color)
-    else style[key] = !style[key]
-    this.updateMemo({ style })
+    const editor = this.editor
+    if (!editor || this.data.busy) return
+    const { key, color, index } = event.currentTarget.dataset
+    if (key === "size") editor.format("fontSize", Number(event.detail.value) / 2 + "px")
+    else if (key === "color") editor.format("color", widget.MEMO_COLORS[color].ink)
+    else if (key === "align") editor.format("align", ["left", "center", "right"][index])
+    else editor.format(key)
+    // 部分基础库仅改变选区格式时不触发 input。
+    editor.getContents({ success: detail => {
+      if (editor === this.editor) this.editorInput({ detail })
+    } })
   },
 
   chooseMemoStyle(event) {
@@ -364,24 +451,13 @@ Page({
     if (memoStyle.id === this.data.memoStyle.id) return
     const style = { ...this.data.style }
     if (style.size === this.data.memoStyle.size) style.size = memoStyle.size
-    this.updateMemo({ memoStyle, style })
+    if (memoStyle.id === "plan") this.editor = null
+    this.updateMemo({ memoStyle, style, formats: {}, taskFocus: -1 })
   },
 
   change(event) {
     const { key } = event.currentTarget.dataset
     const next = { [key]: event.detail.value, previewReady: false, previewError: "", progress: "", error: "" }
-    if (key === "body" && this.data.kind === "memo") {
-      // 插入或删除行时按相同内容重新匹配，避免把完成标记转移给别的任务。
-      const lines = next.body.split("\n")
-      const checked = []
-      for (const task of this.data.tasks) {
-        if (!task.done) continue
-        const index = lines[task.index] === task.text && !checked.includes(task.index)
-          ? task.index : lines.findIndex((text, i) => text === task.text && !checked.includes(i))
-        if (index >= 0) checked.push(index)
-      }
-      Object.assign(next, this.memoFields({ body: next.body, checked }))
-    }
     if (key === "date" && this.data.kind === "countdown") {
       next.dateRelation = describeDate(event.detail.value)
     }
@@ -399,8 +475,12 @@ Page({
     }
     const target = Math.floor(Date.parse(`${date}T00:00:00Z`) / 86400000)
     const safeTitle = kind === "calendar" ? (title.trim() || "月历") : title.trim()
-    if (kind === "memo") return { kind, title: safeTitle, body, target: 0, layout: this.data.memoStyle.id,
-      style: this.data.style, checked: this.data.checked }
+    if (kind === "memo") {
+      const layout = this.data.memoStyle.id
+      const memo = { kind, title: safeTitle, body, target: 0, layout, checked: this.data.checked }
+      if (layout === "plan") return memo
+      return { ...memo, style: this.data.style, marks: this.data.marks, align: this.data.align }
+    }
     return kind === "weather"
       ? { kind, title: safeTitle, body, target: 0, latitude: weather.latitude, longitude: weather.longitude }
       : { kind, title: safeTitle, body, target: kind === "countdown" ? target : 0 }

@@ -74,12 +74,84 @@ function memoDraft(item = {}) {
   }
   return {
     body, checked, memoStyle: layout,
+    marks: typeof item.marks === "string" ? item.marks : "",
+    align: typeof item.align === "string" ? item.align : "",
     style: {
       size: Number.isInteger(style.size) && style.size >= 32 && style.size <= 72 ? style.size : layout.size,
       bold: style.bold !== false, italic: !!style.italic, underline: !!style.underline,
-      color: MEMO_COLORS[style.color] ? style.color : 0,
+      color: Number.isInteger(style.color) && MEMO_COLORS[style.color] ? style.color : 0,
     },
   }
+}
+
+// LFW1 元数据最多 4096 字节。每个 Unicode 码点用两个 ASCII 字符表示字号、颜色和三种字形。
+const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+const alignment = ["left", "center", "right"]
+
+function packStyle(style) {
+  const flags = (style.bold ? 1 : 0) | (style.italic ? 2 : 0) | (style.underline ? 4 : 0)
+  const code = (style.size - 32) * 32 + style.color * 8 + flags
+  return alphabet[code >> 6] + alphabet[code & 63]
+}
+
+function styleAt(draft, index) {
+  const pair = draft.marks.slice(index * 2, index * 2 + 2)
+  if (pair.length < 2) return draft.style
+  const high = alphabet.indexOf(pair[0])
+  const low = alphabet.indexOf(pair[1])
+  const code = high * 64 + low
+  if (high < 0 || low < 0 || code >= 41 * 32) return draft.style
+  return { size: 32 + (code >> 5), color: (code >> 3) & 3,
+    bold: !!(code & 1), italic: !!(code & 2), underline: !!(code & 4) }
+}
+
+function editorStyle(attributes, fallback) {
+  const color = String(attributes.color || "").toLowerCase().replace(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/,
+    (_, r, g, b) => "#" + [r, g, b].map(value => Number(value).toString(16).padStart(2, "0")).join(""))
+  const size = Math.round(parseFloat(attributes.fontSize || attributes.size) * 2)
+  return {
+    size: Number.isFinite(size) ? Math.max(32, Math.min(72, size)) : fallback.size,
+    color: Math.max(0, MEMO_COLORS.findIndex(item => item.ink.toLowerCase() === color)),
+    bold: !!attributes.bold, italic: !!attributes.italic, underline: !!attributes.underline,
+  }
+}
+
+/** 微信编辑器在段末换行上记录对齐方式，最后一个换行不计入用户正文。 */
+function readDelta(delta, fallback) {
+  let body = "", marks = "", align = ""
+  for (const { insert, attributes = {} } of delta.ops) {
+    if (typeof insert !== "string") continue
+    const mark = packStyle(editorStyle(attributes, fallback))
+    for (const char of insert) {
+      body += char
+      if (char === "\n") align += Math.max(0, alignment.indexOf(attributes.align))
+      else marks += mark
+    }
+  }
+  return { body: body.replace(/\n$/, ""), marks, align }
+}
+
+function toDelta(model) {
+  const draft = memoDraft(model)
+  let index = 0
+  const ops = []
+  draft.body.split("\n").forEach((line, i) => {
+    let previous = ""
+    for (const char of line) {
+      const style = styleAt(draft, index++)
+      const mark = packStyle(style)
+      if (previous === mark) ops[ops.length - 1].insert += char
+      else {
+        const attributes = { fontSize: style.size / 2 + "px", color: MEMO_COLORS[style.color].ink }
+        for (const key of ["bold", "italic", "underline"]) if (style[key]) attributes[key] = true
+        ops.push({ insert: char, attributes })
+      }
+      previous = mark
+    }
+    const align = alignment[Number(draft.align[i])]
+    ops.push(align && align !== "left" ? { insert: "\n", attributes: { align } } : { insert: "\n" })
+  })
+  return { ops }
 }
 
 function memoFont(style) {
@@ -100,35 +172,41 @@ function memoText(ctx, text, x, y, style, centered = false) {
 
 /** 与实际绘制共用字体、格距与可用宽度，超页时不截断原文。 */
 function memoPage(ctx, model) {
-  const { memoStyle, body, checked, style } = memoDraft(model)
+  const draft = memoDraft(model)
+  const { memoStyle, body, checked, style } = draft
   const grid = memoStyle.id === "grid"
   const plan = memoStyle.id === "plan"
-  const cell = style.size + 16
+  let largest = draft.marks ? 32 : style.size
+  if (grid) for (let i = 0; i < draft.marks.length / 2; i++) largest = Math.max(largest, styleAt(draft, i).size)
+  const cell = largest + 16
   const columns = Math.floor(1008 / cell)
   const limit = grid ? Math.floor(1232 / cell) : plan ? 10 : 12
   const rows = []
-  ctx.font = memoFont(style)
-  const width = (plan ? 884 : 952) - (style.italic ? 16 : 0)
-  if (body) for (const [index, line] of body.split("\n").entries()) {
-    if (grid) {
-      const chars = Array.from(line)
-      if (!chars.length) rows.push([])
-      for (let i = 0; i < chars.length; i += columns) rows.push(chars.slice(i, i + columns))
-    } else {
-      let text = ""
-      let first = true
-      const append = () => rows.push({ text, first: first && !!line.trim(), done: checked.includes(index) })
-      for (const char of line) {
-        if (text && ctx.measureText(text + char).width > width) {
-          append()
-          text = ""
-          first = false
-        }
-        text += char
+  let index = 0
+  for (const [lineIndex, line] of body.split("\n").entries()) {
+    const align = plan ? "left" : alignment[Number(draft.align[lineIndex])] || "left"
+    let row = { runs: [], width: 0, align, first: !!line.trim(), done: checked.includes(lineIndex) }
+    function append() {
+      rows.push(row)
+      if (rows.length > limit) {
+        throw new Error(plan ? "字数超过计划纸可用范围，请减少事项或精简内容" :
+          "字数超过当前纸张可用范围，请缩小字号或精简内容")
       }
-      append()
+      row = { runs: [], width: 0, align, first: false, done: row.done }
     }
-    if (rows.length > limit) throw new Error("字数超过当前纸张可用范围，请缩小字号或精简内容")
+    for (const char of line) {
+      const font = plan ? style : styleAt(draft, index++)
+      ctx.font = memoFont(font)
+      const width = grid ? cell : ctx.measureText(char).width
+      if (row.runs.length && row.width + width > (grid ? columns * cell : plan ? 884 : 936)) append()
+      const last = row.runs[row.runs.length - 1]
+      if (!grid && last && packStyle(last.style) === packStyle(font)) {
+        last.text += char
+        last.width += width
+      } else row.runs.push({ text: char, style: font, width })
+      row.width += width
+    }
+    append()
   }
   return { rows, style, cell, limit, columns }
 }
@@ -141,15 +219,23 @@ function memoTitleSize(ctx, title, width, size) {
   throw new Error("标题字数超过可用宽度，请精简标题")
 }
 
-function memoGrid(ctx, title, { rows, style, cell, limit, columns }) {
+function rowOffset(row, width) {
+  const spare = width - row.width
+  return row.align === "center" ? spare / 2 : row.align === "right" ? spare : 0
+}
+
+function memoGrid(ctx, title, { rows, cell, limit, columns }) {
   rect(ctx, 72, 74, 14, 108, BLUE)
   label(ctx, title, 126, 130, memoTitleSize(ctx, title, 990, 76), INK, "left")
   const left = (1200 - columns * cell) / 2
   const top = 250 + (1232 - limit * cell) / 2
   for (let i = 0; i <= columns; i++) rect(ctx, left + cell * i, top, 2, limit * cell + 2, BLUE)
   for (let i = 0; i <= limit; i++) rect(ctx, left, top + cell * i, columns * cell + 2, 2, BLUE)
-  rows.forEach((row, i) => row.forEach((char, col) =>
-    memoText(ctx, char, left + (col + 0.5) * cell, top + (i + 0.5) * cell, style, true)))
+  rows.forEach((row, i) => {
+    const start = Math.floor(rowOffset(row, columns * cell) / cell)
+    row.runs.forEach((run, col) =>
+      memoText(ctx, run.text, left + (start + col + 0.5) * cell, top + (i + 0.5) * cell, run.style, true))
+  })
 }
 
 function memoPlan(ctx, title, { rows, style }) {
@@ -172,7 +258,7 @@ function memoPlan(ctx, title, { rows, style }) {
         for (let j = 0; j < 23; j++) rect(ctx, 115 + j, y + 9 - j, 7, 7, PAPER)
       } else rect(ctx, 100, y - 22, 44, 44, PAPER)
     }
-    memoText(ctx, row.text, 194, y, style)
+    if (row.runs.length) memoText(ctx, row.runs[0].text, 194, y, style)
   }
 }
 
@@ -181,7 +267,7 @@ function memo(ctx, model, title) {
   const page = memoPage(ctx, model)
   if (model.layout === "grid") return memoGrid(ctx, title, page)
   if (model.layout === "plan") return memoPlan(ctx, title, page)
-  const { rows, style } = page
+  const { rows } = page
   rect(ctx, 68, 68, 1088, 1488, INK)
   rect(ctx, 56, 56, 1088, 1488, INK)
   rect(ctx, 62, 62, 1076, 1476, PAPER)
@@ -195,7 +281,12 @@ function memo(ctx, model, title) {
   for (let i = 0; i < 12; i++) {
     const y = 390 + i * 94
     rect(ctx, 62, y + 52, 1076, 2, BLUE)
-    if (rows[i]) memoText(ctx, rows[i].text, 144, y + 44 - style.size / 2, style)
+    if (!rows[i]) continue
+    let x = 144 + rowOffset(rows[i], 936)
+    for (const run of rows[i].runs) {
+      memoText(ctx, run.text, x, y + 44 - run.style.size / 2, run.style)
+      x += run.width
+    }
   }
   rect(ctx, 960, 1520, 156, 6, GREEN)
 }
@@ -464,4 +555,4 @@ function encode(model, today = localDay()) {
   return data.buffer
 }
 
-module.exports = { localDay, paint, encode, memoPage, memoDraft, memoLayout, MEMO_LAYOUTS, MEMO_COLORS }
+module.exports = { localDay, paint, encode, memoPage, memoDraft, memoLayout, readDelta, toDelta, editorStyle, MEMO_LAYOUTS, MEMO_COLORS }

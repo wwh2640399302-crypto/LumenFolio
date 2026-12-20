@@ -111,6 +111,36 @@ const widget = require("../miniprogram/frame/widget")
   assert.throws(() => widget.paint(ctx, { ...plan, body: "任务\n".repeat(11) }), /字数超过/)
 }
 
+// 富文本按 Unicode 码点保存，段落对齐与末尾空行往返不丢失。
+{
+  const draft = widget.memoDraft({ layout: "lined" })
+  const delta = { ops: [
+    { insert: "晴", attributes: { color: "rgb(222, 82, 64)", fontSize: "36px", bold: true } },
+    { insert: "天", attributes: { color: "#607ecb", fontSize: "18px", italic: true, underline: true } },
+    { insert: "\n", attributes: { align: "center" } },
+    { insert: "🌷", attributes: { fontSize: "20px" } },
+    { insert: "\n", attributes: { align: "right" } },
+    { insert: "\n" },
+  ] }
+  const content = widget.readDelta(delta, draft.style)
+  assert.equal(content.body, "晴天\n🌷\n")
+  assert.equal(content.marks.length, 6)
+  const model = { kind: "memo", title: "测试", ...content }
+  assert.deepEqual(widget.readDelta(widget.toDelta(model), draft.style), content)
+  const ctx = mockCtx()
+  widget.paint(ctx, model)
+  const [sun, sky, flower] = ctx.texts.slice(-3)
+  assert.equal(sun.color, "#de5240")
+  assert.equal(sun.font, "bold 72px sans-serif")
+  assert.equal(sky.font, "italic 36px sans-serif")
+  assert.equal(sun.x, 572)
+  assert.equal(flower.x, 1040)
+  const grid = mockCtx()
+  widget.paint(grid, { ...model, layout: "grid" })
+  assert.equal(grid.texts.at(-1).x, 1040)
+  assert.throws(() => widget.paint(mockCtx(), { ...model, title: "字".repeat(30) }), /标题字数超过/)
+}
+
 // 超长寄语不能缩成小字或静默截断。
 assert.throws(() => widget.paint(mockCtx(), { kind: "calendar", title: "月历", body: "好".repeat(80) }), /寄语过长/)
 assert.throws(() => widget.paint(mockCtx(), { kind: "countdown", target: 20800, title: "新年", body: "好".repeat(150) }), /祝福语超过/)

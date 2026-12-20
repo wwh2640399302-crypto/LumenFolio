@@ -196,21 +196,34 @@
 }
 .plan-task {
   display: flex;
-  gap: 20rpx;
   align-items: center;
-  text-align: left;
-  padding: 14rpx 0 !important;
-  color: inherit !important;
-  background: transparent !important;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
+  gap: 14rpx;
+  margin-bottom: 16rpx;
 }
-.task-box {
+.task-input { flex: 1; min-width: 0; margin: 0; }
+.plan-task .task-box, .plan-task .task-minus {
   flex: none;
-  width: 48rpx;
-  height: 48rpx;
+  width: 66rpx !important;
+  height: 66rpx;
+  margin: 0;
+  padding: 0 !important;
+  background: transparent;
+  color: inherit;
   border: 3rpx solid currentColor;
-  line-height: 48rpx;
-  border-radius: 12rpx;
-  text-align: center;
+  line-height: 58rpx;
+  font-size: 38rpx;
+}
+.plan-task .task-box { border-radius: 16rpx; }
+.plan-task .task-box.tone-mint { background: #afe2cd; color: #161616; }
+.task-add { margin-top: 6rpx; }
+.memo-editor {
+  box-sizing: border-box;
+  min-height: 230rpx;
+  height: 300rpx;
+  padding: 16rpx 20rpx;
+  border: 3rpx solid #161616;
+  border-radius: 24rpx;
+  background: #f8f6ef;
+  color: #2e2a51;
+  margin-bottom: 20rpx;
 }
