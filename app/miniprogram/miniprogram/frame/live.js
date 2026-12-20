@@ -17,7 +17,7 @@ function activity(status, age) {
   if (!status) return ""
   if (diskBusy(status)) return "电脑正在管理 SD 卡，请在电脑上安全弹出"
   if (status.mounted === false) return "请检查 SD 卡，插入后自动恢复"
-  if (status.weather_busy && !status.pending_frame) return "正在更新天气"
+  if (status.weather_busy && (!status.pending_frame || status.display_state !== "busy")) return "正在更新天气"
   if (status.display_state === "busy") {
     if (status.refresh_left < 0) return status.weather_busy ? "正在更新天气" : "正在准备画面"
     const left = status.refresh_left - age
@@ -175,6 +175,7 @@ function observe(page, workspace, home = false) {
     const age = Math.max(0, Math.floor((Date.now() - (session?.lastStatusAt || Date.now())) / 1000))
     const detail = activity(status, age)
     const patch = {
+      cardMissing: !locked && status?.mounted === false,
       diskBusy: locked, liveCurrent: status?.current_frame || "", liveNext: status?.next_frame || "",
       livePending: status?.pending_frame || "", liveActivity: detail,
       liveBusy: status?.display_state === "busy" || !!status?.weather_busy,

@@ -72,7 +72,9 @@ Page({
   },
 
   onFrameStatus(session, status, wasLocked) {
-    if (session && wasLocked && !this.data.diskBusy && this.pageSession === session) {
+    const restored = this.missingCard && status?.mounted === true
+    this.missingCard = status?.mounted === false
+    if (session && (wasLocked || restored) && !this.data.diskBusy && !this.missingCard && this.pageSession === session) {
       if (!this.data.kind) this.loadItems()
       else if (this.data.kind === "weather" && !this.data.editingPlace) this.syncPlaylist()
     }
@@ -91,7 +93,7 @@ Page({
     this.pageSession = session
     this.setData({ connected: !!session })
     if (this.data.kind && this.data.kind !== "weather") this.preview()
-    if (!session || this.data.diskBusy) return
+    if (!session || this.data.diskBusy || this.data.cardMissing) return
     if (this.data.kind === "weather") this.syncPlaylist()
     else if (!this.data.kind) this.loadItems()
   },
@@ -105,6 +107,7 @@ Page({
 
   cancelPending() {
     this.listTicket = (this.listTicket || 0) + 1
+    this.setData({ itemsLoading: false, playlistBusy: false, weatherBusy: false })
     this.pageSession = null
     this.playlistTicket = (this.playlistTicket || 0) + 1
     this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
@@ -113,6 +116,7 @@ Page({
     if (this.data.locating || this.data.searchingCity) {
       this.setData({ locating: false, searchingCity: false })
     }
+    this.weatherTicket = (this.weatherTicket || 0) + 1
     clearTimeout(this.weatherTimer)
     clearTimeout(this.paintTimer)
   },
@@ -259,6 +263,9 @@ Page({
   },
 
   back() {
+    this.weatherTicket = (this.weatherTicket || 0) + 1
+    this.playlistTicket = (this.playlistTicket || 0) + 1
+    this.setData({ playlistBusy: false, weatherBusy: false })
     clearTimeout(this.weatherTimer)
     this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
     this.locationTicket = (this.locationTicket || 0) + 1
@@ -321,7 +328,7 @@ Page({
 
   change(event) {
     const { key } = event.currentTarget.dataset
-    const next = { [key]: event.detail.value, previewReady: false, progress: "", error: "" }
+    const next = { [key]: event.detail.value, previewReady: false, previewError: "", progress: "", error: "" }
     if (key === "date" && this.data.kind === "countdown") {
       next.dateRelation = describeDate(event.detail.value)
     }
@@ -389,7 +396,8 @@ Page({
 
   async save() {
     const session = this.pageSession
-    if (!session || session !== workspace.current() || this.data.busy || this.data.diskBusy) return
+    if (!session || session !== workspace.current() || !this.data.previewReady ||
+        this.data.busy || this.data.diskBusy || this.data.cardMissing || this.data.liveBusy || this.data.playlistBusy) return
     const model = this.model()
     const id = this.data.editing || (model.kind === "calendar" ? "LF-calendar.bin" : `LF-${model.kind}-${Date.now()}.bin`)
     this.buffer = null
@@ -540,9 +548,13 @@ Page({
       })
   },
 
+  retryWeather() {
+    if (!this.data.playlistBusy && !this.data.diskBusy) this.syncPlaylist()
+  },
+
   async syncPlaylist(rule) {
     const session = workspace.current()
-    if (!session) return
+    if (!session || this.data.diskBusy || this.data.cardMissing) return
     const ticket = this.playlistTicket = (this.playlistTicket || 0) + 1
     this.setData({ playlistBusy: true, playlistError: "" })
     try {
@@ -677,7 +689,11 @@ Page({
       wx.showToast({ title: "请先保存组件", icon: "none" })
       return
     }
-    chooseDuration(false, (minutes) => this.updateWidgetRule({ minutes }))
+    const session = this.pageSession
+    const id = this.data.editing
+    chooseDuration(false, (minutes) => {
+      if (session === this.pageSession && this.data.editing === id) this.updateWidgetRule({ minutes })
+    })
   },
 
   editPlace() {
@@ -797,18 +813,20 @@ Page({
 
   async refreshWeather() {
     const session = workspace.current()
-    if (!session || session !== this.pageSession || this.data.weatherBusy ||
+    if (!session || session !== this.pageSession || this.data.weatherBusy || this.data.cardMissing || this.data.liveBusy ||
+        this.data.busy || this.data.editingPlace ||
         this.data.playlistBusy || this.data.diskBusy) return
     if (!this.data.weatherReady) {
       this.setData({ weatherError: "请先确认天气位置。" })
       return
     }
+    const ticket = this.weatherTicket = (this.weatherTicket || 0) + 1
     this.setData({ weatherBusy: true, weatherError: "", "playlist.weather.status": "正在安排更新…" })
     try {
       await session.refreshWeather()
-      if (this.pageSession === session) this.watchWeather(session)
+      if (ticket === this.weatherTicket && this.pageSession === session) this.watchWeather(session)
     } catch (error) {
-      if (this.pageSession === session) {
+      if (ticket === this.weatherTicket && this.pageSession === session) {
         this.setData({
           weatherBusy: false,
           weatherError: userMessage(error, "更新天气请求失败，请检查相框连接。"),
@@ -819,18 +837,19 @@ Page({
   },
 
   watchWeather(session) {
+    const ticket = this.weatherTicket
     clearTimeout(this.weatherTimer)
     this.setData({ weatherBusy: true })
     this.weatherTimer = setTimeout(async () => {
-      if (this.pageSession !== session || workspace.current() !== session) return
+      if (ticket !== this.weatherTicket || this.pageSession !== session || workspace.current() !== session) return
       try {
         const { weather } = await session.playlist()
-        if (this.pageSession !== session || workspace.current() !== session) return
+        if (ticket !== this.weatherTicket || this.pageSession !== session || workspace.current() !== session) return
         this.setData({ "playlist.weather.status": weather.status, weatherBusy: Boolean(weather.busy) })
         if (weather.busy) this.watchWeather(session)
         else this.loadWeatherPreview(session)
       } catch (error) {
-        if (this.pageSession === session) {
+        if (ticket === this.weatherTicket && this.pageSession === session) {
           this.setData({
             weatherBusy: false,
             weatherError: userMessage(error, "读取天气更新状态失败，请检查相框连接。"),
@@ -877,23 +896,24 @@ Page({
   async updateWidgetRule(change) {
     const session = workspace.current()
     const rule = this.data.editingRule
-    if (!session || !rule || this.data.busy || this.data.playlistBusy || this.data.diskBusy) return
+    if (!session || !rule || this.data.busy || this.data.playlistBusy || this.data.diskBusy || this.data.cardMissing) return
+    const ticket = this.playlistTicket = (this.playlistTicket || 0) + 1
     const next = { ...rule, ...change }
     this.setData({ playlistBusy: true, error: "" })
     try {
       await session.playlist({ id: next.id, enabled: next.enabled, minutes: next.minutes })
-      if (session === workspace.current()) {
+      if (session === workspace.current() && ticket === this.playlistTicket) {
         this.setData({ editingRule: { ...next, label: durationLabel(next.minutes) } })
       }
     } catch (error) {
-      if (session === workspace.current()) {
+      if (session === workspace.current() && ticket === this.playlistTicket) {
         this.setData({
           error: userMessage(error, "更新轮播设置失败，请稍后重试。"),
           editingRule: rule,
         })
       }
     } finally {
-      if (session === workspace.current()) this.setData({ playlistBusy: false })
+      if (session === workspace.current() && ticket === this.playlistTicket) this.setData({ playlistBusy: false })
     }
   },
 
@@ -904,18 +924,18 @@ Page({
   closeWidget() {
     const session = workspace.current()
     const id = this.data.editing
-    if (!id || this.data.busy || this.data.playlistBusy || this.data.diskBusy) return
+    if (!id || this.data.busy || this.data.playlistBusy || this.data.diskBusy || this.data.cardMissing || this.data.liveBusy) return
     wx.showModal({
-      title: "关闭组件",
-      content: `从相框关闭并移除「${this.data.title || this.data.heading}」？移除后可随时重新创建。`,
-      confirmText: "确认关闭",
+      title: "移除组件",
+      content: `从相框移除「${this.data.title || this.data.heading}」？已保存的内容将被删除。`,
+      confirmText: "确认移除",
       success: (res) => { if (res.confirm && session === workspace.current() && id === this.data.editing) this.confirmCloseWidget(id) },
     })
   },
 
   async confirmCloseWidget(id) {
     const session = workspace.current()
-    if (!session) return
+    if (!session || this.data.busy || this.data.playlistBusy || this.data.diskBusy || this.data.cardMissing || this.data.liveBusy) return
     this.setData({ busy: true, error: "", progress: "" })
     try {
       if (typeof session.removeWidget === "function") {

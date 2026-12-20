@@ -152,6 +152,19 @@ async function testGalleryPageFollowsSessionChanges() {
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.equal(page.data.connected, true)
 
+  // 切页会废弃预览，但重命名返回后仍须解除排序与编辑锁。
+  let rejectRename
+  session.renameFrame = () => new Promise((_, reject) => { rejectRename = reject })
+  page.setData({ selected: "a.bin", pictures: [{ id: "a.bin" }], snapshot: false })
+  const rename = page.saveRename("b.bin")
+  assert.equal(page.data.renameBusy, true)
+  page.onHide()
+  rejectRename(new Error("timeout"))
+  await rename
+  assert.equal(page.data.renameBusy, false)
+  assert.equal(page.data.orderBusy, false)
+  assert.equal(page.data.busy, false)
+
   workspace.session = null
   page.onFrameStatus(null, null, false)
   assert.equal(page.data.connected, false)

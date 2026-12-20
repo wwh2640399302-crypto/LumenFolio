@@ -133,6 +133,10 @@ Page({
       this.setData({ pictures: [], sd: "", next: "", busy: false, orderBusy: false })
       this.prefetchFull = false
       this.thumbCache = loadThumbIndex()
+      this.savingRule = false
+      this.unmounted = session?.lastStatus?.mounted === false
+      this.version = session?.lastStatus?.gallery_version
+      this.renameRequest = null
       this.cachedSession = session
     }
     const saved = readGallery(session && session.identity)
@@ -611,15 +615,17 @@ Page({
     }
     try {
       await session.playlist({ order: next.map((item) => item.id) })
-      if (session === workspace.current()) saveGallery(session, this.data)
+      if (session !== workspace.current()) return
+      saveGallery(session, this.data)
       wx.showToast({ title: "播放顺序已更新", icon: "none" })
     } catch (error) {
+      if (session !== workspace.current()) return
       this.setData({
         pictures: previous,
         error: userMessage(error, "保存播放顺序失败，请检查相框连接后重试。"),
       })
     } finally {
-      this.setData({ orderBusy: false })
+      if (session === workspace.current()) this.setData({ orderBusy: false })
     }
   },
 
@@ -886,7 +892,11 @@ Page({
       wx.showToast({ title: "正在处理，请稍候", icon: "none" })
       return
     }
-    chooseDuration(true, (minutes) => this.savePhotoRule({ ...rule, minutes }))
+    const session = workspace.current()
+    if (!session || !rule || this.data.orderBusy) return
+    chooseDuration(true, (minutes) => {
+      if (session === workspace.current()) this.savePhotoRule({ ...rule, minutes })
+    })
   },
 
   editRename(event) {
@@ -896,6 +906,7 @@ Page({
   },
 
   openRename() {
+    if (this.data.snapshot || this.data.diskBusy || this.data.liveBusy) return
     const picture = this.data.pictures.find((item) => item.id === this.data.selected)
     if (!picture || picture.isWidget) return
     if (this.data.busy || this.data.orderBusy || this.data.renameBusy) {
@@ -935,10 +946,13 @@ Page({
   },
 
   async saveRename(name) {
+    if (this.data.snapshot || this.data.diskBusy || this.data.liveBusy || this.renameRequest) return
     const session = workspace.current()
     const picture = this.data.pictures.find((item) => item.id === this.data.selected)
     if (!session || !picture || picture.isWidget || this.data.busy || this.data.orderBusy || this.data.renameBusy) return
+    // 预览在切页时失效，写卡请求仍须独立释放操作锁。
     const request = ++this.previewRequest
+    this.renameRequest = request
     this.setData({ busy: true, orderBusy: true, error: "", renameBusy: true })
     try {
       const result = await session.renameFrame(this.data.source, picture.id, name)
@@ -975,14 +989,20 @@ Page({
         this.setData({ error: userMessage(error, "重命名失败，请检查名称和相框连接后重试。") })
       }
     } finally {
-      if (this.previewRequest === request) this.setData({ busy: false, orderBusy: false, renameBusy: false })
+      if (this.renameRequest === request) {
+        this.renameRequest = null
+        this.setData({ busy: !!this.refreshPending, orderBusy: false, renameBusy: false })
+        if (this.previewRequest !== request && !this.pageHidden && session === workspace.current()) {
+          this.queueRefresh(session)
+        }
+      }
     }
   },
 
   async savePhotoRule(rule) {
     const session = workspace.current()
-    if (!session || this.data.busy || this.data.diskBusy || this.data.liveBusy ||
-        this.data.selected !== rule.id) return
+    if (!session || this.data.snapshot || this.data.busy || this.data.orderBusy ||
+        this.data.diskBusy || this.data.liveBusy || this.data.selected !== rule.id) return
     this.setData({ busy: true, error: "" })
     try {
       this.savingRule = true
@@ -993,36 +1013,44 @@ Page({
       const selected = pictures.find((item) => item.id === this.data.selected)
       this.setData({ pictures, rule: selected ? selected.rule : null })
     } catch (error) {
+      if (session !== workspace.current()) return
       this.setData({
         error: userMessage(error, "保存轮播规则失败，请检查相框连接后重试。"),
         rule: this.data.rule,
       })
     } finally {
-      this.savingRule = false
-      this.setData({ busy: false })
+      if (session === workspace.current()) {
+        this.savingRule = false
+        this.setData({ busy: false })
+      }
     }
   },
 
   async display() {
     const session = workspace.current()
-    if (!session || this.data.snapshot || this.data.diskBusy || this.data.liveBusy ||
-        !this.data.selected) return
+    if (!session || this.data.snapshot || this.data.busy || this.data.orderBusy ||
+        this.data.diskBusy || this.data.liveBusy || !this.data.selected) return
     this.setData({ busy: true, error: "" })
     try {
       await session.display(this.data.source, this.data.selected)
+      if (session !== workspace.current()) return
       wx.showToast({ title: "已安排刷新", icon: "none" })
     } catch (error) {
+      if (session !== workspace.current()) return
       this.setData({ error: userMessage(error, "安排显示失败，请检查相框连接后重试。") })
     } finally {
-      this.setData({ busy: false })
-      this.prefetchThumbs()
+      if (session === workspace.current()) {
+        this.setData({ busy: false })
+        this.prefetchThumbs()
+      }
     }
   },
 
   remove() {
     const session = workspace.current()
     const picture = this.data.pictures.find((item) => item.id === this.data.selected)
-    if (!picture || !picture.removable || this.data.busy || this.data.diskBusy) return
+    if (!session || !picture || !picture.removable || this.data.snapshot || this.data.busy ||
+        this.data.orderBusy || this.data.diskBusy || this.data.liveBusy) return
     wx.showModal({
       title: "删除图片",
       content: `删除 SD 卡中的「${picture.name}」？`,
@@ -1034,6 +1062,8 @@ Page({
 
   async confirmRemove() {
     const session = workspace.current()
+    if (!session || this.data.snapshot || this.data.busy || this.data.orderBusy ||
+        this.data.diskBusy || this.data.liveBusy || !this.data.selected) return
     this.previewRequest = (this.previewRequest || 0) + 1
     this.setData({ busy: true, error: "" })
     try {
@@ -1053,9 +1083,10 @@ Page({
         if (changed) saveThumbIndex(this.thumbCache)
       }
       this.thumbPath = ""
-      this.setData({ selected: "", preview: "", previewLoading: false })
+      this.setData({ selected: "", preview: "", previewLoading: false, busy: false })
       await this.refresh()
     } catch (error) {
+      if (session !== workspace.current()) return
       this.setData({ error: userMessage(error, "删除图片失败，请检查相框连接后重试。"), busy: false })
     }
   },
@@ -1063,8 +1094,8 @@ Page({
 
 function present(picture, source) {
   const isWeather = Boolean(picture.id) && picture.id.toLowerCase() === "weather.bin"
-  const component = /^LF-(calendar|memo|countdown)(?:-\d{13})?\.bin$/.exec(picture.id)
-  const label = component && { calendar: "日历", memo: "备忘录", countdown: "纪念日" }[component[1]]
+  const component = /^LF-(calendar|memo|countdown)(?:-\d{13})?\.bin$/i.exec(picture.id)
+  const label = component && { calendar: "日历", memo: "备忘录", countdown: "纪念日" }[component[1].toLowerCase()]
   const isWidget = Boolean(isWeather || label)
   const displayName = isWidget ? (isWeather ? "天气画报" : label) : String(picture.name || picture.id || "").replace(/\.bin$/i, "")
   return {
