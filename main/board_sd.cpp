@@ -899,7 +899,7 @@ bool valid_system_file_locked(const char *path, const char *name)
                                            (static_cast<uint32_t>(buf[6]) << 16) |
                                            (static_cast<uint32_t>(buf[7]) << 24)
                                      : 0;
-        const bool valid = size == expected && complete && version == 3;
+        const bool valid = size == expected && complete && (version == 3 || version == 4);
 #else
         const bool valid = size == expected && complete && weather_cache_valid(buf, size);
 #endif

@@ -37,7 +37,8 @@ constexpr char kTag[] = "weather";
 constexpr size_t kPayload = 49152;
 constexpr size_t kJson = 98304;
 constexpr time_t kValidClock = 1735689600;
-constexpr uint32_t kCacheVersion = 3;
+constexpr uint32_t kCacheVersion = 4;
+static_assert(offsetof(Bulletin, roomTemperature) == offsetof(Bulletin, indoor) + 4);
 constexpr char kStaleSuffix[] = "（天气已过期！）";
 std::atomic<bool> updating;
 std::atomic<const char *> status{"尚未更新"};
@@ -61,7 +62,12 @@ uint32_t cache_checksum(const WeatherCache &cache)
 bool load_cache(WeatherCache &cache)
 {
     if (board_sd_read_system("weather.cache", &cache, sizeof(cache)) != sizeof(cache)) return false;
-    return weather_cache_valid(reinterpret_cast<const uint8_t *>(&cache), sizeof(cache));
+    if (!weather_cache_valid(reinterpret_cast<const uint8_t *>(&cache), sizeof(cache))) return false;
+    if (cache.version == 3) {
+        cache.bulletin.airIndex = 0;
+        cache.bulletin.aqi = 0;
+    }
+    return true;
 }
 
 void append_stale_mark(Bulletin &b)
@@ -276,6 +282,14 @@ public:
         return Json(cJSON_ParseWithOpts(reinterpret_cast<char *>(json.get()), nullptr, true), cJSON_Delete);
     }
 
+    Json air(const Credentials &c, const WeatherOptions &w)
+    {
+        char path[112];
+        snprintf(path, sizeof(path), "/airquality/v1/current/%.2f/%.2f?lang=zh", w.latitude, w.longitude);
+        esp_http_client_set_timeout_ms(client, 3000);
+        return get_path(c, path, "air", false);
+    }
+
     Json get(const Credentials &c, const WeatherOptions &w, const char *kind, const char *args)
     {
         char path[216];
@@ -298,6 +312,41 @@ int condition(const cJSON *obj)
 {
     auto *code = cJSON_GetStringValue(field(field(obj, "condition"), "code"));
     return code ? atoi(code) : 0;
+}
+
+/** @brief 复用天气连接，每小时按坐标缓存一次成功结果，独立失败时仅省略 AQI。 */
+void fetch_air(WeatherClient &client, const Credentials &c, const WeatherOptions &w, Bulletin &b)
+{
+    // 仅显示任务调用；位置切换或时钟回拨后不能复用旧城市的数据。
+    static struct {
+        double latitude, longitude;
+        time_t updated;
+        uint8_t index;
+        uint16_t value;
+    } last = {};
+    const time_t now = time(nullptr);
+    if (last.index && last.latitude == w.latitude && last.longitude == w.longitude &&
+        now >= last.updated && now - last.updated < 3600) {
+        b.airIndex = last.index;
+        b.aqi = last.value;
+        return;
+    }
+    auto air = client.air(c, w);
+    auto *indexes = field(air.get(), "indexes");
+    if (!cJSON_IsArray(indexes)) return;
+    const cJSON *entry = nullptr;
+    cJSON_ArrayForEach(entry, indexes) {
+        const char *code = cJSON_GetStringValue(field(entry, "code"));
+        if (!code) continue;
+        const bool standard = strcmp(code, "cn-mee") == 0;
+        if (!standard && strcmp(code, "cn-mee-1h") != 0) continue;
+        const auto *value = field(entry, "aqi");
+        if (!cJSON_IsNumber(value) || !(value->valuedouble >= 0 && value->valuedouble <= 500)) continue;
+        b.airIndex = standard ? 1 : 2;
+        b.aqi = static_cast<uint16_t>(lround(value->valuedouble));
+        if (standard) break;
+    }
+    if (b.airIndex) last = {w.latitude, w.longitude, now, b.airIndex, b.aqi};
 }
 
 bool fetch(const Credentials &c, const WeatherOptions &w, Bulletin &b)
@@ -345,7 +394,10 @@ bool fetch(const Credentials &c, const WeatherOptions &w, Bulletin &b)
     b.tomorrowLow = number(tomorrow, "temperatureMin");
     b.tomorrowHigh = number(tomorrow, "temperatureMax");
     b.tomorrowCode = condition(field(tomorrow, "daytime"));
-    return b.tomorrowCode && std::min({b.todayLow, b.todayHigh, b.tomorrowLow, b.tomorrowHigh}) > -100;
+    if (!b.tomorrowCode || std::min({b.todayLow, b.todayHigh, b.tomorrowLow, b.tomorrowHigh}) <= -100) return false;
+    daily.reset();
+    fetch_air(client, c, w, b);
+    return true;
 }
 }  // namespace
 
@@ -354,7 +406,8 @@ bool weather_cache_valid(const uint8_t *data, size_t size)
     if (data == nullptr || size != sizeof(WeatherCache)) return false;
     WeatherCache cache = {};
     memcpy(&cache, data, sizeof(cache));
-    return cache.version == kCacheVersion && cache.crc == cache_checksum(cache) &&
+    return (cache.version == 3 || cache.version == kCacheVersion) && cache.crc == cache_checksum(cache) &&
+           (cache.bulletin.hours == 6 || cache.bulletin.hours == 12 || cache.bulletin.hours == 24) &&
            cache.updated >= kValidClock &&
            cache.bulletin.stamp[sizeof(cache.bulletin.stamp) - 1] == '\0' &&
            cache.bulletin.city[sizeof(cache.bulletin.city) - 1] == '\0';

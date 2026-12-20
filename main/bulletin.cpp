@@ -186,28 +186,39 @@ void draw_bulletin(uint8_t *pixels, const Bulletin &b, const uint8_t *font,
     char s[128];
     c.qweather_logo(90, 78);
     c.text(146, 44, "天气播报", 68, Black);
-    snprintf(s, sizeof(s), "更新时间 %s", b.stamp[0] ? b.stamp : "尚未更新");
+    snprintf(s, sizeof(s), "更新 %s", b.stamp[0] ? b.stamp : "尚未更新");
     const int stamp_size = c.text(0, 0, s, 42, Black, false) > 720 ? 34 : 42;
     const int stamp_w = c.text(0, 0, s, stamp_size, Black, false);
     c.text(1144 - stamp_w, 58 + (42 - stamp_size) / 2, s, stamp_size, Black);
     // 标题、室内、趋势和明日共用同一组版心与细分隔线。
     for (int y : {136, 657, 807, 1320, 1504}) c.rect(56, y, 1088, 4, Black);
-    c.icon(317, 361, b.code, 188);
+    c.icon(316, 344, b.code, 178);
     snprintf(s, sizeof(s), "%d°", b.temperature);
-    c.center(844, 150, s, b.temperature <= -10 ? 218 : 258);
-    c.center(837, 424, condition(b.code), 82, Blue);
-    snprintf(s, sizeof(s), "今日  %d° / %d°     体感  %d°     湿度  %d%%     风力  %d 级", b.todayLow, b.todayHigh, b.feels, b.humidity, b.wind);
-    c.center(600, 576, s, c.text(0, 0, s, 43, Black, false) > 1088 ? 38 : 43);
+    c.center(842, 148, s, b.temperature <= -10 ? 208 : 244);
+    c.center(842, 403, condition(b.code), 80, Blue);
+
+    // 三列共享基线。预报失败时保留原有过期标记，空气质量缺测时回退显示室外湿度。
+    snprintf(s, sizeof(s), "今日 %d°/%d°", b.todayLow, b.todayHigh);
+    c.center(250, 562, s, c.text(0, 0, s, 52, Black, false) > 380 ? 43 : 52);
+    snprintf(s, sizeof(s), "体感 %d°", b.feels);
+    c.center(610, 562, s, 52);
+    if ((b.airIndex == 1 || b.airIndex == 2) && b.aqi <= 500) {
+        snprintf(s, sizeof(s), "%s %u", b.airIndex == 1 ? "AQI" : "AQI-1H", unsigned(b.aqi));
+        c.center(963, 558, s, b.airIndex == 1 ? 60 : 48, b.aqi <= 50 ? Green : b.aqi <= 100 ? Black : Red);
+    } else {
+        snprintf(s, sizeof(s), "湿度 %d%%", b.humidity);
+        c.center(963, 562, s, 52);
+    }
     c.text(56, 704, "室内", 58, Black);
     if (b.indoor) snprintf(s, sizeof(s), "%.1f°C   /   %.0f%%", b.roomTemperature, b.roomHumidity);
     else strcpy(s, "--°C   /   --%");
     c.center(496, 692, s, 76);
-    c.text(825, 708, "电量", 48, Black);
+    c.text(825, 704, "电量", 54, Black);
     if (b.battery >= 0) snprintf(s, sizeof(s), "%d%%", b.battery); else strcpy(s, "--");
     c.center(1044, 700, s, 64, Green);
     snprintf(s, sizeof(s), "未来 %d 小时", b.hours);
     c.text(56, 847, s, 58, Black);
-    c.text(924, 860, "降水概率", 40, Blue);
+    c.text(954, 854, "降水概率", 46, Blue);
     int low = 100, high = -100;
     for (int i = 0; i < b.hours; ++i) {
         low = std::min(low, b.forecast[i].temperature);
@@ -245,10 +256,10 @@ void draw_bulletin(uint8_t *pixels, const Bulletin &b, const uint8_t *font,
             const auto &h = b.forecast[sample(i)];
             int x = 136 + i * 928 / 5;
             snprintf(s, sizeof(s), "%02d:00", h.hour);
-            c.center(x, 1101, s, 38);
+            c.center(x, 1100, s, 44);
             c.icon(x, 1194, h.code, 44);
             if (h.rain < 0) strcpy(s, "--"); else snprintf(s, sizeof(s), "%d%%", h.rain);
-            c.center(x, 1250, s, 38, Blue);
+            c.center(x, 1249, s, 44, Blue);
         }
     }
     c.text(56, 1383, "明日", 58, Black);
@@ -256,7 +267,7 @@ void draw_bulletin(uint8_t *pixels, const Bulletin &b, const uint8_t *font,
     c.text(418, 1383, condition(b.tomorrowCode), 60, Blue);
     snprintf(s, sizeof(s), "%d° / %d°", b.tomorrowLow, b.tomorrowHigh);
     c.center(919, 1371, s, c.text(0, 0, s, 80, Black, false) > 456 ? 66 : 80, Black);
-    const char *src = "数据来源：和风天气";
+    const char *src = "和风天气";
     c.text(56, kFooterSourceY, src, kFooterTextSize, Black);
     if (city_label != nullptr && city_label->pixels != nullptr) {
         c.bitmap(kFooterRight + kCityBitmapRightPadding - city_label->width, 1528, *city_label, Black);
