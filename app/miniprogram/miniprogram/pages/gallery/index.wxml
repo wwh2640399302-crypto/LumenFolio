@@ -39,7 +39,7 @@
       <view class="loading-bar-shell section-loading" wx:if="{{busy || orderBusy}}">
         <view class="loading-bar-track"><view class="loading-bar-fill"></view></view>
       </view>
-      <view class="section-hint" wx:elif="{{pictures.length > 1 && !snapshot}}">长按右侧排序</view>
+      <view class="section-hint" wx:elif="{{pictures.length > 1 && !snapshot && !next && pictures[1].enabled !== false}}">长按右侧排序</view>
     </view>
   </view>
 
@@ -51,6 +51,7 @@
       wx:for="{{pictures}}"
       wx:key="id"
     >
+      <view class="section-title paused-heading" wx:if="{{item.enabled === false && (index === 0 || pictures[index - 1].enabled !== false)}}">未加入轮播</view>
       <view
         class="task-bar {{index % 4 === 0 ? 'tone-mint' : (index % 4 === 1 ? 'tone-blue' : (index % 4 === 2 ? 'tone-yellow' : 'tone-coral'))}} {{selected === item.id ? 'selected-bar' : ''}}"
         hover-class="tap-pressed"
@@ -62,11 +63,11 @@
           <view class="line-icon sm {{selected === item.id ? 'icon-check' : (item.isWeather || item.label ? 'icon-sparkles' : 'icon-crop')}}"></view>
         </view>
         <view class="task-content">
-          <view class="task-meta">{{connected && livePending === item.id ? '刷新中 · ' : (connected && liveCurrent === item.id ? '正在显示 · ' : (connected && liveNext === item.id ? '下一张 · ' : ''))}}#{{index + 1}} · {{item.isWeather ? '天气 · ' : (item.label ? item.label + ' · ' : '')}}{{item.rule ? (item.rule.enabled ? item.rule.label : '跳过轮播') : 'SD 卡照片'}}</view>
+          <view class="task-meta">{{connected && livePending === item.id ? '刷新中 · ' : (connected && liveCurrent === item.id ? '正在显示 · ' : (connected && liveNext === item.id ? '下一张 · ' : ''))}}#{{index + 1}} · {{item.isWeather ? '天气 · ' : (item.label ? item.label + ' · ' : '')}}{{item.rule ? (item.rule.enabled ? item.rule.label : '跳过轮播') : 'SD 卡照片'}}{{item.rule.dailyTime ? ' · 每天 ' + item.rule.dailyTime : ''}}</view>
           <view class="task-title">{{item.title || item.name}}</view>
         </view>
         <view
-          wx:if="{{!snapshot}}" class="drag-handle {{draggingIndex === index ? 'active' : (dragPressedIndex === index ? 'pressed' : '')}}"
+          wx:if="{{!snapshot && !next && item.enabled !== false && pictures[1].enabled !== false}}" class="drag-handle {{draggingIndex === index ? 'active' : (dragPressedIndex === index ? 'pressed' : '')}}"
           data-index="{{index}}"
           data-id="{{item.id}}"
           catchtap="noop"
@@ -112,13 +113,27 @@
             <view class="heading">参与轮播</view>
             <switch color="#249970" checked="{{rule.enabled}}" disabled="{{busy || orderBusy || diskBusy || liveBusy}}" bindchange="togglePhoto" />
           </view>
-          <view class="field-group" wx:if="{{rule.enabled}}">
+          <view class="field-group" wx:if="{{rule.enabled || rule.dailyTime}}">
             <view class="field-label">展示时长</view>
             <view class="field capsule-field row-between {{busy || orderBusy || diskBusy || liveBusy ? 'is-disabled' : ''}}" bindtap="choosePhotoDuration">
               <view class="capsule-value">{{rule.label}}</view>
               <view class="muted">修改</view>
             </view>
           </view>
+          <view class="field-group" wx:if="{{rule.canSchedule}}">
+            <view class="field-label">每日插播 · 北京时间</view>
+            <view class="row daily-row">
+              <picker class="daily-picker" mode="time" value="{{rule.dailyTime || '08:00'}}" bindchange="chooseDaily" disabled="{{busy || orderBusy || diskBusy || liveBusy}}">
+                <view class="field capsule-field row-between {{busy || orderBusy || diskBusy || liveBusy ? 'is-disabled' : ''}}">
+                  <view class="capsule-value">{{rule.dailyTime || '选择时间'}}</view>
+                  <view class="muted">{{rule.dailyTime ? '修改' : '未开启'}}</view>
+                </view>
+              </picker>
+              <button class="chip" wx:if="{{rule.dailyTime}}" bindtap="clearDaily" disabled="{{busy || orderBusy || diskBusy || liveBusy}}">关闭</button>
+            </view>
+          </view>
+          <view class="lock-reason" wx:else>升级相框固件后可设置每日插播</view>
+          <view class="error-banner" wx:if="{{scheduleError}}">{{scheduleError}}</view>
         </block>
         <view class="field-group" wx:if="{{!snapshot && item.removable}}">
           <view class="field-label">重命名</view>

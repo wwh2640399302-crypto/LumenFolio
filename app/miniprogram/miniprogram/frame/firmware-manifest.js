@@ -1,14 +1,15 @@
 module.exports = {
-  "name": "0.4.1-Release",
-  "version": "0.4.1",
-  "build": 4004,
+  "name": "0.5.0-Release",
+  "version": "0.5.0",
+  "build": 5000,
   "hardware": "Board1",
   "notes": [
-    "天气画报增加中国空气质量指数，缺测时显示室外湿度",
-    "放大逐小时预报，简化天气画报信息层级"
+    "图库支持独立于轮播的每日定时插播",
+    "统一待机唤醒与重刷操作，改善配对和灯语响应",
+    "减少翻页时重复读取 TF 卡"
   ],
   "project": "LumenFolio",
-  "imageId": "646f0119913d04471c3fa361016992e663d501ee16046166c29093da5fdc4372",
-  "size": 2260672,
-  "sha256": "a7ff37540337f1879b87120dbf408dee3c85f74ab92c0876cc415ab259e4e84f"
+  "imageId": "7eabb95a32d201a16bba9a5aab4e7969c0f86415bd3115b9efe721de11712920",
+  "size": 2263008,
+  "sha256": "4905914aa15a4bac003458f7e4116d449aaed55abaf2a35c478b2c77c29da76d"
 }

@@ -16,6 +16,7 @@ WeatherOptions playlist_weather();
 struct PhotoRule {
     bool enabled;
     int minutes;
+    int daily_minute = -1; /**< 北京时间当天分钟数，-1 表示关闭，与轮播独立。 */
 };
 
 /** @brief 单个画面在存储、配置与轮播中的四种独立状态。 */
@@ -50,6 +51,9 @@ void playlist_reset_restore_state();
 int playlist_frame_count();
 /** @brief 按自定义顺序读取第 index 个帧完整路径。 */
 esp_err_t playlist_frame_at(int index, char *path, size_t size);
+
+/** @brief 在同一份目录快照中定位当前帧及相邻帧，返回可见总数。 */
+int playlist_step(int fallback, int step, char *name, size_t size);
 /** @brief 查找文件名在自定义顺序中的索引，未找到返回 -1。 */
 int playlist_frame_index(const char *name);
 /** @brief 按自定义顺序列出根目录有效帧（兼容不带分页的 /frames）。 */
@@ -83,6 +87,9 @@ void playlist_shown(const char *name, bool success);
 esp_err_t playlist_register_widget(const char *name);
 /** @brief 从配置、显示引用与 SD 卡移除一个用户组件；系统模板和天气受保护。 */
 esp_err_t playlist_remove_widget(const char *name);
+
+/** @brief 删除照片并同步移除单张规则、定时和排序引用。 */
+esp_err_t playlist_remove_photo(const char *name);
 /** @brief 校验 playlist.json 原始文本是否满足当前配置结构。 */
 bool playlist_json_valid(const char *data, size_t length);
 

@@ -51,6 +51,12 @@ std::mutex config_lock;
 Json config(nullptr, cJSON_Delete);
 // 仅由显示任务和配置接口在锁内更新。RTC 计数不随 SNTP 校时跳变。
 RTC_DATA_ATTR uint64_t deadline;
+// 深睡早期尚未挂卡，保留墙钟时间以决定是否需要完整启动。
+RTC_DATA_ATTR time_t daily_due;
+RTC_DATA_ATTR time_t daily_consumed;
+FrameName daily_name{};
+bool daily_playing;
+bool awaiting_clock;
 RTC_DATA_ATTR int displayed_day;
 RTC_DATA_ATTR uint64_t midnight_retry;
 RTC_DATA_ATTR uint8_t failures;
@@ -74,6 +80,14 @@ bool date_changed()
 cJSON *field(const cJSON *object, const char *name)
 {
     return cJSON_GetObjectItemCaseSensitive(object, name);
+}
+
+int daily_minute(const cJSON *entry)
+{
+    const auto *value = field(entry, "daily_minute");
+    if (!value) return -1;
+    return cJSON_IsNumber(value) && value->valuedouble == value->valueint &&
+           value->valueint >= -1 && value->valueint < 1440 ? value->valueint : -2;
 }
 
 bool valid_rule(const cJSON *obj, bool inherit)
@@ -105,7 +119,8 @@ bool explicit_rule_locked(const char *name, PhotoRule &rule)
 {
     const cJSON *entry = find_key_ci(field(config.get(), "photos"), name);
     if (!valid_rule(entry, true)) return false;
-    rule = {bool(cJSON_IsTrue(field(entry, "enabled"))), field(entry, "minutes")->valueint};
+    rule = {bool(cJSON_IsTrue(field(entry, "enabled"))), field(entry, "minutes")->valueint,
+            std::max(-1, daily_minute(entry))};
     return true;
 }
 
@@ -205,12 +220,18 @@ bool widget_has_user_data_locked(const char *name)
 bool component_visible_locked(const char *name)
 {
     if (name == nullptr) return false;
-    if (lumenfolio::storage::same_name(name, kWeatherFile)) return weather_visible_locked();
+    if (lumenfolio::storage::same_name(name, kWeatherFile)) {
+        PhotoRule weather{};
+        if (explicit_rule_locked(name, weather) && weather.daily_minute >= 0) {
+            return weather_snapshot_ready && weather_has_user_data_locked() && weather_configured();
+        }
+        return weather_visible_locked();
+    }
     if (widget_filename_kind(name) == WidgetKind::none) {
         return !lumenfolio::storage::system_component_name(name) && !board_sd_is_component_frame(name);
     }
     PhotoRule rule = {};
-    if (!explicit_rule_locked(name, rule) || !rule.enabled) return false;
+    if (!explicit_rule_locked(name, rule) || (!rule.enabled && rule.daily_minute < 0)) return false;
     return widget_has_user_data_locked(name);
 }
 
@@ -337,6 +358,50 @@ bool any_playable_locked()
     return found;
 }
 
+/** @brief 只在规则、时钟或到期事件变化时遍历清单，不在每次唤醒时扫卡。 */
+void plan_daily_locked()
+{
+    const time_t now = time(nullptr);
+    const time_t previous = daily_due;
+    daily_due = 0;
+    daily_name[0] = 0;
+    awaiting_clock = false;
+    if (!config || !board_sd_mounted()) return;
+    if (!widget_day()) {
+        awaiting_clock = true;
+        return;
+    }
+    const time_t midnight = (now + 28800) / 86400 * 86400 - 28800;
+    const cJSON *entry = nullptr;
+    cJSON_ArrayForEach(entry, field(config.get(), "photos")) {
+        const int minute = daily_minute(entry);
+        if (minute < 0 || !entry->string || !valid_order_name(entry->string) || !valid_rule(entry, true)) continue;
+        time_t due = midnight + minute * 60;
+        // 只补已排定且因忙碌或启动延迟的插播，跨午夜同样适用。
+        if (previous && previous <= now && now - previous < 300 &&
+            (previous + 28800) % 86400 == minute * 60) due = previous;
+        else if (due < now - now % 60 &&
+                 !(previous && due > previous && now - due < 300)) due += 86400;
+        if (due <= daily_consumed) due += 86400;
+        if (!daily_due || due < daily_due) {
+            daily_due = due;
+            strlcpy(daily_name, entry->string, sizeof(daily_name));
+        }
+    }
+}
+
+/** @brief 首次校时、时钟回拨或错过长时间停机时重新定位计划。 */
+void check_daily_clock_locked()
+{
+    if (!config) return;
+    const auto now = time(nullptr);
+    if ((awaiting_clock && widget_day()) ||
+        (daily_due && (daily_due > now + 86400 || now >= daily_due + 300))) {
+        if (daily_consumed > now) daily_consumed = 0;
+        plan_daily_locked();
+    }
+}
+
 void schedule(bool success, bool weather_attempt = false)
 {
     deadline = 0;
@@ -363,8 +428,10 @@ void schedule(bool success, bool weather_attempt = false)
     app_reschedule_power();
 }
 
-bool set_photo_rule(cJSON *photos_obj, const char *name, bool enabled, int minutes)
+bool set_photo_rule(cJSON *photos_obj, const char *name, bool enabled, int minutes, int daily = -2)
 {
+    // 旧客户端只提交时长和轮播开关时，保留已有定时。
+    if (daily == -2) daily = daily_minute(find_key_ci(photos_obj, name));
     for (;;) {
         cJSON *existing = find_key_ci(photos_obj, name);
         if (existing == nullptr) break;
@@ -373,7 +440,8 @@ bool set_photo_rule(cJSON *photos_obj, const char *name, bool enabled, int minut
     }
     cJSON *entry = cJSON_AddObjectToObject(photos_obj, name);
     return entry && cJSON_AddBoolToObject(entry, "enabled", enabled) &&
-           cJSON_AddNumberToObject(entry, "minutes", minutes);
+           cJSON_AddNumberToObject(entry, "minutes", minutes) &&
+           (daily < 0 || cJSON_AddNumberToObject(entry, "daily_minute", daily));
 }
 
 void delete_all_keys(cJSON *object, const char *key)
@@ -467,6 +535,10 @@ esp_err_t save_rule(cJSON *body)
 {
     auto *order = field(body, "order");
     auto *id = field(body, "id");
+    const auto *daily_field = field(body, "daily_minute");
+    const int daily = daily_field ? daily_minute(body) : -2;
+    if (daily_field && (order || !cJSON_IsString(id) || daily < -1 ||
+                        !strcmp(id->valuestring, kWeatherId))) return ESP_ERR_INVALID_ARG;
     const bool has_rule = field(body, "enabled") != nullptr || field(body, "minutes") != nullptr;
     if (!order && !valid_rule(body, id != nullptr)) return ESP_ERR_INVALID_ARG;
     if (order && !cJSON_IsArray(order)) return ESP_ERR_INVALID_ARG;
@@ -625,7 +697,15 @@ esp_err_t save_rule(cJSON *body)
         } else if (id) {
             const bool en = cJSON_IsTrue(field(body, "enabled"));
             const int mins = field(body, "minutes")->valueint;
-            if (!set_photo_rule(field(next.get(), "photos"), id->valuestring, en, mins)) {
+            if (daily >= 0) {
+                const cJSON *other = nullptr;
+                cJSON_ArrayForEach(other, field(config.get(), "photos")) {
+                    if (other->string && valid_order_name(other->string) && daily_minute(other) == daily &&
+                        !lumenfolio::storage::same_name(other->string, id->valuestring) &&
+                        board_sd_frame_index(other->string) >= 0) return ESP_ERR_INVALID_SIZE;
+                }
+            }
+            if (!set_photo_rule(field(next.get(), "photos"), id->valuestring, en, mins, daily)) {
                 return ESP_ERR_NO_MEM;
             }
             if (is_weather_file) {
@@ -672,6 +752,7 @@ esp_err_t save_rule(cJSON *body)
         midnight_refresh = false;
         deadline = 0;
     }
+    plan_daily_locked();
     if (!order) schedule(true);
     else {
         // 重新排列不重置原有轮播截止时间。
@@ -775,6 +856,10 @@ esp_err_t handle_playlist(httpd_req_t *request)
                 if (!reply) result = ESP_ERR_NO_MEM;
             }
         }
+    }
+    if (result == ESP_ERR_INVALID_SIZE) {
+        httpd_resp_set_status(request, "409 Conflict");
+        return httpd_resp_sendstr(request, "该时间已有其他画面，请换一个时间");
     }
     if (result == ESP_ERR_NOT_ALLOWED) {
         httpd_resp_set_status(request, "409 Conflict");
@@ -1267,6 +1352,7 @@ esp_err_t load_playlist_settings(bool load_saved)
             cursor[0] = '\0';
         }
         config.swap(next);
+        plan_daily_locked();
         if (load_saved && board_sd_mounted()) {
             const bool weather_changed = normalize_weather_config(config.get());
             weather_snapshot_ready = weather_ensure_file(weather_options_locked());
@@ -1392,6 +1478,9 @@ void playlist_reset_restore_state()
     midnight_retry = 0;
     failures = 0;
     deadline = 0;
+    daily_due = daily_consumed = 0;
+    daily_name[0] = 0;
+    awaiting_clock = daily_playing = false;
     displayed_day = 0;
     midnight_refresh = false;
     current[0] = '\0';
@@ -1460,6 +1549,9 @@ esp_err_t playlist_apply_factory_reset(const PlaylistFactoryResetPlan &plan)
     if (err != ESP_OK) return err;
     config.swap(next);
     deadline = 0;
+    daily_due = daily_consumed = 0;
+    daily_name[0] = 0;
+    awaiting_clock = daily_playing = false;
     displayed_day = 0;
     midnight_refresh = false;
     current[0] = '\0';
@@ -1490,6 +1582,7 @@ esp_err_t playlist_restore_factory_reset(const PlaylistFactoryResetPlan &plan)
     }
     if (!restored) return ESP_ERR_NO_MEM;
     config.swap(restored);
+    plan_daily_locked();
     deadline = plan.deadline;
     displayed_day = plan.displayed_day;
     midnight_refresh = plan.midnight_refresh;
@@ -1628,6 +1721,7 @@ esp_err_t playlist_rename_frame(const char *old_name, const char *new_name, Play
     LUMEN_STORAGE_FAULT_POINT("rename.after_display");
 
     if (config_changed) config.swap(next);
+    plan_daily_locked();
     if (!exact_same && lumenfolio::storage::same_name(current, old_name) &&
         strcmp(current, new_name) != 0) {
         strlcpy(current, new_name, sizeof(current));
@@ -1678,6 +1772,26 @@ esp_err_t playlist_frame_at(int index, char *path, size_t size)
     }
     free(names);
     return err;
+}
+
+int playlist_step(int fallback, int step, char *name, size_t size)
+{
+    std::lock_guard lock(config_lock);
+    if (!board_sd_mounted() || !name || !size) return 0;
+    const int capacity = scan_capacity();
+    std::unique_ptr<FrameName, decltype(&free)> names(allocate_names(capacity), free);
+    if (!names) return 0;
+    const int total = build_ordered_frames(names.get(), nullptr, capacity, nullptr, nullptr, false);
+    if (total <= 0) return 0;
+    int base = std::max(0, fallback);
+    for (int i = 0; i < total; ++i) {
+        if (lumenfolio::storage::same_name(names.get()[i], current)) {
+            base = i;
+            break;
+        }
+    }
+    strlcpy(name, names.get()[(base + step + total) % total], size);
+    return total;
 }
 
 int playlist_frame_index(const char *name)
@@ -1866,7 +1980,15 @@ int playlist_snapshot(char *shown, char *next, size_t size)
     std::lock_guard lock(config_lock);
     strlcpy(shown, current, size);
     next[0] = 0;
-    if (!deadline || !board_sd_mounted()) return -1;
+    if (!board_sd_mounted()) return -1;
+    if (daily_due) {
+        const auto remaining = std::max<time_t>(0, daily_due - time(nullptr));
+        if (!deadline || esp_rtc_get_time_us() + remaining * kSecond <= deadline) {
+            strlcpy(next, daily_name, size);
+            return static_cast<int>(remaining);
+        }
+    }
+    if (!deadline) return -1;
     if (!cJSON_IsTrue(field(config.get(), "enabled"))) {
         if (weather_visible_locked()) strlcpy(next, kWeatherFile, size);
     } else {
@@ -1895,8 +2017,10 @@ int playlist_snapshot(char *shown, char *next, size_t size)
 bool playlist_due()
 {
     std::lock_guard lock(config_lock);
-    const bool visible_current = current[0] && component_visible_locked(current);
-    return (deadline != 0 && esp_rtc_get_time_us() >= deadline) ||
+    const bool visible_current = widget_dynamic(current) && (!config || component_visible_locked(current));
+    check_daily_clock_locked();
+    return (daily_due && time(nullptr) >= daily_due) ||
+           (deadline != 0 && esp_rtc_get_time_us() >= deadline) ||
            (visible_current && date_changed());
 }
 
@@ -1917,7 +2041,7 @@ uint32_t playlist_sleep_seconds()
     std::lock_guard lock(config_lock);
     const auto now = esp_rtc_get_time_us();
     uint32_t check = lumenfolio::board_sleep::kTimerWakeSeconds;
-    const bool visible_current = current[0] && component_visible_locked(current);
+    const bool visible_current = widget_dynamic(current) && (!config || component_visible_locked(current));
     if (visible_current && date_changed()) return 1;
     if (visible_current && widget_dynamic(current) && widget_day()) {
         const uint32_t midnight = 86400 - (time(nullptr) + 28800) % 86400;
@@ -1925,6 +2049,12 @@ uint32_t playlist_sleep_seconds()
         if (midnight_retry > now) {
             check = std::min<uint64_t>(check, (midnight_retry - now + kSecond - 1) / kSecond);
         }
+    }
+    check_daily_clock_locked();
+    if (daily_due) {
+        const auto remaining = daily_due - time(nullptr);
+        if (remaining <= 0) return 1;
+        check = std::min<uint32_t>(check, remaining);
     }
     if (!deadline) return check;
     if (now >= deadline) return 1;
@@ -1935,7 +2065,18 @@ bool playlist_next(char *name, size_t size)
 {
     std::lock_guard lock(config_lock);
     if (name == nullptr || size == 0) return false;
-    const bool visible_current = current[0] && component_visible_locked(current);
+    const bool visible_current = widget_dynamic(current) && (!config || component_visible_locked(current));
+    check_daily_clock_locked();
+    if (daily_due && time(nullptr) >= daily_due) {
+        strlcpy(name, daily_name, size);
+        daily_consumed = daily_due;
+        plan_daily_locked();
+        // 缺失或损坏的单张不得卡住后面的轮播，也不能重复尝试同一分钟。
+        if (board_sd_frame_index(name) >= 0 && component_visible_locked(name)) {
+            daily_playing = true;
+            return true;
+        }
+    }
     if (!deadline || esp_rtc_get_time_us() < deadline) {
         if (!visible_current || !date_changed()) return false;
         midnight_refresh = true;
@@ -2011,9 +2152,10 @@ void playlist_shown(const char *name, bool success)
         displayed_day = widget_day();
         if (name != nullptr && component_visible_locked(name)) {
             strlcpy(current, name, sizeof(current));
-            strlcpy(cursor, name, sizeof(cursor));
+            if (!daily_playing) strlcpy(cursor, name, sizeof(cursor));
         }
     }
+    daily_playing = false;
     schedule(success, name && lumenfolio::storage::same_name(name, kWeatherFile));
 }
 
@@ -2047,14 +2189,16 @@ esp_err_t playlist_register_widget(const char *name)
     return ESP_OK;
 }
 
-esp_err_t playlist_remove_widget(const char *name)
+static esp_err_t remove_frame(const char *name, bool widget)
 {
     if (name == nullptr) return ESP_ERR_INVALID_ARG;
     std::lock_guard lock(config_lock);
     if (!board_sd_mounted()) return ESP_ERR_INVALID_STATE;
     if (board_sd_rename_journal_pending()) return ESP_ERR_NOT_ALLOWED;
-    const bool exists = board_sd_is_component_frame(name);
-    if (exists && (lumenfolio::storage::system_template_name(name) ||
+    const bool exists = widget ? board_sd_is_component_frame(name) : board_sd_frame_index(name) >= 0;
+    if (!widget && !exists) return ESP_ERR_NOT_FOUND;
+    if (!widget && board_sd_is_component_frame(name)) return ESP_ERR_NOT_ALLOWED;
+    if (widget && exists && (lumenfolio::storage::system_template_name(name) ||
                    lumenfolio::storage::same_name(name, kWeatherFile))) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -2096,7 +2240,7 @@ esp_err_t playlist_remove_widget(const char *name)
         }
     }
 
-    err = board_sd_delete_widget_frame(name);
+    err = widget ? board_sd_delete_widget_frame(name) : board_sd_delete_frame(name);
     if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
         if (changed) {
             if (had_original) {
@@ -2110,6 +2254,7 @@ esp_err_t playlist_remove_widget(const char *name)
     }
     heap_caps_free(original);
     if (changed) config.swap(next);
+    plan_daily_locked();
     if (lumenfolio::storage::same_name(current, name)) current[0] = '\0';
     if (lumenfolio::storage::same_name(cursor, name)) cursor[0] = '\0';
     visible_order.reset();
@@ -2122,10 +2267,20 @@ esp_err_t playlist_remove_widget(const char *name)
     const esp_err_t display_err = app_clear_frame_reference(name, display_changed);
 #endif
     if (display_err != ESP_OK) {
-        ESP_LOGW("playlist", "组件已移除，但显示恢复引用清理失败：%s", esp_err_to_name(display_err));
+        ESP_LOGW("playlist", "画面已移除，但显示恢复引用清理失败：%s", esp_err_to_name(display_err));
     }
     app_gallery_changed();
     app_wake_display();
     if (!changed && !exists) return ESP_ERR_NOT_FOUND;
     return ESP_OK;
+}
+
+esp_err_t playlist_remove_widget(const char *name)
+{
+    return remove_frame(name, true);
+}
+
+esp_err_t playlist_remove_photo(const char *name)
+{
+    return remove_frame(name, false);
 }

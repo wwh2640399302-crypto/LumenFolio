@@ -811,19 +811,6 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_onl
     return err != ESP_OK ? err : ESP_FAIL;
 }
 
-/** @brief 把卡上第 index 张读进帧缓冲并刷上屏。 */
-bool show_card_frame(int index, int count)
-{
-    char path[BOARD_SD_FRAME_PATH_BYTES] = {};
-    if (playlist_frame_at(index, path, sizeof(path)) != ESP_OK) {
-        return false;
-    }
-    const char *name = strrchr(path, '/');
-    if (name == nullptr) return false;
-    ESP_LOGI(kTag, "第 %d/%d 张：%s", index + 1, count, path);
-    return show_sd_file(name + 1, 0) == ESP_OK;
-}
-
 /** @brief 队列按值保存目标，显示任务不借用 HTTP 请求缓冲。 */
 struct display_request {
     display_cmd cmd;
@@ -1524,7 +1511,6 @@ void display_task(void *)
         }
         s_idle_since_us = esp_timer_get_time();
 
-        const int count = picked.cmd == display_cmd::refresh ? playlist_frame_count() : 0;
         s_display_state = display_state::busy;
         const DisplayKeyLock key_lock;
         // 丢弃从本轮取键到锁定之间到达的边沿，防止刷新结束后再补翻一张。
@@ -1536,9 +1522,6 @@ void display_task(void *)
             }
         }
 
-        // 以最后成功的文件名重新定位，重排后翻页仍从屏上画面出发。
-        char current[BOARD_SD_FRAME_NAME_BYTES] = {};
-        playlist_current(current, sizeof(current));
         if (picked.cmd != display_cmd::refresh) {
             const bool is_weather =
                 lumenfolio::storage::same_name(picked.sd_name, kWeatherFile);
@@ -1553,14 +1536,11 @@ void display_task(void *)
                 s_last_result = is_weather ? "weather-failed" : "load-failed";
                 if (!is_weather) led_event_post(LED_EV_ANOMALY, 0);
             }
-        } else if (count > 0) {
-            const int index = current[0] ? playlist_frame_index(current) : -1;
-            const int base = index >= 0 ? index : s_frame_index;
-            const int target = (base + step + count) % count;
-            const bool shown = show_card_frame(target, count);
+        } else if (playlist_step(s_frame_index, step, picked.sd_name, sizeof(picked.sd_name)) > 0) {
+            const bool shown = show_sd_file(picked.sd_name, 0) == ESP_OK;
             s_last_result = shown ? "ok" : "load-failed";
             if (!shown) {
-                ESP_LOGE(kTag, "第 %d/%d 张载入或上屏失败", target + 1, count);
+                ESP_LOGE(kTag, "%s 载入或上屏失败", picked.sd_name);
                 led_event_post(LED_EV_ANOMALY, 0);
             }
         } else {

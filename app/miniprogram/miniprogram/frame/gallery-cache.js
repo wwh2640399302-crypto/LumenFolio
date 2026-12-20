@@ -51,8 +51,8 @@ function readGallery(identity) {
 function saveGallery(session, data) {
   if (!session || !session.identity) return
   const { identity, lastStatus } = session
-  const pictures = data.pictures.map(({ id, name, revision, title, enabled, minutes }) =>
-    ({ id, name, revision, title, enabled, minutes }))
+  const pictures = data.pictures.map(({ id, name, revision, title, enabled, minutes, daily_minute }) =>
+    ({ id, name, revision, title, enabled, minutes, daily_minute }))
   try {
     wx.setStorageSync(prefix + identity, {
       identity, pictures, version: lastStatus?.gallery_version, updated: Date.now(), current: lastStatus && lastStatus.current_frame,

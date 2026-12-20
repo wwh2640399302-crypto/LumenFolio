@@ -419,3 +419,8 @@
   font-weight: 700;
   line-height: 1.4;
 }
+
+.paused-heading { margin: 24rpx 0 16rpx; }
+.daily-row { align-items: center; gap: 16rpx; }
+.daily-picker { flex: 1; min-width: 0; }
+.daily-row .chip { flex: none; margin: 0; }

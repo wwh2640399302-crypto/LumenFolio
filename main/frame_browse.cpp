@@ -1030,10 +1030,10 @@ int format_list_item(char *out, size_t cap, const char *id, const char *name, bo
     playlist_frame_state(id, state);
     const auto rule = playlist_rule(id);
     return snprintf(out, cap,
-                    "%s{\"id\":\"%s\",\"name\":\"%s\",\"revision\":\"%s\",\"enabled\":%s,\"minutes\":%d,"
+                    "%s{\"id\":\"%s\",\"name\":\"%s\",\"revision\":\"%s\",\"enabled\":%s,\"minutes\":%d,\"daily_minute\":%d,"
                     "\"registered\":%s,\"has_user_content\":%s,\"carousel\":%s}",
                     first ? "" : ",", escaped_id, escaped_name, revision ? revision : "",
-                    rule.enabled ? "true" : "false", rule.minutes,
+                    rule.enabled ? "true" : "false", rule.minutes, rule.daily_minute,
                     state.registered ? "true" : "false",
                     state.has_user_content ? "true" : "false",
                     state.carousel ? "true" : "false");
@@ -1042,7 +1042,7 @@ int format_list_item(char *out, size_t cap, const char *id, const char *name, bo
 esp_err_t send_list_item(httpd_req_t *request, const char *id, const char *name, bool first, const char *revision = nullptr)
 {
     constexpr size_t kEscapedBytes = (BOARD_SD_FRAME_NAME_BYTES - 1) * 6 + 1;
-    char json[kEscapedBytes * 2 + 192];
+    char json[kEscapedBytes * 2 + 224];
     const int n = format_list_item(json, sizeof(json), id, name, first, revision);
     if (n < 0 || static_cast<size_t>(n) >= sizeof(json)) return ESP_FAIL;
     return httpd_resp_sendstr_chunk(request, json);
@@ -1529,11 +1529,10 @@ esp_err_t handle_frame_delete(httpd_req_t *request)
     if (app_storage_transfer_pending()) {
         return send_text(request, "409 Conflict", "SD 卡有上传画面正在等待送屏\n");
     }
-    const esp_err_t err = board_sd_delete_frame(id);
+    const esp_err_t err = playlist_remove_photo(id);
 
     switch (err) {
     case ESP_OK:
-        app_gallery_changed();
         httpd_resp_set_status(request, "204 No Content");
         return httpd_resp_send(request, nullptr, 0);
     case ESP_ERR_INVALID_ARG:

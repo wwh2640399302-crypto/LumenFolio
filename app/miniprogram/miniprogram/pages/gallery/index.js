@@ -7,6 +7,15 @@ const { userMessage } = require("../../frame/errors")
 
 const { readGallery, saveGallery, sessionScope, thumbCacheKey } = require("../../frame/gallery-cache")
 
+/** 已暂停的画面保持原有相对顺序，分页追加后仍只出现一个分组。 */
+function grouped(pictures) {
+  return pictures.filter(item => item.enabled !== false).concat(pictures.filter(item => item.enabled === false))
+}
+
+function clockText(minute) {
+  return [Math.floor(minute / 60), minute % 60].map(value => String(value).padStart(2, "0")).join(":")
+}
+
 Page({
   data: {
     connected: false,
@@ -144,7 +153,7 @@ Page({
     const usable = saved && (!card || !saved.card || card === saved.card) &&
       (!session || !session.lastStatus || (saved.usb || 0) === (session.lastStatus.usb_revision || 0))
     this.cacheOwner = session || (usable ? { identity: saved.identity, usb: saved.usb } : null)
-    const pictures = usable ? saved.pictures.map(item => present(item, "sd")) : []
+    const pictures = usable ? grouped(saved.pictures.map(item => present(item, "sd"))) : []
     const showSaved = changedSession || !session || !this.data.pictures.length || this.data.snapshot
     this.setData({
       connected: Boolean(session), selected: "", preview: "", previewLoading: false,
@@ -514,6 +523,7 @@ Page({
   },
 
   activateDrag(index) {
+    if (this.data.pictures[index]?.enabled === false || this.data.next) return
     if (this.dragActive || this.data.snapshot || this.data.busy || this.data.orderBusy ||
         this.savingRule || this.data.pictures.length < 2) return
     if (!Number.isInteger(index) || index < 0 || index >= this.data.pictures.length) return
@@ -562,7 +572,7 @@ Page({
   },
 
   updateDragLayout(rawOffset) {
-    const count = this.data.pictures.length
+    const count = this.data.pictures.filter(item => item.enabled !== false).length
     const step = this.dragStepPx || 74
     const from = this.dragFrom
     if (from < 0 || from >= count) return
@@ -699,7 +709,7 @@ Page({
       force ? session.refreshPictures(this.data.source) : session.pictures(this.data.source),
     ])
     if (owner !== workspace.current() || key !== this.refreshPending || this.data.diskBusy || this.unmounted) return
-    const pictures = page.pictures.map((picture) => present(picture, this.data.source))
+    const pictures = grouped(page.pictures.map((picture) => present(picture, this.data.source)))
     if (!page.next) this.pruneThumbCache(owner, pictures)
     this.setData({
       snapshot: false, sd: storage.sd, sdMounted: storage.sdMounted,
@@ -722,7 +732,7 @@ Page({
       ? await session.refreshPictures(this.data.source)
       : await session.pictures(this.data.source)
     if (!active()) return
-    const pictures = page.pictures.map((picture) => present(picture, this.data.source))
+    const pictures = grouped(page.pictures.map((picture) => present(picture, this.data.source)))
     if (!page.next) this.pruneThumbCache(session, pictures)
     this.setData({
       snapshot: false, pictures,
@@ -749,7 +759,7 @@ Page({
     try {
       const page = await session.pictures(source, next)
       if (!active() || this.data.diskBusy || this.unmounted || this.data.next !== next) return
-      this.setData({ pictures: this.data.pictures.concat(page.pictures.map((picture) => present(picture, source))), next: page.next })
+      this.setData({ pictures: grouped(this.data.pictures.concat(page.pictures.map((picture) => present(picture, source)))), next: page.next })
       saveGallery(session, this.data)
       if (page.next === next) session.focusFrame = ""
     } catch (error) {
@@ -764,6 +774,7 @@ Page({
   },
 
   async openPicture(event) {
+    this.setData({ scheduleError: "" })
     const session = workspace.current()
     if ((!session && !this.cacheOwner) || this.savingRule || this.dragActive || this.data.orderBusy) return
     const id = event.currentTarget.dataset.id
@@ -1001,6 +1012,23 @@ Page({
     }
   },
 
+  chooseDaily(event) {
+    const rule = this.data.rule
+    if (!rule?.canSchedule) return
+    const [hour, minute] = event.detail.value.split(":").map(Number)
+    const daily = hour * 60 + minute
+    const other = this.data.pictures.find(item => item.id !== rule.id && item.daily_minute === daily)
+    if (other) {
+      this.setData({ rule: { ...rule }, scheduleError: clockText(daily) + " 已安排「" + (other.title || other.name) + "」，请换一个时间" })
+      return
+    }
+    this.savePhotoRule({ ...rule, daily_minute: daily })
+  },
+
+  clearDaily() {
+    if (this.data.rule?.canSchedule) this.savePhotoRule({ ...this.data.rule, daily_minute: -1 })
+  },
+
   async savePhotoRule(rule) {
     const session = workspace.current()
     if (!session || this.data.snapshot || this.data.busy || this.data.orderBusy ||
@@ -1009,15 +1037,18 @@ Page({
     try {
       this.savingRule = true
       const { id, enabled, minutes } = rule
-      await session.playlist({ id, enabled, minutes })
+      const update = { id, enabled, minutes }
+      if (rule.canSchedule) update.daily_minute = rule.daily_minute
+      await session.playlist(update)
       if (session !== workspace.current()) return
-      const pictures = this.data.pictures.map((item) => item.id === id ? present({ ...item, enabled, minutes }, "sd") : item)
+      const pictures = grouped(this.data.pictures.map(item => item.id === id ? present({ ...item, ...update }, "sd") : item))
       const selected = pictures.find((item) => item.id === this.data.selected)
-      this.setData({ pictures, rule: selected ? selected.rule : null })
+      this.setData({ pictures, rule: selected ? selected.rule : null, scheduleError: "" })
+      saveGallery(session, this.data)
     } catch (error) {
       if (session !== workspace.current()) return
       this.setData({
-        error: userMessage(error, "保存轮播规则失败，请检查相框连接后重试。"),
+        scheduleError: userMessage(error, "保存播放规则失败，请检查相框连接后重试。"),
         rule: this.data.rule,
       })
     } finally {
@@ -1109,6 +1140,9 @@ function present(picture, source) {
     dragStyle: "",
     rule: typeof picture.enabled === "boolean" ? {
       id: picture.id, enabled: picture.enabled, minutes: picture.minutes, label: durationLabel(picture.minutes),
+      canSchedule: Number.isInteger(picture.daily_minute),
+      daily_minute: picture.daily_minute,
+      dailyTime: picture.daily_minute >= 0 ? clockText(picture.daily_minute) : "",
     } : null,
     removable: source === "sd" && Boolean(picture.id) && !isWidget,
   }
