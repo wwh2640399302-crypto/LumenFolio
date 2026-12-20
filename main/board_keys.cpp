@@ -240,8 +240,10 @@ void key_task(void *)
                 }
             }
 
+            // 松手恰好落在阈值时，用松开沿补判，不能把后续消抖时间算进按压时长。
+            const TickType_t held = (raw ? now : changed_at[i]) - pressed_at[i];
             if (kRoutes[i].key == BOARD_KEY_AUX && stable[i] && !long_fired[i] &&
-                raw && !aux_waiting_second && now - pressed_at[i] >= long_ticks) {
+                !aux_waiting_second && held >= long_ticks) {
                 aux_waiting_release = false;
                 aux_skip_window = false;
                 long_fired[i] = true;
