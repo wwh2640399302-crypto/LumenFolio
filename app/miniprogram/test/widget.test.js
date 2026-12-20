@@ -101,7 +101,13 @@ const widget = require("../miniprogram/frame/widget")
   assert.equal(vertical.length, 60)
   const rgb = vertical[0].color.slice(1).match(/../g).map(hex => parseInt(hex, 16))
   const dither = require("../miniprogram/frame/dither")
-  assert.equal(dither.renderSync([...rgb, 255], 1, 1, 0)[0], 4, "细格应编码为蓝墨而非纸白")
+  assert.equal(dither.renderPureSync([...rgb, 255], 1, 1)[0], 4, "细格应编码为蓝墨而非纸白")
+  const pure = ["#2d2b55", "#f5f5f0", "#ffc906", "#de5240", "#607ecb", "#949e5a"]
+    .map(hex => hex.slice(1).match(/../g).map(value => parseInt(value, 16)))
+  assert.deepEqual(pure.map(rgb => dither.renderPureSync([...rgb, 255], 1, 1)[0]), [0, 1, 2, 3, 4, 5],
+    "组件六色应按设计纯色直接归类")
+  assert.equal(dither.renderSync([148, 158, 90, 255], 1, 1, 0)[0], 2,
+    "照片路径仍使用校色 LUT")
   const old = widget.openMemo({ layout: "grid", title: "原标题", body: "原文" })
   assert.equal(old.body, "原标题\n原文")
   assert.equal(widget.gridTitle("\n  今天的安排  \n第二段"), "今天的安排")

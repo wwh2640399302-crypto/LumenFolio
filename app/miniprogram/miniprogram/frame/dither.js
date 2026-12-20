@@ -8,6 +8,15 @@ const { INK_NAMES, INKS, MIX_TARGETS } = require("./calibration-lut")
 const NEAREST_SAFE_TABLE = require("./nearest-safe-table")
 
 const COLOR_WEIGHTS = [0.3, 0.59, 0.11]
+// 组件与固件缩略图使用同一组设计纯色，不经过照片校色 LUT。
+const PURE_INKS = [
+  [45, 43, 85],
+  [245, 245, 240],
+  [255, 201, 6],
+  [222, 82, 64],
+  [96, 126, 203],
+  [148, 158, 90],
+]
 // Floyd-Steinberg 每个像素都要比较六种墨水。把三通道的加权平方差先算好，
 // 热循环只做查表相加；仍使用原来的浮点权重和比较顺序，结果与逐项计算一致。
 const NEAREST_TABLES = INKS.map((ink) => {
@@ -623,6 +632,32 @@ function nearestPassSync(pixels, width, height) {
   return result
 }
 
+/** 组件专用：按设计纯色就近归类，不套用照片校准 LUT。 */
+function renderPureSync(pixels, width, height) {
+  const source = pixels instanceof Uint8ClampedArray ? pixels : new Uint8ClampedArray(pixels)
+  const result = new Uint8Array(width * height)
+  let dst = 0
+  let src = 0
+  for (let index = 0; index < width * height; index += 1) {
+    const red = source[src]
+    const green = source[src + 1]
+    const blue = source[src + 2]
+    let best = 0
+    let bestDistance = Infinity
+    for (let ink = 0; ink < PURE_INKS.length; ink += 1) {
+      const [r, g, b] = PURE_INKS[ink]
+      const distance = (red - r) * (red - r) + (green - g) * (green - g) + (blue - b) * (blue - b)
+      if (distance < bestDistance) {
+        bestDistance = distance
+        best = ink
+      }
+    }
+    result[dst++] = best
+    src += 4
+  }
+  return result
+}
+
 async function nearestPass(pixels, width, height, onProgress) {
   const result = new Uint8Array(width * height)
   for (let y = 0; y < height; y += 1) {
@@ -807,6 +842,7 @@ function clamp(value) {
 module.exports = {
   render,
   renderSync,
+  renderPureSync,
   preview,
   encode,
   encodeThumbLth2,

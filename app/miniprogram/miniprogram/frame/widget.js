@@ -602,7 +602,7 @@ function encode(model, today = localDay(), legacyMemo = false) {
   const ctx = canvas.getContext("2d")
   paint(ctx, model, today)
   const image = ctx.getImageData(0, 0, 1200, 1600)
-  const frame = dither.encode(dither.renderSync(image.data, 1200, 1600, 0))
+  const frame = dither.encode(dither.renderPureSync(image.data, 1200, 1600))
   if (model.kind === "memo") return memoFrame(frame, model, legacyMemo)
   const metadata = new Uint8Array(textBytes(JSON.stringify(model)))
   if (metadata.length > 4096) throw new Error("组件内容过长")
