@@ -57,6 +57,8 @@ class FrameSession {
     this.lastStatusAt = 0
     this.statusError = false
     this.statusPending = null
+    this.onRequestOutcome = null
+    this.wifiOrigin = link.kind === "wifi" ? "manual" : ""
     this.wifiWarmState = link.kind === "wifi" ? "ready" : "idle"
     this.lanAddress = link.kind === "wifi" ? link.host : ""
     this.closed = false
@@ -308,8 +310,19 @@ class FrameSession {
     return this.link.close()
   }
 
+  reportRequestOutcome(ok, error) {
+    if (this.closed || typeof this.onRequestOutcome !== "function") return
+    try { this.onRequestOutcome(Boolean(ok), error || null) } catch {}
+  }
+
   async status(timeout) {
-    const response = await this.link.request("GET", "/ota/status", { timeout })
+    let response
+    try {
+      response = await this.link.request("GET", "/ota/status", { timeout })
+    } catch (error) {
+      this.reportRequestOutcome(false, error)
+      throw error
+    }
     if (response.status < 200 || response.status >= 300) throw fail(response.status, response.body, "读不到相框状态")
     const status = json(response.body)
     const reported = parseMac(status.id)
@@ -319,6 +332,7 @@ class FrameSession {
     }
     if (this.identity && reported && this.identity !== reported) throw new Error("相框地址已变化，请重新连接")
     this.identity = reported
+    this.reportRequestOutcome(true)
     return this.recordStatus({ ...status, summary: formatStatus(status), identity: reported })
   }
 
@@ -588,7 +602,14 @@ class FrameSession {
   }
 
   async readStorage() {
-    const response = await this.link.request("GET", "/frames/storage")
+    let response
+    try {
+      response = await this.link.request("GET", "/frames/storage")
+    } catch (error) {
+      this.reportRequestOutcome(false, error)
+      throw error
+    }
+    this.reportRequestOutcome(true)
     if (response.status === 404) throw new Error("相框固件暂不支持读取容量")
     if (response.status !== 200) throw fail(response.status, response.body)
     const usage = json(response.body)
@@ -645,7 +666,14 @@ class FrameSession {
       query.limit = "32"
       if (after) query.after = after
     }
-    const response = await this.link.request("GET", "/frames", { query })
+    let response
+    try {
+      response = await this.link.request("GET", "/frames", { query })
+    } catch (error) {
+      this.reportRequestOutcome(false, error)
+      throw error
+    }
+    this.reportRequestOutcome(true)
     if (response.status === 404) throw new Error("相框固件暂不支持浏览图片，请更新固件")
     if (response.status !== 200) throw fail(response.status, response.body)
     const page = json(response.body)
@@ -665,7 +693,11 @@ class FrameSession {
       try {
         response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 15000, signal })
       } catch (error) {
-        if (error.cancelled || this.closed || transport !== this.lanSession) throw error
+        if (error.cancelled || this.closed) throw error
+        if (transport !== this.lanSession) {
+          this.reportRequestOutcome(false, error)
+          throw error
+        }
         this.lanSession = null
         this.lastLanOkAt = 0
         this.setWifiWarmState("idle")
@@ -673,6 +705,7 @@ class FrameSession {
         response = await transport.link.request("GET", "/frame/thumb", { query, timeout: 15000, signal })
       }
       this.lastLanOkAt = Date.now()
+      this.reportRequestOutcome(true)
       if (response.status !== 200) throw fail(response.status, response.body, "这张图片暂时没有缩略图")
       return {
         data: response.body,

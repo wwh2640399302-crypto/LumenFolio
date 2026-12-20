@@ -2,6 +2,7 @@ const live = require("../../frame/live")
 const { durationLabel, chooseDuration } = require("../../frame/duration")
 const { MAX_THUMB_CACHE, cacheThumbnail, bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
+const connector = require("../../frame/connector")
 const { normalizeFrameName, isProtectedFrameName, frameNameError } = require("../../frame/protocol")
 const { userMessage } = require("../../frame/errors")
 
@@ -19,6 +20,8 @@ function clockText(minute) {
 Page({
   data: {
     connected: false,
+    connBusy: false,
+    hasHistory: false,
     source: "sd",
     pictures: [],
     next: "",
@@ -31,6 +34,7 @@ Page({
     preview: "",
     previewLoading: false,
     previewError: "",
+    previewCanRetry: false,
     busy: false,
     orderBusy: false,
     renameOpen: false,
@@ -55,6 +59,14 @@ Page({
           if (session !== this.cachedSession) this.showSession(session)
         })
       }
+      if (!this.unsubscribeConn && typeof connector.subscribe === "function") {
+        this.unsubscribeConn = connector.subscribe((conn) => {
+          if (this.pageHidden) return
+          this.setData({ connBusy: Boolean(conn.connecting), hasHistory: Boolean(conn.hasHistory) })
+        })
+      }
+      const conn = typeof connector.getState === "function" ? connector.getState() : { connecting: false, hasHistory: false }
+      this.setData({ connBusy: Boolean(conn.connecting), hasHistory: Boolean(conn.hasHistory) })
       const session = workspace.current()
       const previousSession = this.cachedSession
       const checkGeneration = Boolean(session && previousSession === session &&
@@ -368,7 +380,20 @@ Page({
         } catch (error) {
           if (error.cancelled) break
           console.warn("[thumb] prefetch", item.id, error.message)
-          if (!error.status || error.status >= 500) break
+          if (!error.status) {
+            if (typeof connector.noteRequestFailure === "function") connector.noteRequestFailure(session, error)
+            const msg = connector.classifyConnectionError(error, {
+              kind: session.link && session.link.kind,
+              phase: connector.getState().phase,
+            }).message
+            if (this.data.selected === item.id && !this.data.preview) {
+              this.setData({ previewLoading: false, previewError: msg, previewCanRetry: true })
+            } else if (!this.data.error) {
+              this.setData({ error: msg })
+            }
+            break
+          }
+          if (error.status >= 500) break
         } finally {
           this.prefetchSignal = null
         }
@@ -376,6 +401,56 @@ Page({
     } finally {
       this.prefetchRunning = false
     }
+  },
+
+  async reconnectInPlace(targetId = "") {
+    const id = typeof targetId === "string" ? targetId : ""
+    if (typeof connector.reconnect !== "function") return this.goConnect()
+    const conn = connector.getState()
+    if (!conn.hasHistory) return this.goConnect()
+    if (conn.phase === "bt_off") {
+      wx.showToast({ title: "请先打开手机蓝牙，开启后将自动重连", icon: "none" })
+      return
+    }
+    this.setData({ connBusy: true, error: "" })
+    try {
+      const ok = await connector.reconnect("gallery-retry")
+      if (this.pageHidden) return
+      if (!ok) {
+        const next = connector.getState()
+        const msg = next.errorMessage || "未联系到相框，请短按相框按键唤醒后重试"
+        this.setData({
+          error: msg,
+          ...(id && this.data.selected === id ? { previewLoading: false, previewError: msg, previewCanRetry: true } : {}),
+        })
+        wx.showToast({ title: msg, icon: "none", duration: 2400 })
+        return
+      }
+      wx.showToast({ title: "相框已连接", icon: "none" })
+      const session = workspace.current()
+      if (session) {
+        if (id) this.retryOpenById(id)
+        else await this.refresh(false, true)
+      }
+    } finally {
+      if (!this.pageHidden) this.setData({ connBusy: false })
+    }
+  },
+
+  retryOpenById(id) {
+    if (!id) return
+    this.setData({ selected: "", preview: "", previewLoading: false, previewError: "", previewCanRetry: false })
+    this.openPicture({ currentTarget: { dataset: { id } } })
+  },
+
+  retrySelectedPreview() {
+    const id = this.data.selected
+    if (!id) return
+    if (!workspace.current()) {
+      this.reconnectInPlace(id)
+      return
+    }
+    this.retryOpenById(id)
   },
 
   goConnect() {
@@ -405,6 +480,10 @@ Page({
     if (this.unsubscribe) {
       this.unsubscribe()
       this.unsubscribe = null
+    }
+    if (this.unsubscribeConn) {
+      this.unsubscribeConn()
+      this.unsubscribeConn = null
     }
   },
 
@@ -675,7 +754,11 @@ Page({
     } catch (error) {
       if (this.loadingSession !== session || this.refreshPending !== refreshKey) return
       this.listFailed = true
-      this.setData({ error: userMessage(error, "读取图库失败，请检查相框连接后重试。") })
+      const netErr = typeof connector.isNetworkOrTimeoutError === "function" && connector.isNetworkOrTimeoutError(error)
+      const msg = netErr && typeof connector.classifyConnectionError === "function"
+        ? connector.classifyConnectionError(error, { kind: session.link && session.link.kind, phase: connector.getState().phase }).message
+        : userMessage(error, "读取图库失败，请检查相框连接后重试。")
+      this.setData({ error: msg })
     } finally {
       const shouldForceRefresh = this.storageRefreshPending &&
         this.loadingSession === session && this.refreshPending === refreshKey
@@ -795,7 +878,7 @@ Page({
     const hitPath = cached()
     this.previewStartAt = Date.now()
     this.previewRetried = false
-    this.setData({ selected: id, rule: picture.rule, preview: hitPath || "", previewLoading: !hitPath, previewError: "", error: "" })
+    this.setData({ selected: id, rule: picture.rule, preview: hitPath || "", previewLoading: !hitPath, previewError: "", previewCanRetry: false, error: "" })
     if (hitPath) {
       this.thumbCache.delete(key)
       this.thumbCache.set(key, hitPath)
@@ -805,7 +888,15 @@ Page({
       return
     }
     if (!session || this.data.snapshot || this.data.diskBusy) {
-      this.setData({ previewLoading: false, previewError: "这张照片尚未缓存，连接并同步后可查看。" })
+      const conn = typeof connector.getState === "function" ? connector.getState() : {}
+      const reason = !session && conn.errorMessage
+        ? conn.errorMessage
+        : "这张照片尚未缓存，连接并同步后可查看。"
+      this.setData({
+        previewLoading: false,
+        previewError: reason,
+        previewCanRetry: Boolean(!this.data.diskBusy && !session && conn.hasHistory),
+      })
       return
     }
     try {
@@ -820,14 +911,29 @@ Page({
       const path = cached() || await this.fetchThumb(session, picture, signal)
       if (!current() || !path) return
       this.thumbPath = path
-      this.setData({ preview: path, previewLoading: false })
+      this.setData({ preview: path, previewLoading: false, previewCanRetry: false })
     } catch (error) {
-      if (current()) {
-        this.setData({
-          preview: "",
-          previewLoading: false,
-          previewError: userMessage(error, "预览加载失败，请检查相框连接后重试。"),
-        })
+      const wasActive = current()
+      if (wasActive) {
+        const netErr = typeof connector.isNetworkOrTimeoutError === "function" && connector.isNetworkOrTimeoutError(error)
+        const beforeConn = typeof connector.getState === "function" ? connector.getState() : {}
+        const msg = netErr && typeof connector.classifyConnectionError === "function"
+          ? connector.classifyConnectionError(error, { kind: session.link && session.link.kind, phase: beforeConn.phase }).message
+          : userMessage(error, "预览加载失败，请检查相框连接后重试。")
+        if (typeof connector.noteRequestFailure === "function") connector.noteRequestFailure(session, error)
+        const afterConn = typeof connector.getState === "function" ? connector.getState() : {}
+        const lostSession = !workspace.current()
+        // 如果本次失败触发了死会话快退（workspace.current() 变为 null），仍保留可读错误与原地重连按钮。
+        if (!this.pageHidden && (current() || lostSession)) {
+          this.setData({
+            selected: id,
+            rule: picture.rule,
+            preview: "",
+            previewLoading: false,
+            previewError: afterConn.errorMessage || msg,
+            previewCanRetry: Boolean(netErr || afterConn.phase === "wifi_degraded" || lostSession),
+          })
+        }
       }
     } finally {
       if (current()) this.prefetchThumbs()

@@ -5,9 +5,11 @@ const { watchFrames } = require("../../frame/link")
 const workspace = require("../../frame/workspace")
 const { wifiSummary, wifiBrief, wifiFailure, validationError, pollWifi } = require("../../frame/wifi")
 const { userMessage } = require("../../frame/errors")
+const connector = require("../../frame/connector")
 
 /** 连续建连失败达到该次数后停止自动重连，等待用户主动重试。 */
 const CONNECT_FAILURE_LIMIT = 3
+const hasGlobalConnector = () => typeof workspace.attachConnector === "function"
 const COVER_COLORS = [
   { name: "薄荷绿", tone: "tone-mint" },
   { name: "晴空蓝", tone: "tone-blue" },
@@ -154,19 +156,72 @@ Page({
     // 回到连接页视为一次新的尝试：蓝牙关掉再打开后要能重新连上。
     this.connectFailures = 0
     if (currentKind === "bluetooth") this.loadDeviceWifi()
-    if (!current && !this.attempt && wx.getStorageSync("lastFrame")) this.quickConnect()
-    else if (this.attempt && !current) {
+    if (!current && !this.attempt && wx.getStorageSync("lastFrame")) {
+      if (hasGlobalConnector()) {
+        const state = connector.getState()
+        if (state.phase === "offline" && !state.errorCode) this.quickConnect("launch")
+        else if (state.phase === "connecting") {
+          this.setData({ busy: true, message: "正在连接…" })
+          this.armBusyWatchdog()
+        } else if (state.errorMessage) {
+          this.setData({ error: state.errorMessage, message: "" })
+        }
+      } else {
+        this.quickConnect()
+      }
+    } else if (this.attempt && !current) {
       this.setData({ busy: true, message: "正在连接…" })
       this.armBusyWatchdog()
     }
   },
 
-  /** 同一台相框先尝试已绑定的系统设备，失败后再验证上次的局域网地址。 */
-  async quickConnect() {
+  /** 同一台相框优先走全局单飞连接器，避免多页面并发重连或静默卡在纯 Wi-Fi。 */
+  async quickConnect(reason = "manual") {
     if (this.data.busy) return
     clearTimeout(this.reconnectTimer)
     this.reconnectTimer = null
     this.manualDisconnect = false
+    if (hasGlobalConnector()) {
+      const attempt = this.attempt = {}
+      this.stopWatch()
+      this.setData({ busy: true, error: "", message: "正在连接…" })
+      this.armBusyWatchdog()
+      try {
+        const ok = await connector.reconnect(reason)
+        if (this.hidden || attempt !== this.attempt) return
+        if (ok) {
+          const next = workspace.current()
+          this.setData({
+            connected: Boolean(next),
+            busy: false,
+            currentKind: next ? next.link.kind : "",
+            currentLabel: next ? next.label() : "",
+            step: "",
+            message: "",
+            error: "",
+          })
+          if (next && next.link.kind === "bluetooth") this.loadDeviceWifi()
+          wx.showToast({ title: "相框已连接" })
+          return
+        }
+        const state = connector.getState()
+        this.setData({
+          connected: false,
+          currentKind: "",
+          step: state.phase === "bt_off" ? "" : "bluetooth",
+          message: state.errorMessage || "",
+          error: state.errorMessage || "",
+        })
+      } finally {
+        if (attempt === this.attempt) {
+          this.attempt = null
+          this.setData({ busy: false })
+        }
+      }
+      const nextState = connector.getState()
+      if (nextState.phase !== "bt_off" && this.data.step === "bluetooth") this.refresh()
+      return
+    }
     const attempt = this.attempt = {}
     this.stopWatch()
     this.setData({ busy: true, error: "", message: "正在连接…" })
@@ -563,8 +618,9 @@ Page({
     }, 35000)
   },
 
-  /** 意外断联后有限次自动重连；用户主动离线或页面隐藏时不打扰。 */
+  /** 意外断联后由全局连接器负责指数退避，连接页不再另起重复定时器。 */
   scheduleReconnect() {
+    if (hasGlobalConnector()) return
     if (this.hidden || this.manualDisconnect || !wx.getStorageSync("lastFrame")) return
     if (!this.shouldRetryConnect()) return
     clearTimeout(this.reconnectTimer)
@@ -591,7 +647,8 @@ Page({
     this.reconnectTimer = null
     this.attempt = null
     this.stopWatch()
-    workspace.open(null)
+    if (hasGlobalConnector()) connector.setManualOffline(true)
+    else workspace.open(null)
     wx.switchTab({ url: "/pages/compose/index" })
   },
 
@@ -654,15 +711,5 @@ Page({
 })
 
 function bluetoothError(error) {
-  const message = error.errMsg || error.message || ""
-  if (/Unreachable|Could not (read|write) characteristic|Could not pair/i.test(message)) {
-    return "蓝牙通道不可用。若刚恢复出厂，请先在系统蓝牙中移除旧相框设备，再长按重刷键 2 秒并重新查找。"
-  }
-  if (message.includes("auth deny") || message.includes("authorize")) return "请允许使用蓝牙后再查找相框"
-  if (message.includes("location")) return "请打开定位后再查找相框"
-  if (error.errCode === 10001 || message.includes("not available")) return "请先打开手机蓝牙"
-  if (error.errCode === 10002 || /timeout|超时|未发现/.test(message)) {
-    return "请靠近相框，短按按键唤醒后重试。首次配对请长按重刷键 2 秒。"
-  }
-  return userMessage(error, "未找到相框，请确认供电和手机蓝牙后重试。")
+  return connector.classifyConnectionError(error).message
 }

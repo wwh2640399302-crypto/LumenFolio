@@ -1,7 +1,9 @@
 const { loadThumbIndex, coverEntries } = require("./frame/thumb")
+const connector = require("./frame/connector")
 
 App({
   onLaunch() {
+    connector.start()
     // 保留持久索引引用的预览，仅回收上次退出或淘汰时留下的孤立文件。
     const fs = wx.getFileSystemManager()
     const root = wx.env.USER_DATA_PATH
@@ -23,5 +25,9 @@ App({
       },
       fail: () => {},
     })
+  },
+  onShow() {
+    connector.start()
+    connector.onAppShow()
   },
 })

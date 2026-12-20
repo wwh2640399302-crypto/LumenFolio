@@ -4,6 +4,11 @@ const { updateInfo } = require("./firmware")
 let session = null
 let badgeVisible = false
 const listeners = new Set()
+let connectorHook = null
+
+function attachConnector(hook) {
+  connectorHook = hook || null
+}
 
 function notify() {
   const show = !!updateInfo(session?.lastStatus).available
@@ -48,6 +53,9 @@ function open(next) {
     wx.setStorageSync("lastFrame", { identity: next.identity, deviceId, name: deviceName })
   }
   notify()
+  if (connectorHook && typeof connectorHook.onSessionChanged === "function") {
+    try { connectorHook.onSessionChanged(session) } catch {}
+  }
 }
 
 function current() {
@@ -58,6 +66,9 @@ function close() {
   if (session) session.close()
   session = null
   notify()
+  if (connectorHook && typeof connectorHook.onSessionChanged === "function") {
+    try { connectorHook.onSessionChanged(null) } catch {}
+  }
 }
 
-module.exports = { open, current, close, subscribe, notify }
+module.exports = { open, current, close, subscribe, notify, attachConnector }

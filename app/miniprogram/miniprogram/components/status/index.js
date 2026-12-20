@@ -1,4 +1,5 @@
 const workspace = require("../../frame/workspace")
+const connector = require("../../frame/connector")
 const { formatBattery, formatEnvironment } = require("../../frame/protocol")
 
 Component({
@@ -11,6 +12,7 @@ Component({
     state: "offline",
     refreshing: false,
     connectionText: "未连接",
+    hintText: "",
     batteryText: "",
     environmentText: "",
   },
@@ -20,6 +22,11 @@ Component({
       this.visible = true
       if (!this.unsubscribe) {
         this.unsubscribe = workspace.subscribe(() => {
+          if (this.visible) this.syncFromSession()
+        })
+      }
+      if (!this.unsubscribeConn) {
+        this.unsubscribeConn = connector.subscribe(() => {
           if (this.visible) this.syncFromSession()
         })
       }
@@ -33,6 +40,10 @@ Component({
         this.unsubscribe()
         this.unsubscribe = null
       }
+      if (this.unsubscribeConn) {
+        this.unsubscribeConn()
+        this.unsubscribeConn = null
+      }
       this.stop()
     },
   },
@@ -44,6 +55,10 @@ Component({
       if (this.unsubscribe) {
         this.unsubscribe()
         this.unsubscribe = null
+      }
+      if (this.unsubscribeConn) {
+        this.unsubscribeConn()
+        this.unsubscribeConn = null
       }
       this.stop()
     },
@@ -75,9 +90,10 @@ Component({
       this.stop()
       const generation = this.pollGeneration || 0
       const session = workspace.current()
+      if (!session) return
       const interval = this.pollIntervalMs()
-      const age = session && session.lastStatusAt ? Date.now() - session.lastStatusAt : Infinity
-      if (session && age < interval) {
+      const age = session.lastStatusAt ? Date.now() - session.lastStatusAt : Infinity
+      if (age < interval) {
         this.scheduleNext(interval - age)
         return
       }
@@ -100,8 +116,52 @@ Component({
       this.observed = null
     },
 
+    describeState(session, conn) {
+      if (!session) {
+        if (conn.phase === "connecting") {
+          return { connected: false, state: "refreshing", text: "正在连接…", hint: "正在唤醒并探测相框" }
+        }
+        if (conn.phase === "bt_off") {
+          return { connected: false, state: "error", text: "蓝牙已关闭", hint: "打开手机蓝牙后自动重连" }
+        }
+        if (conn.phase === "paused") {
+          return { connected: false, state: "error", text: "未连接 · 点按重试", hint: conn.errorMessage || "短按相框按键唤醒后重试" }
+        }
+        if (conn.phase === "manual_offline") {
+          return { connected: false, state: "offline", text: "离线模式", hint: conn.hasHistory ? "点按重新连接相框" : "" }
+        }
+        return {
+          connected: false,
+          state: conn.errorMessage ? "error" : "offline",
+          text: conn.hasHistory ? "未连接 · 点按重连" : "未连接",
+          hint: conn.errorMessage || "",
+        }
+      }
+
+      if (conn.phase === "wifi_degraded") {
+        const btOff = !conn.btAvailable
+        return {
+          connected: true,
+          state: session.statusError ? "error" : "degraded",
+          text: btOff ? "仅 Wi-Fi（蓝牙已关）" : "仅 Wi-Fi（降级）",
+          hint: btOff ? "打开蓝牙自动切回" : "点按尝试切回蓝牙",
+        }
+      }
+
+      const kind = session.activeKind() === "bluetooth" ? "蓝牙" : "Wi-Fi"
+      const linkDown = session.link.kind === "bluetooth" && session.link.connected === false
+      const hasError = Boolean(session.statusError || linkDown)
+      return {
+        connected: !linkDown,
+        state: hasError ? "error" : "online",
+        text: hasError ? `${kind}异常` : `${kind}已连接`,
+        hint: hasError ? "点按刷新或重连" : "",
+      }
+    },
+
     syncFromSession() {
       const session = workspace.current()
+      const conn = connector.getState()
       if (this.observed !== session) {
         this.detachHints()
         if (session) {
@@ -124,34 +184,73 @@ Component({
           session.onStatusHint = this.hint
         }
       }
-      if (!session) {
-        this.setData({
-          connected: false,
-          state: "offline",
-          refreshing: false,
-          connectionText: "未连接",
-          batteryText: "",
-          environmentText: "",
-        })
-        return
-      }
-      const kind = session.activeKind() === "bluetooth" ? "蓝牙" : "Wi-Fi"
-      const last = session.lastStatus
-      const linkDown = session.link.kind === "bluetooth" && session.link.connected === false
-      const hasError = Boolean(session.statusError || linkDown)
+      const view = this.describeState(session, conn)
+      const last = session ? session.lastStatus : null
       this.setData({
-        connected: !linkDown,
-        state: hasError ? "error" : "online",
-        connectionText: hasError ? `${kind}异常` : `${kind}已连接`,
-        batteryText: formatBattery(last, true),
-        environmentText: last ? formatEnvironment(last) : "",
+        connected: view.connected,
+        state: view.state,
+        refreshing: conn.phase === "connecting" || Boolean(this.data.refreshing && view.connected),
+        connectionText: view.text,
+        hintText: view.hint,
+        batteryText: session ? formatBattery(last, true) : "",
+        environmentText: session && last ? formatEnvironment(last) : "",
       })
     },
 
-    tapStatus() {
+    async tapStatus() {
       const session = workspace.current()
+      const conn = connector.getState()
       if (!session) {
-        wx.showToast({ title: "尚未连接相框", icon: "none" })
+        if (conn.phase === "connecting") {
+          wx.showToast({ title: "正在连接相框…", icon: "none" })
+          return
+        }
+        if (conn.phase === "bt_off") {
+          wx.showToast({ title: "请先打开手机蓝牙，开启后将自动重连", icon: "none" })
+          return
+        }
+        if (!conn.hasHistory) {
+          wx.switchTab({ url: "/pages/connect/index" })
+          return
+        }
+        this.setData({ refreshing: true })
+        try {
+          const ok = await connector.reconnect("status-tap")
+          if (!this.visible) return
+          if (ok) {
+            this.syncFromSession()
+            this.start()
+            wx.showToast({ title: "相框已连接", icon: "none" })
+          } else {
+            const next = connector.getState()
+            wx.showToast({ title: next.errorMessage || "未联系到相框，请短按按键唤醒", icon: "none", duration: 2600 })
+          }
+        } finally {
+          if (this.visible) {
+            this.setData({ refreshing: false })
+            this.syncFromSession()
+          }
+        }
+        return
+      }
+      if (conn.phase === "wifi_degraded") {
+        if (!conn.btAvailable) {
+          wx.showToast({ title: "手机蓝牙已关闭，当前仅局域网连接", icon: "none" })
+          this.refresh(true)
+          return
+        }
+        this.setData({ refreshing: true })
+        try {
+          const upgraded = await connector.tryUpgradeToBle("status-tap")
+          if (!this.visible) return
+          if (upgraded) {
+            wx.showToast({ title: "已切回蓝牙连接", icon: "none" })
+            return
+          }
+          await this.refresh(true)
+        } finally {
+          if (this.visible) this.setData({ refreshing: false })
+        }
         return
       }
       this.refresh(true)
@@ -182,7 +281,10 @@ Component({
       } catch (error) {
         if (!this.visible || workspace.current() !== session) return
         this.syncFromSession()
-        if (manual) wx.showToast({ title: "刷新失败，请稍后重试", icon: "none" })
+        if (manual) {
+          const next = connector.getState()
+          wx.showToast({ title: next.errorMessage || "刷新失败，请稍后重试", icon: "none", duration: 2400 })
+        }
       } finally {
         this.polling = false
         if (this.visible && this.data.refreshing) this.setData({ refreshing: false })

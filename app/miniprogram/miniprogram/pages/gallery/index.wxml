@@ -11,15 +11,15 @@
 
   <view class="panel-card empty-card" wx:if="{{!connected && !snapshot}}">
     <view class="line-icon icon-sparkles"></view>
-    <view class="heading">尚未连接相框</view>
-    <view class="muted">先通过 Wi-Fi 或蓝牙连接相框，即可查看 SD 卡容量与设备画面。</view>
-    <button class="primary" bindtap="goConnect">前往连接相框</button>
+    <view class="heading">{{connBusy ? '正在重连相框…' : '尚未连接相框'}}</view>
+    <view class="muted">先通过蓝牙或 Wi-Fi 连接相框，即可查看 SD 卡容量与设备画面。</view>
+    <button class="primary" bindtap="reconnectInPlace" disabled="{{connBusy}}">{{connBusy ? '正在重连…' : (hasHistory ? '立即重连' : '前往连接相框')}}</button>
   </view>
 
   <block wx:if="{{connected || snapshot}}">
   <view wx:if="{{snapshot && !diskBusy && !busy}}" class="row-between">
     <view class="muted">{{connected ? '正在显示上次同步的内容' : '上次同步 · ' + snapshotTime}}</view>
-    <button wx:if="{{!connected}}" class="pill-action mint" bindtap="goConnect">连接相框</button>
+    <button wx:if="{{!connected}}" class="pill-action mint" bindtap="reconnectInPlace" disabled="{{connBusy}}">{{connBusy ? '重连中…' : (hasHistory ? '立即重连' : '连接相框')}}</button>
   </view>
   <view class="task-bar tone-yellow">
     <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
@@ -99,6 +99,7 @@
           <view wx:elif="{{previewError}}" class="preview-placeholder">
             <view class="line-icon icon-close"></view>
             <view class="preview-placeholder-text">{{previewError}}</view>
+            <button wx:if="{{previewCanRetry}}" class="pill-action mint" catchtap="retrySelectedPreview" disabled="{{connBusy}}">{{connBusy ? '正在重连…' : '重连并加载'}}</button>
           </view>
           <view wx:else class="preview-placeholder">
             <view class="line-icon icon-crop"></view>

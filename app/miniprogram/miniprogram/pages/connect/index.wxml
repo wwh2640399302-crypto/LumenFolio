@@ -1,5 +1,6 @@
 <view class="page stack">
   <status-info />
+  <view class="error-banner" wx:if="{{!connected && error && !step}}">{{error}}</view>
 
   <view class="hero-header">
     <view class="grow">

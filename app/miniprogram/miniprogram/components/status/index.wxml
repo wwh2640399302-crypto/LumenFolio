@@ -8,7 +8,8 @@
       <text class="status-connection">{{connectionText}}</text>
       <text class="status-battery" wx:if="{{batteryText}}">{{batteryText}}</text>
     </view>
-    <view class="status-environment" wx:if="{{showEnvironment && connected && environmentText}}">
+    <view class="status-hint" wx:if="{{hintText}}">{{hintText}}</view>
+    <view class="status-environment" wx:elif="{{showEnvironment && connected && environmentText}}">
       {{environmentText}}
     </view>
   </view>
