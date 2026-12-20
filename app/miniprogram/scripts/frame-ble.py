@@ -2,6 +2,7 @@
 import asyncio
 import json
 import secrets
+import socket
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -274,7 +275,7 @@ class FrameBridge:
             if action == '/scan':
                 return await self.scan()
             if action == '/connect':
-                return await self.connect(data.decode('ascii').lower())
+                return await asyncio.wait_for(self.connect(data.decode('ascii').lower()), timeout=22)
             if not self.session or session != self.session or not self.client.is_connected:
                 raise ValueError('蓝牙连接已断开，请重新连接')
             if action == '/close':
@@ -349,11 +350,21 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
 
 
+class BridgeServer(ThreadingHTTPServer):
+    """Windows 禁止两个桥复用同一端口，避免连接与读写落到不同 GATT 会话。"""
+    allow_reuse_address = False
+
+    def server_bind(self):
+        if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 async def main():
     global loop, bridge
     loop = asyncio.get_running_loop()
     bridge = FrameBridge()
-    with ThreadingHTTPServer((HOST, PORT), Handler) as server:
+    with BridgeServer((HOST, PORT), Handler) as server:
         print(f'Windows BLE bridge on {HOST}:{PORT}', flush=True)
         worker = loop.run_in_executor(None, server.serve_forever)
         try:

@@ -233,8 +233,8 @@ async function acquireBridgeSlot(deviceId) {
         delay(1000),
       ])
     }
-    // 建连必须有独立上限；默认 38 秒是给大包传输的，不能拿来卡住自动重连。
-    const info = await gattRequest("connect", "", textBytes(deviceId), 8000)
+    // Windows 桥含 10 秒扫描与 GATT 建连，给桥端 22 秒上限留出断开清理时间。
+    const info = await gattRequest("connect", "", textBytes(deviceId), 26000)
     const slot = { session: info.session, mtu: info.mtu, statusNotify: info.statusNotify, links: new Set(), misses: 0 }
     bridgeSlots.set(key, slot)
     if (info.canCheckConnection) watchBridgeSlot(key, slot)
