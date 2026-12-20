@@ -26,6 +26,9 @@
     <view class="task-content">
       <view class="task-meta">SD 存储卡</view>
       <view class="storage-usage">{{snapshot ? '本地预览' : (sd || (error ? '读取失败' : '读取中…'))}}</view>
+      <view class="loading-bar-shell section-loading" wx:if="{{!snapshot && !sd && !error && busy}}">
+        <view class="loading-bar-track"><view class="loading-bar-fill"></view></view>
+      </view>
     </view>
     <button wx:if="{{connected}}" aria-label="刷新图库" class="icon-circle-btn" bindtap="reload" disabled="{{busy || orderBusy || diskBusy || cardMissing}}">
       <view class="line-icon sm icon-refresh"></view>
@@ -40,6 +43,7 @@
         <view class="loading-bar-track"><view class="loading-bar-fill"></view></view>
       </view>
       <view class="section-hint" wx:elif="{{pictures.length > 1 && !snapshot && !next && pictures[1].enabled !== false}}">长按右侧排序</view>
+      <view class="section-hint" wx:elif="{{pictures.length > 1 && !snapshot && next}}">加载全部后可排序</view>
     </view>
   </view>
 
@@ -67,7 +71,7 @@
           <view class="task-title">{{item.title || item.name}}</view>
         </view>
         <view
-          wx:if="{{!snapshot && !next && item.enabled !== false && pictures[1].enabled !== false}}" class="drag-handle {{draggingIndex === index ? 'active' : (dragPressedIndex === index ? 'pressed' : '')}}"
+          wx:if="{{pictures.length > 1 && !snapshot && !next && item.enabled !== false && pictures[1].enabled !== false}}" class="drag-handle {{draggingIndex === index ? 'active' : (dragPressedIndex === index ? 'pressed' : '')}}"
           data-index="{{index}}"
           data-id="{{item.id}}"
           catchtap="noop"
@@ -137,12 +141,13 @@
           <view class="error-banner" wx:if="{{scheduleError}}">{{scheduleError}}</view>
         </block>
         <view class="field-group" wx:if="{{!snapshot && item.removable}}">
-          <view class="field-label">重命名</view>
-          <view class="field capsule-field row-between rename-row {{item.removable && !busy && !orderBusy && !renameBusy && !diskBusy && !liveBusy ? '' : 'rename-disabled'}}" bindtap="{{item.removable ? 'openRename' : ''}}">
+          <view class="field-label">名称</view>
+          <view class="row-value-link rename-row {{item.removable && !busy && !orderBusy && !renameBusy && !diskBusy && !liveBusy ? '' : 'is-disabled'}}" bindtap="{{item.removable ? 'openRename' : ''}}">
             <view class="capsule-value">{{item.name || item.id}}</view>
-            <view class="muted">修改</view>
+            <view class="row-value-action">重命名 ›</view>
           </view>
         </view>
+        <view class="loading-bar-shell" wx:if="{{renameBusy}}"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
         <view class="lock-reason" wx:if="{{!snapshot && item.removable && renameBusy}}">
           正在保存名称，请稍候
         </view>

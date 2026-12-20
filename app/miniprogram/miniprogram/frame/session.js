@@ -1,3 +1,4 @@
+const { createUploadProgress } = require("./progress")
 const { diskBusy } = require("./live")
 /** 相框会话上的取景、图库和固件操作。页面不拼 HTTP。 */
 
@@ -536,6 +537,25 @@ class FrameSession {
     return json(response.body)
   }
 
+  /** 通过 BLE 断开并清除相框保存的 Wi-Fi 凭据。 */
+  async forgetWifi() {
+    if (this.link.kind !== "bluetooth") throw new Error("只能通过蓝牙断开相框 Wi-Fi")
+    const response = await this.link.request("POST", "/wifi", {
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Lumen-BLE": "1" },
+      body: textBytes("action=forget"),
+    })
+    if (response.status === 400 || response.status === 404) {
+      throw new Error("请先升级相框固件以支持断开并忘记网络")
+    }
+    if (response.status === 403) throw new Error("只能通过蓝牙断开相框 Wi-Fi")
+    if (response.status === 409) throw fail(response.status, response.body, "正在恢复出厂，请稍后重试")
+    if (response.status !== 200) throw fail(response.status, response.body, "断开相框 Wi-Fi 失败")
+    this.lanSession = null
+    this.lastLanOkAt = 0
+    this.setWifiWarmState("idle")
+    return json(response.body)
+  }
+
   /** GET 读取全局设置，POST 可提交全局规则、单张规则或自定义播放顺序。 */
   requireStorage() {
     if (diskBusy(this.lastStatus)) throw new Error("请先在电脑上安全弹出相框磁盘")
@@ -1052,13 +1072,14 @@ class FrameSession {
     }
     if (before.capacity && image.byteLength > before.capacity) throw new Error("固件超出升级分区容量")
     progress(`正在上传固件 ${firmware.version}…`)
+    const track = createUploadProgress("正在上传固件")
     // 重启可能先于上传回执到达。只按原先读到的目标分区查询，绝不重复 POST。
     let uploadError
     const response = await this.link.request("POST", "/ota", {
       body: image,
       timeout: 300000,
       onUpload: (sent, total) => {
-        if (total > 0) progress(`正在上传 ${Math.min(100, Math.floor(sent * 100 / total))}%`)
+        if (total > 0) progress(track(sent, total, "等待相框校验").text)
       },
     }).catch(error => {
       if (!before.update_partition || owner.closed) throw error

@@ -7,6 +7,7 @@ const location = require("../../frame/location")
 const cityLabels = require("../../frame/city-label")
 const { readWidgets, saveWidgets } = require("../../frame/gallery-cache")
 const { userMessage } = require("../../frame/errors")
+const { createUploadProgress } = require("../../frame/progress")
 
 const types = [
   { kind: "weather", name: "天气", hint: "实时天气与预报", tone: "tone-blue", icon: "icon-weather" },
@@ -51,7 +52,7 @@ function initialData() {
     alignments: [{ id: "left", name: "左对齐" }, { id: "center", name: "居中" }, { id: "right", name: "右对齐" }],
     memoLayouts: widget.MEMO_LAYOUTS, memoColors: widget.MEMO_COLORS, ...widget.memoDraft(), tasks: [],
     types, heading: "组件", kind: "", items: [], itemsLoading: false, busy: false, connected: false,
-    title: "", body: "", date: "", dateRelation: "", editing: "", editingRule: null, error: "", progress: "",
+    title: "", body: "", date: "", dateRelation: "", editing: "", editingRule: null, error: "", progress: "", uploadPercent: -1,
     playlist: null, playlistBusy: false, playlistError: "", weatherBusy: false,
     weatherError: "", weatherLabel: "", editingPlace: false, locating: false,
     cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1, searchingCity: false,
@@ -607,16 +608,21 @@ Page({
     const id = previousEditing || (model.kind === "calendar" ? "LF-calendar.bin" : `LF-${model.kind}-${Date.now()}.bin`)
     this.buffer = null
     const signal = this.saveSignal = { aborted: false }
-    this.setData({ busy: true, progress: "正在生成六色画面…", error: "" })
+    this.setData({ busy: true, progress: "正在生成六色画面…", uploadPercent: 0, error: "" })
     try {
       await new Promise((resolve) => wx.nextTick(resolve))
       if (session !== this.pageSession || signal.aborted) return
       const legacyMemo = model.kind === "memo" && !(Number(session.lastStatus?.build) >= 5002)
       const frame = widget.encode(model, widget.localDay(), legacyMemo)
-      this.setData({ progress: "准备传输…" })
+      const track = createUploadProgress("正在上传")
+      this.setData({ progress: "正在上传 0% · 正在估算剩余时间", uploadPercent: 5 })
       const result = await session.saveWidget(frame, id, (sent, total) => {
         if (session !== workspace.current() || session !== this.pageSession) return
-        this.setData({ progress: sent >= total ? "等待相框上屏…" : `正在传输 ${Math.floor(sent * 100 / total)}%` })
+        const step = track(sent, total, "等待相框上屏")
+        this.setData({
+          uploadPercent: 5 + Math.floor(step.fraction * 95),
+          progress: sent >= total ? "正在等待相框上屏…" : step.text,
+        })
       }, signal)
       if (session !== workspace.current() || session !== this.pageSession) return
       const registered = !result || result.registered !== false
@@ -642,6 +648,7 @@ Page({
       this.setData({
         editing: id,
         editingRule: rule || this.data.editingRule || { id, enabled: true, minutes: 0, label: durationLabel(0) },
+        uploadPercent: 100,
         progress: "已更新相框，可在图库调整顺序与停留时间。",
       })
     } catch (error) {
@@ -649,6 +656,7 @@ Page({
       const persisted = Boolean(error && error.saved === true)
       this.setData({
         editing: persisted ? id : previousEditing,
+        uploadPercent: -1,
         error: userMessage(error, "保存组件失败，请检查相框连接后重试。"),
         progress: persisted && error.registered === false
           ? "组件已保存，但轮播登记失败，请重试。"

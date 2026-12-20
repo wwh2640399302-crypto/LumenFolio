@@ -6,7 +6,7 @@
   <view class="hero-header">
     <view class="grow">
       <view class="hero-title">照片取景</view>
-      <view class="hero-subtitle">1200 × 1600 · 六色墨水 · {{label}}</view>
+      <view class="hero-subtitle">六色墨水 · {{label}}</view>
     </view>
   </view>
 
@@ -31,25 +31,24 @@
       </view>
 
       <view class="tool-grid" wx:if="{{!previewMode}}">
-        <button class="tool-btn tone-blue" data-turn="-90" bindtap="rotate" disabled="{{busy}}">−90°</button>
-        <button class="tool-btn tone-yellow" data-turn="90" bindtap="rotate" disabled="{{busy}}">+90°</button>
-        <button class="tool-btn tone-coral" bindtap="reset" disabled="{{busy}}">复位</button>
+        <button class="tool-btn calm-tool" data-turn="-90" bindtap="rotate" disabled="{{busy}}">−90°</button>
+        <button class="tool-btn calm-tool" data-turn="90" bindtap="rotate" disabled="{{busy}}">+90°</button>
+        <button class="tool-btn calm-tool" bindtap="reset" disabled="{{busy}}">复位</button>
         <button class="tool-btn tone-mint fill-btn" bindtap="fillToFrame" disabled="{{busy}}">铺满画框</button>
       </view>
 
-      <button class="quiet" bindtap="choosePicture" disabled="{{busy}}">更换照片</button>
-      <picker mode="selector" range="{{algorithms}}" value="{{algorithm}}" bindchange="selectAlgorithm" disabled="{{busy}}">
-        <view class="task-bar tone-yellow {{busy ? 'is-disabled' : ''}}">
-          <view class="check-circle solid">
-            <view class="line-icon sm icon-palette"></view>
+      <view class="row-between compose-meta-actions">
+        <picker class="grow" mode="selector" range="{{algorithms}}" value="{{algorithm}}" bindchange="selectAlgorithm" disabled="{{busy}}">
+          <view class="info-strip {{busy ? 'is-disabled' : ''}}">
+            <view class="task-content">
+              <view class="task-meta">抖动算法{{algorithm === 1 ? ' · 推荐' : ''}}</view>
+              <view class="task-title algo-title">{{algorithms[algorithm]}}</view>
+            </view>
+            <view class="row-value-action">切换 ▾</view>
           </view>
-          <view class="task-content">
-            <view class="task-meta">六色抖动算法 · {{algorithm === 1 ? '推荐' : '点击切换'}}</view>
-            <view class="task-title">{{algorithms[algorithm]}}</view>
-          </view>
-          <view class="task-pill">切换 ▾</view>
-        </view>
-      </picker>
+        </picker>
+        <button class="pill-action" bindtap="choosePicture" disabled="{{busy}}">换图</button>
+      </view>
       <view class="ink-strip">
         <view class="ink" wx:for="{{inks}}" wx:key="name">
           <view class="dot" style="background: {{item.color}};"></view>
@@ -67,16 +66,16 @@
     </view>
   </view>
 
-  <view class="panel-card stack">
+  <view class="panel-card stack" wx:if="{{picture || !connected || error || progress || checkGallery}}">
     <view class="row-between">
       <view class="heading">上传与存储</view>
       <view class="badge {{connected ? 'online' : ''}}">{{connected ? '已连接' : '离线模式'}}</view>
     </view>
-    <view class="muted">{{connected ? '照片将保存到相框的 SD 卡并显示。' : '可离线取景和预览，上传照片需要连接相框。'}}</view>
+    <view class="muted">{{connected ? '照片将保存到相框的 SD 卡并立即显示。' : '可离线取景和预览，上传照片需要连接相框。'}}</view>
 
     <button class="primary" wx:if="{{!connected}}" bindtap="goConnect">前往连接相框</button>
     <block wx:else>
-      <view class="stack">
+      <view class="stack" wx:if="{{picture}}">
         <view class="muted">照片名称（可选）</view>
         <input
           class="field"
@@ -89,12 +88,12 @@
         />
         <view class="error-banner" wx:if="{{photoNameError}}">{{photoNameError}}</view>
       </view>
-      <button class="task-bar tone-mint" bindtap="upload" disabled="{{busy || diskBusy || liveBusy || !picture || !sdMounted || photoNameError}}">
+      <button class="task-bar tone-mint upload-cta" wx:if="{{picture}}" bindtap="upload" disabled="{{busy || diskBusy || liveBusy || !picture || !sdMounted || photoNameError}}">
         <view class="check-circle solid">
           <view class="line-icon sm icon-upload"></view>
         </view>
         <view class="task-content">
-          <view class="task-meta">SD 存储卡</view>
+          <view class="task-meta">Wi-Fi 约数秒 · 蓝牙约 2 分钟</view>
           <view class="task-title">{{busy ? '正在处理…' : (error && picture ? '重新发送' : '上传到相框')}}</view>
         </view>
       </button>
@@ -105,6 +104,7 @@
       <view class="lock-reason" wx:elif="{{!busy && !photoNameError && (diskBusy || liveBusy || !picture || !sdMounted)}}">
         {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : liveBusy ? '相框正在刷新画面或更新天气，请稍候' : checkingStorage ? '正在检查 SD 卡…' : !sdMounted ? '未检测到 SD 卡，请检查卡是否插好' : '请先选择一张照片'}}
       </view>
+      <view class="loading-bar-shell" wx:if="{{checkingStorage && !sdMounted && !diskBusy}}"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
 
       <button class="danger-btn" wx:if="{{canCancel}}" bindtap="cancelUpload">取消上传</button>
 

@@ -1,7 +1,15 @@
 const live = require("../../frame/live")
-const { durationLabel, chooseDuration } = require("../../frame/duration")
+const { durationLabel, chooseDuration, promptCustomDuration } = require("../../frame/duration")
+const DURATION_PRESETS = [
+  { minutes: 5, label: "5分" },
+  { minutes: 15, label: "15分" },
+  { minutes: 30, label: "30分" },
+  { minutes: 60, label: "1h" },
+  { minutes: 120, label: "2h" },
+]
 const { clearMiniProgramCaches } = require("../../frame/local-cache")
 const workspace = require("../../frame/workspace")
+const connector = require("../../frame/connector")
 const { inspectFirmware } = require("../../frame/protocol")
 const { release, updateInfo, loadFirmware } = require("../../frame/firmware")
 const { wifiBrief, wifiFailure, validationError, standbyInfo, usbDiskInfo, pollWifi } = require("../../frame/wifi")
@@ -28,6 +36,9 @@ Page({
   data: {
     connected: false,
     playlist: null,
+    duration: "30 分钟",
+    durationPresets: DURATION_PRESETS,
+    isCustomDuration: false,
     playlistError: "",
     playlistBusy: false,
     connectionKind: "",
@@ -59,6 +70,7 @@ Page({
     selected: "",
     version: "",
     progress: "",
+    otaPercent: -1,
     error: "",
     resetBusy: false,
     resetMessage: "",
@@ -202,6 +214,23 @@ Page({
 
   goConnect() {
     wx.switchTab({ url: "/pages/connect/index" })
+  },
+
+  disconnectCurrent() {
+    if (this.data.busy || this.data.resetBusy) {
+      wx.showToast({ title: "正在处理任务，请完成后再断开", icon: "none" })
+      return
+    }
+    wx.showModal({
+      title: "断开连接",
+      content: "断开后将进入离线模式，不再自动重连。需要时可随时点按顶部状态栏重新连接。",
+      confirmText: "断开",
+      success: ({ confirm }) => {
+        if (!confirm) return
+        connector.setManualOffline(true)
+        wx.showToast({ title: "已断开连接", icon: "none" })
+      },
+    })
   },
 
   upgradeLockReason(status = this.pageSession?.lastStatus) {
@@ -405,7 +434,11 @@ Page({
       })
       const playlist = await Promise.race([session.playlist(rule), timeout])
       if (session !== workspace.current() || ticket !== this.playlistTicket) return
-      this.setData({ playlist, duration: durationLabel(playlist.minutes) })
+      this.setData({
+        playlist,
+        duration: durationLabel(playlist.minutes),
+        isCustomDuration: !DURATION_PRESETS.some((item) => item.minutes === Number(playlist.minutes)),
+      })
     } catch (error) {
       if (ticket === this.playlistTicket) {
         this.setData({
@@ -437,6 +470,65 @@ Page({
     chooseDuration(false, (minutes) => {
       if (session !== workspace.current() || !this.data.playlist || this.data.playlistBusy || this.data.busy) return
       this.syncPlaylist({ enabled: this.data.playlist.enabled, minutes })
+    })
+  },
+
+  selectPresetDuration(event) {
+    const session = workspace.current()
+    if (!session || !this.data.playlist || this.data.diskBusy || this.data.playlistBusy || this.data.busy) return
+    const raw = event.currentTarget.dataset.minutes
+    if (raw === "custom") {
+      promptCustomDuration((minutes) => {
+        if (session !== workspace.current() || !this.data.playlist || this.data.playlistBusy || this.data.busy) return
+        this.syncPlaylist({ enabled: this.data.playlist.enabled, minutes })
+      })
+      return
+    }
+    const minutes = Number(raw)
+    if (!Number.isFinite(minutes) || minutes <= 0 || minutes === Number(this.data.playlist.minutes)) return
+    this.syncPlaylist({ enabled: this.data.playlist.enabled, minutes })
+  },
+
+  forgetWifi() {
+    const session = workspace.current()
+    const wifi = this.data.wifi
+    if (!session || session.link.kind !== "bluetooth" || !wifi || (!wifi.configured && !wifi.connected)) return
+    if (this.data.wifiBusy || this.data.usbBusy || this.data.diskBusy || this.data.busy || this.data.resetBusy) return
+    const name = wifi.ssid || "当前网络"
+    wx.showModal({
+      title: "断开网络",
+      content: `确定让相框断开并清除「${name}」吗？清除后可通过蓝牙重新配网。`,
+      confirmText: "断开网络",
+      confirmColor: "#DE5240",
+      success: async ({ confirm }) => {
+        if (!confirm || session !== workspace.current()) return
+        const token = this.wifiToken = (this.wifiToken || 0) + 1
+        this.setData({ wifiBusy: true, wifiError: "", wifiMessage: "正在断开网络…" })
+        this.refreshUpgradeLock()
+        try {
+          const next = await session.forgetWifi()
+          if (token !== this.wifiToken || session !== workspace.current()) return
+          const { rememberAddress } = require("../../frame/session")
+          if (session.identity) rememberAddress(session.identity, "")
+          this.applyWifi(next, {
+            wifiDirty: false,
+            showPassword: false,
+            wifiSsid: "",
+            wifiPassword: "",
+            wifiError: "",
+            wifiMessage: "已断开并清除保存的网络",
+          })
+        } catch (error) {
+          if (token === this.wifiToken) {
+            this.setData({ wifiMessage: "", wifiError: userMessage(error, "断开 Wi-Fi 失败，请检查连接后重试。") })
+          }
+        } finally {
+          if (token === this.wifiToken) {
+            this.setData({ wifiBusy: false })
+            this.refreshUpgradeLock()
+          }
+        }
+      },
     })
   },
 
@@ -719,20 +811,23 @@ Page({
     if (this.data.upgradeBlocked || this.data.diskBusy || this.data.liveBusy) return
     const session = workspace.current()
     if (!session) return
-    this.setData({ busy: true, error: "", progress: bundled ? "正在加载并校验固件…" : "正在检查相框…" })
+    this.setData({ busy: true, error: "", progress: bundled ? "正在加载并校验固件…" : "正在检查相框…", otaPercent: -1 })
     this.refreshUpgradeLock()
     try {
       const image = bundled ? await loadFirmware() : this.image
       if (session !== workspace.current()) throw new Error("连接已变化，请重新选择相框")
       const version = await session.upgrade(image, progress => {
-        if (session === workspace.current()) this.setData({ progress })
+        if (session !== workspace.current()) return
+        const match = /(\d{1,3})%/.exec(String(progress || ""))
+        const otaPercent = match ? Math.min(100, Number(match[1])) : (String(progress || "").includes("等待相框重启") ? 100 : -1)
+        this.setData({ progress, otaPercent })
       }, bundled ? release : null)
       if (session !== workspace.current()) return
       this.image = null
-      this.setData({ selected: "", version: "", currentVersion: version, progress: `新固件 ${version} 已启动并确认` })
+      this.setData({ selected: "", version: "", currentVersion: version, progress: `新固件 ${version} 已启动并确认`, otaPercent: 100 })
     } catch (error) {
       if (session !== workspace.current()) return
-      this.setData({ progress: "", error: userMessage(error, "升级没有完成，请保持相框供电后重试。") })
+      this.setData({ progress: "", otaPercent: -1, error: userMessage(error, "升级没有完成，请保持相框供电后重试。") })
     } finally {
       this.setData({ busy: false })
       this.refreshUpgradeLock()

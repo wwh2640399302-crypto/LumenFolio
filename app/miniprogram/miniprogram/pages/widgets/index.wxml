@@ -7,6 +7,12 @@
     <button class="pill-action yellow" wx:if="{{kind}}" bindtap="back" disabled="{{busy}}">全部组件</button>
   </view>
   <view class="error-banner" wx:if="{{error && (!kind || kind === 'weather')}}">{{error}}</view>
+  <view class="panel-card empty-card stack" wx:if="{{!connected && !kind}}">
+    <view class="line-icon icon-widgets"></view>
+    <view class="heading">尚未连接相框</view>
+    <view class="muted">连接后即可保存组件并同步到相框显示。</view>
+    <button class="primary" bindtap="goConnect">前往连接相框</button>
+  </view>
   <block wx:if="{{!kind}}">
     <view class="bento-grid">
       <view wx:for="{{types}}" wx:key="kind" class="bento-tile {{item.tone}}" data-kind="{{item.kind}}" bindtap="choose" hover-class="tap-pressed">
@@ -35,7 +41,10 @@
   <block wx:elif="{{kind === 'weather'}}">
     <view wx:if="{{playlistError}}" class="error-banner">{{playlistError}}</view>
     <button class="quiet" wx:if="{{playlistError && !playlistBusy && !diskBusy && !cardMissing}}" bindtap="retryWeather">重新读取天气设置</button>
-    <view class="muted" wx:if="{{playlistBusy && !playlist.weather}}">正在读取天气设置…</view>
+    <view class="loading-block" wx:if="{{playlistBusy && !playlist.weather}}">
+      <view class="loading-bar-shell"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
+      <view class="loading-text">正在读取天气设置…</view>
+    </view>
     <view class="panel-card stack" wx:if="{{playlist.weather && !cardMissing}}">
       <view class="row-between">
         <view class="row"><view class="line-icon sm icon-weather"></view><view class="heading">天气</view></view>
@@ -85,7 +94,8 @@
             <button class="quiet city-search-btn" bindtap="searchCity" disabled="{{playlistBusy || busy || locating || searchingCity || !cityQuery}}">{{searchingCity ? '查询中…' : '查询'}}</button>
           </view>
         </view>
-        <view class="lock-reason" wx:if="{{!cityQuery && !searchingCity}}">请输入城市名称后再查询</view>
+        <view class="loading-bar-shell" wx:if="{{locating || searchingCity}}"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
+        <view class="lock-reason" wx:if="{{!cityQuery && !searchingCity}}">第一步：输入城市名称并点击查询</view>
         <view class="city-results" wx:if="{{cityResults.length}}">
           <view class="muted">请选择匹配的城市</view>
           <view wx:for="{{cityResults}}" wx:key="key" class="field capsule-field row-between city-result {{selectedIndex == index ? 'selected' : ''}}" data-index="{{index}}" bindtap="chooseCity">
@@ -100,7 +110,7 @@
           <button class="quiet" bindtap="editPlace" disabled="{{playlistBusy || busy}}">取消</button>
           <button class="primary" bindtap="savePlace" disabled="{{diskBusy || playlistBusy || busy || !selectedPlace}}">保存位置</button>
         </view>
-        <view class="lock-reason" wx:if="{{!selectedPlace}}">请先查询并选择一个城市</view>
+        <view class="lock-reason" wx:if="{{cityQuery && !selectedPlace}}">第二步：点选上方匹配的城市后再保存</view>
       </block>
       <view wx:if="{{weatherError}}" class="error-banner">{{weatherError}}</view>
       <view class="weather-preview-box" wx:if="{{weatherVisible}}">
@@ -147,8 +157,16 @@
         <input class="field capsule-field" placeholder-class="field-placeholder" placeholder="留空按月份自动配句" maxlength="-1" value="{{body}}" bindinput="change" data-key="body" disabled="{{busy}}" />
       </view>
       <view class="heading" wx:if="{{!previewError}}">画面预览</view>
-      <canvas hidden="{{!!previewError}}" type="2d" id="sheet" class="widget-preview" bindtap="enlarge"></canvas>
+      <view class="widget-preview-frame" hidden="{{!!previewError}}">
+        <canvas type="2d" id="sheet" class="widget-preview" bindtap="enlarge"></canvas>
+      </view>
       <view class="error-banner" wx:if="{{error}}">{{error}}</view>
+      <view class="progress-shell" wx:if="{{uploadPercent >= 0 && busy}}">
+        <view class="progress-track">
+          <view class="progress-fill" style="width: {{uploadPercent}}%;"></view>
+        </view>
+      </view>
+      <view class="loading-bar-shell" wx:elif="{{connected && !busy && !previewError && !previewReady}}"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
       <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
       <view class="error-banner" wx:if="{{previewError && kind !== 'memo'}}">{{previewError}}</view>
       <button wx:if="{{connected}}" class="primary" bindtap="save" disabled="{{diskBusy || cardMissing || liveBusy || busy || playlistBusy || !previewReady}}">
@@ -161,6 +179,13 @@
   </block>
   <block wx:else>
     <view class="panel-card stack">
+      <view class="row-between" wx:if="{{connected && editing && editingRule && !cardMissing}}">
+        <view class="heading">{{kind === 'countdown' ? '倒计时' : '备忘录'}}</view>
+        <view class="row">
+          <view class="muted">参与轮播</view>
+          <switch color="#249970" checked="{{editingRule.enabled}}" disabled="{{diskBusy || busy || playlistBusy}}" bindchange="toggleWidgetRule" />
+        </view>
+      </view>
       <view class="field-group" wx:if="{{kind === 'countdown' || (kind === 'memo' && memoStyle.id !== 'grid')}}">
         <view class="field-label">{{kind === 'countdown' ? '事件名称' : '备忘标题'}}</view>
         <input class="field capsule-field" placeholder-class="field-placeholder" maxlength="{{kind === 'memo' ? -1 : 18}}" placeholder="{{kind === 'countdown' ? '例如：相恋、毕业、春节' : '输入备忘标题'}}" value="{{title}}" data-key="title" bindinput="change" disabled="{{busy}}" />
@@ -220,15 +245,16 @@
         </view>
       </block>
       <view class="heading" wx:if="{{!previewError}}">画面预览</view>
-      <canvas hidden="{{!!previewError}}" type="2d" id="sheet" class="widget-preview" bindtap="enlarge"></canvas>
-      <view class="field-group" wx:if="{{connected && editing && editingRule && !cardMissing}}">
-        <view class="field-label">轮播设置</view>
-        <view class="field capsule-field row-between">
-          <view class="capsule-value">参与轮播</view>
-          <switch color="#249970" checked="{{editingRule.enabled}}" disabled="{{diskBusy || busy || playlistBusy}}" bindchange="toggleWidgetRule" />
-        </view>
+      <view class="widget-preview-frame" hidden="{{!!previewError}}">
+        <canvas type="2d" id="sheet" class="widget-preview" bindtap="enlarge"></canvas>
       </view>
       <view class="error-banner" wx:if="{{error}}">{{error}}</view>
+      <view class="progress-shell" wx:if="{{uploadPercent >= 0 && busy}}">
+        <view class="progress-track">
+          <view class="progress-fill" style="width: {{uploadPercent}}%;"></view>
+        </view>
+      </view>
+      <view class="loading-bar-shell" wx:elif="{{connected && !busy && !previewError && !previewReady}}"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
       <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
       <view class="error-banner" wx:if="{{previewError && kind !== 'memo'}}">{{previewError}}</view>
       <button wx:if="{{connected}}" class="primary" bindtap="save" disabled="{{diskBusy || cardMissing || liveBusy || busy || playlistBusy || !previewReady}}">
@@ -240,7 +266,7 @@
       <button class="danger-btn" wx:if="{{connected && editing && !template && kind !== 'weather' && kind !== 'calendar'}}" bindtap="closeWidget" disabled="{{diskBusy || cardMissing || liveBusy || busy || playlistBusy}}">从相框移除</button>
     </view>
   </block>
-  <view class="panel-card empty-card stack" wx:if="{{!connected}}">
+  <view class="panel-card empty-card stack" wx:if="{{!connected && kind}}">
     <view class="line-icon icon-widgets"></view>
     <view class="heading">尚未连接相框</view>
     <view class="muted">连接后即可保存组件并在相框上显示。</view>

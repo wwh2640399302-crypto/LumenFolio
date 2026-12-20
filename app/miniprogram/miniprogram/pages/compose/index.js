@@ -3,6 +3,7 @@ const workspace = require("../../frame/workspace")
 const dither = require("../../frame/dither")
 const gesture = require("../../frame/gesture")
 const { userMessage } = require("../../frame/errors")
+const { createUploadProgress } = require("../../frame/progress")
 const { normalizeFrameName, frameNameError } = require("../../frame/protocol")
 
 const PANEL_WIDTH = dither.PANEL_WIDTH
@@ -376,7 +377,7 @@ Page({
         })
         this.retryFrame = { key, frame }
       }
-      const started = Date.now()
+      const track = createUploadProgress("正在上传")
       this.setData({ percent: 70, progress: "正在上传 0% · 正在估算剩余时间" })
       await yieldToPage()
       const uploadName = exactName || "Film 1.bin"
@@ -385,17 +386,10 @@ Page({
         : { signal, film: true, exactName: true }
       const message = await session.uploadFrame(frame, "sd", uploadName, (sent, total) => {
         if (signal.aborted) return
-        const fraction = Math.max(0, Math.min(1, total > 0 ? sent / total : 0))
-        const uploaded = Math.min(99, Math.floor(fraction * 100))
-        const seconds = (Date.now() - started) / 1000
-        const rate = sent > 0 && seconds > 0 ? sent / seconds : 0
-        let remaining = ""
-        if (fraction >= 0.999) remaining = " · 等待相框确认"
-        else if (rate > 0) remaining = ` · 预计剩余 ${formatDuration((total - sent) / rate)}`
-        else remaining = " · 正在估算剩余时间"
+        const step = track(sent, total, "等待相框确认")
         this.setData({
-          percent: 70 + Math.floor(fraction * 29),
-          progress: `正在上传 ${uploaded}%${remaining}`,
+          percent: 70 + Math.floor(step.fraction * 29),
+          progress: step.text,
         })
       }, uploadOptions)
       const progress = !message || message === "画面已送达面板"
@@ -579,15 +573,6 @@ Page({
 /** 让已经 setData 的进度先画出来，再进入下一段长计算。 */
 function yieldToPage() {
   return new Promise((resolve) => setTimeout(resolve, 0))
-}
-
-function formatDuration(seconds) {
-  const total = Math.max(0, Math.ceil(seconds || 0))
-  if (total <= 1) return "不到 1 秒"
-  if (total < 60) return `${total} 秒`
-  const minutes = Math.floor(total / 60)
-  const rest = total % 60
-  return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分钟`
 }
 
 /** 把半分辨率的抖动结果按块放大写回整幅 ImageData，省掉对每个面板像素重新求最近色。 */

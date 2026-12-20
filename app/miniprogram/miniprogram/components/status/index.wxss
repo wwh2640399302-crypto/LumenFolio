@@ -80,13 +80,21 @@
 
 .status-hint {
   margin-top: 4rpx;
-  color: #B45309;
+  color: #6B675E;
   font-size: 22rpx;
   font-weight: 700;
   line-height: 1.3;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.status-hint.degraded {
+  color: #B45309;
+}
+
+.status-hint.error {
+  color: #B45353;
 }
 
 .status-environment {
@@ -125,7 +133,15 @@
   }
 
   .status-hint {
+    color: #A9A296;
+  }
+
+  .status-hint.degraded {
     color: #F6D277;
+  }
+
+  .status-hint.error {
+    color: #F2A3A3;
   }
 
   .status-environment {

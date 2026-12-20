@@ -451,6 +451,38 @@ static void stop_sta_locked()
     current_ip[0] = 0;
 }
 
+esp_err_t board_wifi_forget()
+{
+    if (app_factory_reset_in_progress()) return ESP_ERR_INVALID_STATE;
+    std::lock_guard lock(operation_mutex);
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
+    if (err != ESP_OK) return err;
+    const esp_err_t e1 = nvs_erase_key(handle, kSsidKey);
+    const esp_err_t e2 = nvs_erase_key(handle, kPasswordKey);
+    if ((e1 == ESP_OK || e1 == ESP_ERR_NVS_NOT_FOUND) &&
+        (e2 == ESP_OK || e2 == ESP_ERR_NVS_NOT_FOUND)) {
+        err = nvs_commit(handle);
+    } else {
+        err = e1 != ESP_OK ? e1 : e2;
+    }
+    nvs_close(handle);
+    if (err != ESP_OK) return err;
+
+    weather_owned.store(false);
+    stop_sta_locked();
+    provisioned.store(false);
+    disconnect_reason.store(0);
+    {
+        std::lock_guard state_lock(state_mutex);
+        current_ssid[0] = '\0';
+        current_password[0] = '\0';
+        current_ip[0] = '\0';
+    }
+    ESP_LOGI(kTag, "已断开并清除保存的 Wi-Fi 配置");
+    return ESP_OK;
+}
+
 void board_wifi_stop(bool idle_only)
 {
     std::lock_guard lock(operation_mutex);

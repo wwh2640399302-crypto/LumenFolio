@@ -176,6 +176,17 @@ esp_err_t handle_update(httpd_req_t *request)
         app_wake_guard();
         return handle_status(request);
     }
+    if (strcmp(body, "action=forget") == 0) {
+        const esp_err_t err = board_wifi_forget();
+        if (err == ESP_ERR_INVALID_STATE) {
+            return send_text(request, "409 Conflict", "正在恢复出厂，请稍后重试\n");
+        }
+        if (err != ESP_OK) {
+            return send_text(request, "500 Internal Server Error", "清除 Wi-Fi 配置失败\n");
+        }
+        app_wake_guard();
+        return handle_status(request);
+    }
     if (!strcmp(body, "standby=0") || !strcmp(body, "standby=1") || !strcmp(body, "standby=2")) {
         if (board_wifi_set_standby_mode(static_cast<uint8_t>(body[8] - '0')) != ESP_OK) {
             return send_text(request, "500 Internal Server Error", "保存失败");

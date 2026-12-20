@@ -199,6 +199,7 @@
   padding: 24rpx 26rpx !important;
 }
 .live-mat {
+  position: relative;
   flex: none;
   width: 156rpx;
   height: 208rpx;
@@ -209,6 +210,49 @@
   border: 4rpx solid #161616;
   border-radius: 20rpx;
   background: #fffaf0;
+}
+.cover-refresh-badge {
+  position: absolute;
+  right: 6rpx;
+  bottom: 6rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34rpx;
+  height: 34rpx;
+  border-radius: 50%;
+  border: 2rpx solid rgba(22, 22, 22, 0.72);
+  background: rgba(255, 253, 248, 0.88);
+}
+.cover-refresh-badge .line-icon.sm {
+  width: 19rpx;
+  height: 19rpx;
+}
+.primary-tile {
+  box-shadow: 0 6rpx 0 #161616;
+}
+.tile-pill {
+  padding: 4rpx 16rpx;
+  border-radius: 999rpx;
+  border: 3rpx solid #161616;
+  background: rgba(255, 253, 248, 0.78);
+  font-size: 22rpx;
+  font-weight: 800;
+  color: #161616;
+}
+@media (prefers-color-scheme: dark) {
+  .cover-refresh-badge {
+    border-color: rgba(244, 238, 226, 0.8);
+    background: rgba(27, 36, 46, 0.88);
+  }
+  .primary-tile {
+    box-shadow: 0 6rpx 0 #F4EEE2;
+  }
+  .tile-pill {
+    border-color: #F4EEE2;
+    background: rgba(27, 36, 46, 0.72);
+    color: #F4EEE2;
+  }
 }
 .cover-placeholder {
   width: 100%;

@@ -13,7 +13,12 @@
   </view>
   <view wx:if="{{connected || hasLast}}" class="task-bar live-card {{diskBusy ? 'disk-notice' : coverTone}}" bindtap="locateCurrent">
     <view class="live-mat" wx:if="{{!diskBusy}}">
-      <image wx:if="{{liveImage}}" data-path="{{liveImage}}" class="live-photo" src="{{liveImage}}" mode="aspectFit" catchtap="refreshCover" binderror="coverError" />
+      <block wx:if="{{liveImage}}">
+        <image data-path="{{liveImage}}" class="live-photo" src="{{liveImage}}" mode="aspectFit" catchtap="refreshCover" binderror="coverError" />
+        <view wx:if="{{connected}}" class="cover-refresh-badge" catchtap="refreshCover" hover-class="tap-pressed">
+          <view class="line-icon sm icon-refresh"></view>
+        </view>
+      </block>
       <view wx:elif="{{coverRetry}}" class="cover-placeholder" catchtap="retryCover" hover-class="tap-pressed">
         <view class="line-icon icon-refresh"></view>
         <text>点按重试</text>
@@ -56,9 +61,10 @@
   </button>
 
   <view class="bento-grid">
-    <view class="bento-tile tone-blue {{step === 'connect' || step === 'bluetooth' || step === 'wifi' ? 'active-tile' : ''}}" hover-class="tap-pressed" hover-stay-time="110" bindtap="openConnect">
+    <view class="bento-tile tone-blue {{!connected ? 'primary-tile' : ''}} {{step === 'connect' || step === 'bluetooth' || step === 'wifi' ? 'active-tile' : ''}}" hover-class="tap-pressed" hover-stay-time="110" bindtap="openConnect">
       <view class="bento-top">
         <view class="line-icon icon-link"></view>
+        <view class="tile-pill" wx:if="{{!connected && !busy}}">{{hasHistory ? '重连' : '配对'}}</view>
       </view>
       <view class="bento-body">
         <view class="bento-time">蓝牙 · Wi-Fi</view>
@@ -110,7 +116,7 @@
             <view class="line-icon sm icon-close"></view>
           </button>
         </view>
-        <view class="muted">长按相框重刷键 2 秒，白灯慢闪时选择「配对新相框」。请按手机提示完成蓝牙配对。</view>
+        <view class="muted">长按相框机身侧面的重刷键 2 秒（白灯慢闪），再点「配对新相框」并按手机提示完成配对。</view>
         <button class="task-bar tone-mint quick-connect" wx:if="{{hasHistory && !connected}}" bindtap="quickConnect" disabled="{{busy}}">
           <view class="check-circle solid">
             <view class="line-icon sm icon-link"></view>
@@ -190,6 +196,7 @@
           </button>
         </view>
         <view class="muted">{{message}}</view>
+        <view class="loading-bar-shell" wx:if="{{busy || (scanning && !devices.length && !error)}}"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
         <button class="pill-action" data-step="wifi" bindtap="choose" disabled="{{busy}}">手动输入局域网地址</button>
 
         <scroll-view class="sheet-list" scroll-y wx:if="{{devices.length > 0}}">

@@ -12,28 +12,32 @@ function validateCustomMinutes(content) {
   return value
 }
 
+function promptCustomDuration(save) {
+  wx.showModal({
+    title: "展示时长（5 的倍数，分钟）",
+    editable: true,
+    placeholderText: "输入 5 至 1440 且为 5 的倍数",
+    success({ confirm, content }) {
+      if (!confirm) return
+      const value = validateCustomMinutes(content)
+      if (!value) {
+        wx.showToast({ title: "请输入 5 至 1440 的 5 的倍数", icon: "none" })
+        return
+      }
+      save(value)
+    },
+  })
+}
+
 function chooseDuration(inherit, save) {
   const choices = inherit ? [0, 5, 15, 30, 60] : [5, 15, 30, 60, 120]
   wx.showActionSheet({
     itemList: [...choices.map(durationLabel), "自定义时长"],
     success({ tapIndex }) {
       if (tapIndex < choices.length) return save(choices[tapIndex])
-      wx.showModal({
-        title: "展示时长（5 的倍数，分钟）",
-        editable: true,
-        placeholderText: "输入 5 至 1440 且为 5 的倍数",
-        success({ confirm, content }) {
-          if (!confirm) return
-          const value = validateCustomMinutes(content)
-          if (!value) {
-            wx.showToast({ title: "请输入 5 至 1440 的 5 的倍数", icon: "none" })
-            return
-          }
-          save(value)
-        },
-      })
+      promptCustomDuration(save)
     },
   })
 }
 
-module.exports = { chooseDuration, durationLabel, validateCustomMinutes }
+module.exports = { chooseDuration, promptCustomDuration, durationLabel, validateCustomMinutes }

@@ -1030,6 +1030,111 @@ button[disabled] {
   line-height: 1.55;
 }
 
+/* ───────────── 产品化语义区分：只读信息条 / 可点跳转行 / 危险区 ───────────── */
+.info-strip {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18rpx;
+  width: 100%;
+  padding: 20rpx 24rpx;
+  border-radius: 30rpx;
+  border: 3rpx solid #161616;
+  background: #FFFDF8;
+  color: #161616;
+}
+
+.info-strip.is-disabled {
+  opacity: 0.55;
+}
+
+.row-value-link {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  width: 100% !important;
+  min-height: 82rpx;
+  margin: 0 !important;
+  padding: 16rpx 24rpx !important;
+  border-radius: 26rpx;
+  border: 3rpx solid #161616;
+  background: #F7F5EE;
+  color: #161616;
+  text-align: left;
+  line-height: 1.35;
+  transition: opacity 0.15s ease;
+}
+
+button.row-value-link::after {
+  border: none;
+}
+
+.row-value-link.is-disabled {
+  opacity: 0.52;
+}
+
+.row-value-action {
+  flex: none;
+  font-size: 25rpx;
+  font-weight: 700;
+  color: #514E48;
+  white-space: nowrap;
+}
+
+.danger-outline {
+  width: 100% !important;
+  margin: 0 !important;
+  padding: 0 28rpx !important;
+  border-radius: 999rpx;
+  border: 3rpx solid #B45353 !important;
+  background: transparent !important;
+  color: #9A3412 !important;
+  font-size: 28rpx;
+  font-weight: 800;
+  line-height: 82rpx;
+}
+
+.danger-outline::after {
+  border: none;
+}
+
+.section-note {
+  font-size: 24rpx;
+  font-weight: 600;
+  line-height: 1.45;
+  color: #6B675E;
+}
+
+@media (prefers-color-scheme: dark) {
+  .info-strip {
+    background: #1B242E;
+    border-color: #55606C;
+    color: #F4EEE2;
+  }
+
+  .row-value-link {
+    background: #141B23;
+    border-color: #55606C;
+    color: #F4EEE2;
+  }
+
+  .row-value-action {
+    color: #C7C0B3;
+  }
+
+  .danger-outline {
+    border-color: #B86565 !important;
+    color: #F2A3A3 !important;
+  }
+
+  .section-note {
+    color: #A9A296;
+  }
+}
+
 /* 小屏遇到长名称时，优先让文字折行，保留开关和操作按钮的点击范围。 */
 @media (max-width: 360px) {
   .page { padding: 20rpx 24rpx 40rpx; }

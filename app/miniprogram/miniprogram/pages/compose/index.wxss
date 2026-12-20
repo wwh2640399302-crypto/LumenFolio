@@ -96,14 +96,50 @@
   width: 100% !important;
   margin: 0 !important;
   border-radius: 30rpx;
-  border: 4rpx solid #161616;
+  border: 3rpx solid #161616;
   font-size: 28rpx;
   font-weight: 800;
-  line-height: 80rpx;
+  line-height: 76rpx;
+}
+
+.calm-tool {
+  background: #FFFDF8;
+  color: #161616;
 }
 
 .fill-btn {
   grid-column: 1 / -1;
+  border-width: 4rpx;
+}
+
+.compose-meta-actions {
+  align-items: stretch;
+  gap: 14rpx;
+}
+
+.compose-meta-actions .info-strip {
+  padding: 16rpx 22rpx;
+}
+
+.algo-title {
+  font-size: 28rpx;
+  font-weight: 800;
+}
+
+.upload-cta {
+  box-shadow: 0 6rpx 0 #161616;
+}
+
+@media (prefers-color-scheme: dark) {
+  .calm-tool {
+    background: #1B242E;
+    border-color: #F4EEE2;
+    color: #F4EEE2;
+  }
+
+  .upload-cta {
+    box-shadow: 0 6rpx 0 #F4EEE2;
+  }
 }
 
 .ink-strip {

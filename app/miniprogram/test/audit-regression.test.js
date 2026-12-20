@@ -252,3 +252,17 @@ test("环形缓存槽位严格封顶且配额不足时自动回收旧文件重�
     global.wx = origWx
   }
 })
+
+test("createUploadProgress 统一输出百分比与预计剩余时间", () => {
+  const { createUploadProgress, formatDuration } = require("../miniprogram/frame/progress")
+  assert.equal(formatDuration(0.5), "不到 1 秒")
+  assert.equal(formatDuration(15), "15 秒")
+  assert.equal(formatDuration(125), "2 分 5 秒")
+  const track = createUploadProgress("正在上传", Date.now() - 10000)
+  const mid = track(500, 1000, "等待确认")
+  assert.equal(mid.percent, 50)
+  assert.match(mid.text, /^正在上传 50% · 预计剩余 /)
+  const done = track(1000, 1000, "等待确认")
+  assert.equal(done.percent, 100)
+  assert.equal(done.text, "正在上传 100% · 等待确认")
+})

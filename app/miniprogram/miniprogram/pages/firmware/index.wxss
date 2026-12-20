@@ -74,7 +74,115 @@
   color: #6B675E;
 }
 
+.wifi-current-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  padding: 20rpx 24rpx;
+  border-radius: 28rpx;
+  border: 3rpx solid #161616;
+  background: #FAE69B;
+}
+
+.wifi-current-box.connected {
+  background: #B4E8D2;
+}
+
+.wifi-current-ssid {
+  font-size: 30rpx;
+  font-weight: 800;
+  word-break: break-all;
+}
+
+.wifi-forget-btn {
+  flex: none;
+  padding: 0 22rpx !important;
+  height: 60rpx;
+  line-height: 54rpx;
+  font-size: 24rpx;
+  background: rgba(255, 253, 248, 0.88) !important;
+}
+
+.duration-seg-bar {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  overflow: hidden;
+  border-radius: 999rpx;
+  border: 3rpx solid #161616;
+  background: #F7F5EE;
+}
+
+.duration-seg-bar.is-disabled {
+  opacity: 0.55;
+}
+
+.duration-seg {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 70rpx;
+  padding: 0 4rpx;
+  border-right: 2rpx solid #161616;
+  font-size: 24rpx;
+  font-weight: 700;
+  color: #161616;
+  white-space: nowrap;
+}
+
+.duration-seg:last-child {
+  border-right: none;
+}
+
+.duration-seg.active {
+  background: #B4E8D2;
+  font-weight: 800;
+}
+
+.disconnect-btn {
+  align-self: center;
+  width: auto !important;
+  min-width: 280rpx;
+  margin: 40rpx auto 0 !important;
+  padding: 0 48rpx !important;
+  border-radius: 999rpx;
+  font-size: 27rpx;
+  font-weight: 700;
+  line-height: 74rpx;
+}
+
 @media (prefers-color-scheme: dark) {
+  .wifi-current-box {
+    border-color: #F4EEE2;
+    background: #5B4E20;
+    color: #F4EEE2;
+  }
+
+  .wifi-current-box.connected {
+    background: #245A4A;
+  }
+
+  .wifi-forget-btn {
+    background: rgba(27, 36, 46, 0.88) !important;
+    border-color: #F4EEE2 !important;
+    color: #F4EEE2 !important;
+  }
+
+  .duration-seg-bar {
+    border-color: #F4EEE2;
+    background: #141B23;
+  }
+
+  .duration-seg {
+    border-right-color: rgba(244, 238, 226, 0.35);
+    color: #F4EEE2;
+  }
+
+  .duration-seg.active {
+    background: #2F7D63;
+    color: #FFFDF8;
+  }
+
   .settings-footer {
     color: #C7C0B3;
   }

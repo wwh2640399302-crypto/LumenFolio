@@ -52,6 +52,9 @@ esp_err_t board_wifi_start_sta(bool for_weather = false);
  */
 esp_err_t board_wifi_configure(const char *ssid, const char *password);
 
+/** @brief 停止 STA 并清除 NVS 中保存的热点凭据。 */
+esp_err_t board_wifi_forget();
+
 /** @brief 复制当前配置与连接状态；密码不会返回。 */
 void board_wifi_get_status(lumenfolio::board_wifi::status_t *out);
 
