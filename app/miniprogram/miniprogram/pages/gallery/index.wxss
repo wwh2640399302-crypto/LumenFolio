@@ -260,6 +260,8 @@
 
 .sheet-panel {
   box-sizing: border-box;
+  max-height: 90vh;
+  overflow-y: auto;
   width: 100%;
   padding: 18rpx 32rpx 40rpx;
   border-radius: 44rpx 44rpx 0 0;

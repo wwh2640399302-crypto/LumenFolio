@@ -111,6 +111,7 @@ page {
 }
 
 .hero-title {
+  overflow-wrap: anywhere;
   font-size: 48rpx;
   font-weight: 800;
   line-height: 1.18;
@@ -373,6 +374,7 @@ button.task-bar {
 
 .task-pill {
   flex: none;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1026,4 +1028,14 @@ button[disabled] {
   color: #442671;
   font-size: 28rpx;
   line-height: 1.55;
+}
+
+/* 小屏遇到长名称时，优先让文字折行，保留开关和操作按钮的点击范围。 */
+@media (max-width: 360px) {
+  .page { padding: 20rpx 24rpx 40rpx; }
+  .row, .row-between, .section-head { gap: 12rpx; }
+  .task-bar { gap: 16rpx; padding: 20rpx 22rpx !important; }
+  .row-between > view { min-width: 0; overflow-wrap: anywhere; }
+  .row-between > switch, .row-between > button { flex: none; }
+  .section-title { font-size: 30rpx; }
 }

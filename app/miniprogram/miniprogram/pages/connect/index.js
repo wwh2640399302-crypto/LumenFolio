@@ -88,7 +88,6 @@ Page({
         this.owner = session
         this.wifiToken = (this.wifiToken || 0) + 1
         if (!session) {
-          this.attempted = false
           this.attempt = null
           this.setData({ busy: false })
         }
@@ -122,7 +121,11 @@ Page({
     // 回到连接页视为一次新的尝试：蓝牙关掉再打开后要能重新连上。
     this.connectFailures = 0
     if (currentKind === "bluetooth") this.loadDeviceWifi()
-    if (!current && !this.attempted && wx.getStorageSync("lastFrame")) this.quickConnect()
+    if (!current && !this.attempt && wx.getStorageSync("lastFrame")) this.quickConnect()
+    else if (this.attempt && !current) {
+      this.setData({ busy: true, message: "正在连接…" })
+      this.armBusyWatchdog()
+    }
   },
 
   /** 同一台相框先尝试已绑定的系统设备，失败后再验证上次的局域网地址。 */
@@ -132,7 +135,6 @@ Page({
     this.reconnectTimer = null
     this.manualDisconnect = false
     const attempt = this.attempt = {}
-    this.attempted = true
     this.stopWatch()
     this.setData({ busy: true, error: "", message: "正在连接…" })
     this.armBusyWatchdog()
@@ -145,6 +147,7 @@ Page({
     if (saved.identity && address && (!current || current.link.kind !== "wifi")) targets.push(() => FrameSession.wifi(address))
     try {
       for (const create of targets) {
+        if (this.attempt !== attempt || workspace.current() !== current) return
         let next
         try {
           next = create()
@@ -406,9 +409,10 @@ Page({
     this.stopWatch()
     this.pick = (this.pick || 0) + 1
     // 新一轮扫描会让旧连接结果失效；先解除旧尝试的 busy，避免旧结果被丢弃后界面永久卡在连接中。
-    this.setData({ busy: false, error: "", devices: [], message: "正在查找相框。长按重刷键约两秒，只有一台时会直接进入。" })
+    const scan = this.scan = {}
+    this.setData({ scanning: true, busy: false, error: "", devices: [], message: "正在查找相框。首次配对请长按重刷键两秒。" })
     const watch = watchFrames((found) => {
-      if (!found.length || this.hidden) return
+      if (this.scan !== scan || !found.length || this.hidden) return
       this.setData({ devices: found })
       if (found.length > 1) {
         this.pick += 1
@@ -427,6 +431,10 @@ Page({
       }
       this.connectBluetooth(found[0], this.pick)
     })
+    if (this.scan !== scan) {
+      watch.stop()
+      return
+    }
     this.watch = watch
     try {
       await watch.ready
@@ -517,7 +525,8 @@ Page({
       this.busyWatchdog = null
       if (!this.data.busy || this.owner) return
       this.attempt = null
-      this.setData({ busy: false, message: "", error: "连接超时，请检查相框后重试。" })
+      this.pick = (this.pick || 0) + 1
+      this.setData({ step: "bluetooth", busy: false, message: "", error: "连接超时，请检查相框后重试。" })
     }, 35000)
   },
 
@@ -528,12 +537,14 @@ Page({
     clearTimeout(this.reconnectTimer)
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
-      if (this.hidden || this.manualDisconnect || workspace.current() || this.data.busy) return
-      this.refresh()
+      if (this.hidden || this.manualDisconnect || workspace.current() || this.data.busy || this.data.step) return
+      this.quickConnect()
     }, 1200)
   },
 
   stopWatch() {
+    this.scan = null
+    if (this.data.scanning) this.setData({ scanning: false })
     if (this.finishWatch) this.finishWatch()
     this.finishWatch = null
     clearTimeout(this.watchTimer)

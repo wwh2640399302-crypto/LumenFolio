@@ -178,8 +178,8 @@
         <view class="row-between">
           <view class="row">
             <view class="heading">蓝牙连接</view>
-            <view class="scan-dot" wx:if="{{!devices.length && !error}}"></view>
-            <button class="pill-action yellow" bindtap="refresh" disabled="{{busy}}">重新查找</button>
+            <view class="scan-dot" wx:if="{{scanning && !devices.length && !error}}"></view>
+            <button class="pill-action yellow" bindtap="retryConnect" disabled="{{busy}}">重新查找</button>
           </view>
           <button class="icon-circle-btn" bindtap="closeSheet" disabled="{{busy}}">
             <view class="line-icon sm icon-close"></view>

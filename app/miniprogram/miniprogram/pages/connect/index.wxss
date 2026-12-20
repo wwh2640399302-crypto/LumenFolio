@@ -19,7 +19,7 @@
 .sheet-panel {
   box-sizing: border-box;
   width: 100%;
-  max-height: 1240rpx;
+  max-height: 90vh;
   padding: 18rpx 32rpx 40rpx;
   border-radius: 44rpx 44rpx 0 0;
   border-top: 4rpx solid #161616;

@@ -109,7 +109,7 @@
               <view class="line-icon sm icon-check" wx:if="{{standbyMode === 1}}"></view>
             </view>
             <view class="task-content">
-              <view class="task-title">间歇（推荐）</view>
+              <view class="task-title">间歇</view>
               <view class="task-meta">自动浅睡，平时每 1 秒广播，电量 6%～20% 时每 5 秒广播</view>
             </view>
           </view>
@@ -139,7 +139,7 @@
       <view class="empty-card stack" wx:elif="{{!connected}}">
         <view class="line-icon icon-battery"></view>
         <view class="heading">尚未连接相框</view>
-        <view class="muted">蓝牙连接相框后，可在这里选择关闭、间歇（推荐）或持续。</view>
+        <view class="muted">蓝牙连接相框后，可在这里选择关闭、间歇或持续。</view>
       </view>
       <view wx:elif="{{!wifi && wifiError}}" class="stack">
         <view class="error-banner">{{wifiError}}</view>

@@ -25,7 +25,7 @@
     <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
     <view class="task-content">
       <view class="task-meta">SD 存储卡</view>
-      <view class="storage-usage">{{snapshot ? '本地预览' : (sd || '读取中…')}}</view>
+      <view class="storage-usage">{{snapshot ? '本地预览' : (sd || (error ? '读取失败' : '读取中…'))}}</view>
     </view>
     <button wx:if="{{connected}}" aria-label="刷新图库" class="icon-circle-btn" bindtap="reload" disabled="{{busy || orderBusy || diskBusy || cardMissing}}">
       <view class="line-icon sm icon-refresh"></view>
@@ -33,7 +33,8 @@
   </view>
 
   <view class="section-head">
-    <view class="section-title">画面 · {{orderBusy && !renameBusy ? '正在保存顺序…' : ((next ? '已加载 ' : '共 ') + pictures.length + ' 项')}}</view>
+    <view class="section-title" wx:if="{{!pictures.length && !sd}}">{{busy ? '正在同步图库…' : '相框画面'}}</view>
+    <view class="section-title" wx:else>画面 · {{orderBusy && !renameBusy ? '正在保存顺序…' : ((next ? '已加载 ' : '共 ') + pictures.length + ' 项')}}</view>
     <view class="section-status" wx:if="{{busy || orderBusy || !snapshot}}">
       <view class="loading-bar-shell section-loading" wx:if="{{busy || orderBusy}}">
         <view class="loading-bar-track"><view class="loading-bar-fill"></view></view>

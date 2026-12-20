@@ -123,14 +123,14 @@ Page({
       this.data.preview && this.data.selected ? {
         selected: this.data.selected, preview: this.data.preview, rule: this.data.rule,
       } : {}
-    if (this.cachedSession !== session) {
+    const changedSession = this.cachedSession !== session
+    if (changedSession) {
       this.cancelPrefetch()
       this.cancelThumb()
       this.previewRequest += 1
       this.loadingSession = null
       this.refreshPending = false
       this.storageRefreshPending = false
-      this.setData({ pictures: [], sd: "", next: "", busy: false, orderBusy: false })
       this.prefetchFull = false
       this.thumbCache = loadThumbIndex()
       this.savingRule = false
@@ -145,11 +145,13 @@ Page({
       (!session || !session.lastStatus || (saved.usb || 0) === (session.lastStatus.usb_revision || 0))
     this.cacheOwner = session || (usable ? { identity: saved.identity, usb: saved.usb } : null)
     const pictures = usable ? saved.pictures.map(item => present(item, "sd")) : []
-    const showSaved = !session || !this.data.pictures.length || this.data.snapshot
+    const showSaved = changedSession || !session || !this.data.pictures.length || this.data.snapshot
     this.setData({
       connected: Boolean(session), selected: "", preview: "", previewLoading: false,
       previewError: "", renameOpen: false, renameValue: "", renameBusy: false, error: "",
-      ...(usable ? retain : {}),
+      // 同一次绘制中切换清单与只读标记，避免已命中缓存时先绘制空列表。
+      ...(changedSession ? { sd: "", sdMounted: false, busy: false, orderBusy: false } : {}),
+      ...(usable && pictures.some(item => item.id === retain.selected) ? retain : {}),
       ...(showSaved ? {
         pictures, snapshot: Boolean(pictures.length), next: "",
         snapshotTime: usable ? new Date(saved.updated).toLocaleString() : "",

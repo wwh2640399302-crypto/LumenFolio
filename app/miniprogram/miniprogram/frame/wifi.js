@@ -72,7 +72,7 @@ function validationError(ssid, password) {
 
 const STANDBY_META = {
   0: { short: "关闭", desc: "关闭 · 空闲 2 分钟深睡" },
-  1: { short: "间歇(推荐)", desc: "间歇（推荐） · 低频广播浅睡" },
+  1: { short: "间歇", desc: "低频广播浅睡" },
   2: { short: "持续", desc: "持续 · 高频广播不休眠" },
 }
 
