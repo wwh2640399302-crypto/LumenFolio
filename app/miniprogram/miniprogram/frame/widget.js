@@ -1,4 +1,4 @@
-/** 1200×1600 组件模板。动态区域和字形尺寸与固件 widget.cpp 的 LFW1/LFW2/LFW3 对齐。 */
+/** 1200×1600 组件模板。动态区域和字形尺寸与固件 widget.cpp 的 LFW1/LFW2/LFW3/LFW4 对齐。 */
 const almanac = require("./almanac")
 const dither = require("./dither")
 const { textBytes } = require("./link")
@@ -84,7 +84,7 @@ function memoDraft(item = {}) {
   }
 }
 
-// LFW1 元数据最多 4096 字节。每个 Unicode 码点用两个 ASCII 字符表示字号、颜色和三种字形。
+// 编辑状态按 Unicode 码点存两个 ASCII 字符，落盘时合并连续相同样式。
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 const alignment = ["left", "center", "right"]
 
@@ -92,6 +92,53 @@ function packStyle(style) {
   const flags = (style.bold ? 1 : 0) | (style.italic ? 2 : 0) | (style.underline ? 4 : 0)
   const code = (style.size - 32) * 32 + style.color * 8 + flags
   return alphabet[code >> 6] + alphabet[code & 63]
+}
+
+/** LFW4 按连续样式保存。短文或逐字换色时直接保留原串，避免压缩反而变大。 */
+function memoMetadata(model) {
+  const data = { ...model }
+  if (data.layout === "grid" && data.flow) delete data.title
+  if (data.marks) {
+    const runs = []
+    let start = 0
+    while (start < data.marks.length) {
+      const mark = data.marks.slice(start, start + 2)
+      let end = start + 2
+      while (end < data.marks.length && data.marks.slice(end, end + 2) === mark) end += 2
+      runs.push(mark + ((end - start) / 2).toString(36))
+      start = end
+    }
+    const packed = runs.join(",")
+    if (packed.length < data.marks.length) {
+      data.runs = packed
+      delete data.marks
+    }
+  }
+  return data
+}
+
+/** 先按正文长度限定解压上限，异常卡文件不得触发无界字符串分配。 */
+function restoreMemo(data) {
+  if (data?.kind !== "memo") return data
+  const model = { ...data }
+  if (model.flow && model.layout === "grid") model.title = gridTitle(model.body)
+  if (model.runs == null) return model
+  const invalid = () => new Error("备忘录格式数据损坏，请检查 TF 卡文件")
+  if (typeof model.runs !== "string" || model.marks != null) throw invalid()
+  let remaining = Array.from(model.body.replace(/\n/g, "")).length
+  const marks = []
+  for (const run of model.runs.split(",")) {
+    if (!/^[A-Za-z0-9_-]{2}[1-9a-z][0-9a-z]*$/.test(run)) throw invalid()
+    const count = parseInt(run.slice(2), 36)
+    const code = alphabet.indexOf(run[0]) * 64 + alphabet.indexOf(run[1])
+    if (count > remaining || code >= 41 * 32) throw invalid()
+    marks.push(run.slice(0, 2).repeat(count))
+    remaining -= count
+  }
+  if (remaining) throw invalid()
+  model.marks = marks.join("")
+  delete model.runs
+  return model
 }
 
 function styleAt(draft, index) {
@@ -283,7 +330,6 @@ function memoPlan(ctx, title, { rows, style }) {
 }
 
 function memo(ctx, model, title, thumbnail) {
-  if (textBytes(JSON.stringify(model)).byteLength > 4096) throw new Error("备忘内容超过存储空间，请精简文字")
   const page = memoPage(ctx, model)
   if (model.layout === "grid") return memoGrid(ctx, page, thumbnail)
   if (model.layout === "plan") return memoPlan(ctx, title, page)
@@ -536,12 +582,28 @@ function calendarDays(today) {
   return out
 }
 
-function encode(model, today = localDay()) {
+/** 旧固件只识别 LFW1。新备忘录在 EPD1 后直接追加 LFW4 与小端 JSON 字节数。 */
+function memoFrame(frame, model, legacy = false) {
+  const data = legacy ? model : memoMetadata(model)
+  const metadata = new Uint8Array(textBytes(JSON.stringify(data)))
+  if (legacy && metadata.length > 4096) throw new Error("请升级相框固件到 0.5.2 或以上，再保存这份长文")
+  if (metadata.length > 16384) throw new Error("备忘录排版数据超过 16 KiB，请精简格式")
+  const prefix = legacy ? 7684 : 8
+  const result = new Uint8Array(frame.byteLength + prefix + metadata.length)
+  result.set(new Uint8Array(frame))
+  result.set([76, 70, 87, legacy ? 49 : 52], frame.byteLength)
+  if (!legacy) new DataView(result.buffer).setUint32(frame.byteLength + 4, metadata.length, true)
+  result.set(metadata, frame.byteLength + prefix)
+  return result.buffer
+}
+
+function encode(model, today = localDay(), legacyMemo = false) {
   const canvas = wx.createOffscreenCanvas({ type: "2d", width: 1200, height: 1600 })
   const ctx = canvas.getContext("2d")
   paint(ctx, model, today)
   const image = ctx.getImageData(0, 0, 1200, 1600)
   const frame = dither.encode(dither.renderSync(image.data, 1200, 1600, 0))
+  if (model.kind === "memo") return memoFrame(frame, model, legacyMemo)
   const metadata = new Uint8Array(textBytes(JSON.stringify(model)))
   if (metadata.length > 4096) throw new Error("组件内容过长")
   if (model.kind === "calendar") {
@@ -569,11 +631,7 @@ function encode(model, today = localDay()) {
     data.set(metadata, frame.byteLength + 7684 + headers.length)
     return data.buffer
   }
-  const data = new Uint8Array(frame.byteLength + 7684 + metadata.length)
-  data.set(new Uint8Array(frame))
-  data.set([76, 70, 87, 49], frame.byteLength)
-  data.set(metadata, frame.byteLength + 7684)
-  return data.buffer
+  throw new Error("不支持的组件类型")
 }
 
-module.exports = { localDay, paint, encode, memoPage, memoDraft, openMemo, gridTitle, memoLayout, readDelta, toDelta, editorStyle, MEMO_LAYOUTS, MEMO_COLORS }
+module.exports = { localDay, paint, encode, memoFrame, restoreMemo, memoPage, memoDraft, openMemo, gridTitle, memoLayout, readDelta, toDelta, editorStyle, MEMO_LAYOUTS, MEMO_COLORS }

@@ -17,11 +17,11 @@ enum class ResetEntryKind : uint8_t {
 enum class ResetTailKind : uint8_t {
     none,      /**< 文件恰好止于声明的主帧长度。 */
     thumbnail, /**< 完整通过校验的内嵌 LTH2 缩略图。 */
-    component, /**< 完整通过结构校验的 LFW1/2/3 组件。 */
+    component, /**< 完整通过结构校验的 LFW1/2/3/4 组件。 */
     unknown,   /**< 组件损坏、版本未知或其他未识别附加区。 */
 };
 
-/** @brief 判断帧尾是否以 LFW1/2/3 组件魔数开头。 */
+/** @brief 判断帧尾是否以 LFW1/2/3/4 组件魔数开头。 */
 bool has_component_magic(const uint8_t *tail, size_t size);
 
 /**

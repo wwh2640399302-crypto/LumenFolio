@@ -75,7 +75,7 @@ bool has_component_magic(const uint8_t *tail, size_t size)
 {
     return tail != nullptr && size >= 4 &&
            (memcmp(tail, "LFW1", 4) == 0 || memcmp(tail, "LFW2", 4) == 0 ||
-            memcmp(tail, "LFW3", 4) == 0);
+            memcmp(tail, "LFW3", 4) == 0 || memcmp(tail, "LFW4", 4) == 0);
 }
 
 bool widget_payload_valid(const uint8_t *tail, size_t size)

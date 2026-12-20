@@ -833,7 +833,7 @@ class FrameSession {
   async widget(id) {
     const response = await this.link.request("GET", "/widget", { query: { source: "sd", id } })
     if (response.status !== 200) throw fail(response.status, response.body, "组件读取失败")
-    return json(response.body)
+    return require("./widget").restoreMemo(json(response.body))
   }
 
   async widgets() {

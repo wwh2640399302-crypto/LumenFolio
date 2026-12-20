@@ -25,8 +25,12 @@ inline constexpr size_t kCalDayBytes = 6;
 inline constexpr size_t kCalHeaderBytes =
     kWidgetPrefix + kCalAtlasBytes + kCalQuotesBytes + 4;
 inline constexpr size_t kWidgetPayloadMaxBytes = 4096;
+/** @brief 静态备忘录 LFW4 仅包含魔数、四字节小端 JSON 长度和编辑数据。 */
+inline constexpr size_t kMemoPrefixBytes = 8;
+inline constexpr size_t kMemoPayloadMaxBytes = 16 * 1024;
 inline constexpr size_t kWidgetLimit =
     kCalHeaderBytes + kCalMaxDays * kCalDayBytes + kWidgetPayloadMaxBytes;
+static_assert(kMemoPrefixBytes + kMemoPayloadMaxBytes <= kWidgetLimit);
 
 /** @brief 支持的组件文件名类型；未知名称返回 none。 */
 enum class WidgetKind : uint8_t {
@@ -51,7 +55,7 @@ struct WidgetPayloadInfo {
 };
 
 /**
- * @brief 校验 LFW1/2/3 的固定区、日序索引和完整 UTF-8 JSON 元数据。
+ * @brief 校验 LFW1/2/3/4 的固定区、日序索引和完整 UTF-8 JSON 元数据。
  * @param info 可选输出；校验失败时清零。
  * @return 结构和元数据均完整合法时返回 true。
  */

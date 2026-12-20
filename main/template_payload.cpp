@@ -121,6 +121,10 @@ bool build_blank_component(const uint8_t *source, size_t source_size, const char
     WidgetKind output_kind = WidgetKind::none;
     uint8_t version = 0;
     if (has_widget) {
+        // LFW4 没有数字字模区，空白模板重新生成，绝不复制旧正文。
+        if (existing.version == 4) {
+            return build_canonical_blank_component(WidgetKind::memo, out, capacity, out_size);
+        }
         version = existing.version;
         output_kind = existing.kind;
         if (version == 2) output_kind = WidgetKind::calendar;
@@ -183,9 +187,9 @@ bool build_canonical_blank_component(WidgetKind kind, uint8_t *out, size_t capac
 {
     out_size = 0;
     if (kind == WidgetKind::none) return false;
-    const uint8_t version = kind == WidgetKind::calendar ? 2 : kind == WidgetKind::countdown ? 3 : 1;
+    const uint8_t version = kind == WidgetKind::calendar ? 2 : kind == WidgetKind::countdown ? 3 : 4;
     const char *metadata = blank_metadata(kind);
-    size_t prefix = kWidgetPrefix;
+    size_t prefix = kMemoPrefixBytes;
     if (version == 2) prefix = kCalHeaderBytes + kCalDayBytes;
     if (version == 3) prefix = kAnnivPrefixBytes;
     const size_t tail_bytes = prefix + strlen(metadata);
@@ -198,9 +202,15 @@ bool build_canonical_blank_component(WidgetKind kind, uint8_t *out, size_t capac
 
     uint8_t *dst = out + epd_bytes;
     memset(dst, 0, tail_bytes);
-    if (version == 1) memcpy(dst, "LFW1", 4);
-    else if (version == 2) memcpy(dst, "LFW2", 4);
-    else memcpy(dst, "LFW3", 4);
+    if (version == 4) {
+        memcpy(dst, "LFW4", 4);
+        // 尾部已清零，空模板长度小于 65536，高两字节为零。
+        put_u16(dst + 4, static_cast<uint16_t>(strlen(metadata)));
+    } else if (version == 2) {
+        memcpy(dst, "LFW2", 4);
+    } else {
+        memcpy(dst, "LFW3", 4);
+    }
 
     if (version == 2) {
         uint8_t *header = dst + kWidgetPrefix + kCalAtlasBytes + kCalQuotesBytes;

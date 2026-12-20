@@ -154,4 +154,41 @@ const widget = require("../miniprogram/frame/widget")
 // 超长寄语不能缩成小字或静默截断。
 assert.throws(() => widget.paint(mockCtx(), { kind: "calendar", title: "月历", body: "好".repeat(80) }), /寄语过长/)
 assert.throws(() => widget.paint(mockCtx(), { kind: "countdown", target: 20800, title: "新年", body: "好".repeat(150) }), /祝福语超过/)
+// 旧格式首段、正文和逐字标记超过 4 KiB，画面仍能装下。LFW4 必须无损往返。
+{
+  const body = "春风又绿江南岸".repeat(80)
+  const model = { kind: "memo", layout: "grid", flow: true, title: body, body,
+    marks: "IA".repeat(body.length), align: "1", style: { size: 40 } }
+  assert.ok(Buffer.byteLength(JSON.stringify(model)) > 4096)
+  widget.paint(mockCtx(), model)
+  const frame = new Uint8Array(960012)
+  frame[960011] = 0x21
+  const encoded = Buffer.from(widget.memoFrame(frame.buffer, model))
+  assert.equal(encoded[960011], 0x21)
+  assert.equal(encoded.toString("ascii", 960012, 960016), "LFW4")
+  assert.equal(encoded.readUInt32LE(960016), encoded.length - 960020)
+  const stored = JSON.parse(encoded.toString("utf8", 960020))
+  assert.equal(stored.title, undefined)
+  assert.equal(stored.marks, undefined)
+  assert.equal(stored.runs, "IA" + body.length.toString(36))
+  assert.deepEqual(widget.restoreMemo(stored), model)
+  assert.throws(() => widget.memoFrame(frame.buffer, model, true), /升级/)
+  for (const runs of ["IA0", "IA1", "IAzzzzzzz", "!!1", "__1"]) {
+    assert.throws(() => widget.restoreMemo({ ...stored, runs }), /损坏/)
+  }
+  // 每个字都切换样式时，原始标记比区间编码短；保证超过旧上限仍能回读。
+  const dense = { ...model, body: "红蓝".repeat(450), marks: "ACEK".repeat(450) }
+  dense.title = dense.body
+  const raw = Buffer.from(widget.memoFrame(frame.buffer, dense))
+  assert.ok(raw.readUInt32LE(960016) > 4096)
+  assert.deepEqual(widget.restoreMemo(JSON.parse(raw.toString("utf8", 960020))), dense)
+  assert.throws(() => widget.memoFrame(frame.buffer, { ...model, body: "超".repeat(5600) }), /16 KiB/)
+  const mixed = { kind: "memo", layout: "lined", title: "短文", body: "风🌷\n雨", marks: "IAEKSQ" }
+  const compact = Buffer.from(widget.memoFrame(frame.buffer, mixed))
+  assert.deepEqual(widget.restoreMemo(JSON.parse(compact.toString("utf8", 960020))), mixed)
+  const legacy = Buffer.from(widget.memoFrame(frame.buffer, mixed, true))
+  assert.equal(legacy.toString("ascii", 960012, 960016), "LFW1")
+  assert.deepEqual(widget.restoreMemo(JSON.parse(legacy.toString("utf8", 960012 + 7684))), mixed)
+}
+
 console.log("widget ok")

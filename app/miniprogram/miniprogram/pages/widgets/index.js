@@ -563,7 +563,8 @@ Page({
     try {
       await new Promise((resolve) => wx.nextTick(resolve))
       if (session !== this.pageSession) return
-      const frame = widget.encode(model)
+      const legacyMemo = model.kind === "memo" && !(Number(session.lastStatus?.build) >= 5002)
+      const frame = widget.encode(model, widget.localDay(), legacyMemo)
       this.setData({ progress: "准备传输…" })
       const result = await session.saveWidget(frame, id, (sent, total) => {
         if (session !== workspace.current() || session !== this.pageSession) return

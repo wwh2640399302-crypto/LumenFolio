@@ -1,15 +1,14 @@
 module.exports = {
-  "name": "0.5.1-Release",
-  "version": "0.5.1",
-  "build": 5001,
+  "name": "0.5.2-Release",
+  "version": "0.5.2",
+  "build": 5002,
   "hardware": "Board1",
   "notes": [
-    "图库支持独立于轮播的每日定时插播",
-    "修正按满两秒松手时的配对判定，改善待机唤醒与灯语响应",
-    "减少翻页时重复读取 TF 卡"
+    "备忘录直接保存整幅点阵，去掉空白字模区域",
+    "支持长文与紧凑排版数据，兼容旧版备忘录"
   ],
   "project": "LumenFolio",
-  "imageId": "d0fd3befc65af16abcb48e0fe09a918d62ebfe5ded6347b4a3670c13001674d6",
-  "size": 2263056,
-  "sha256": "cbff42f471b5548aba91d07c9c796e20f47e2a4cd85a767db341305141f2385b"
+  "imageId": "6700fac013547fcd663477ada31ad0afd0b031f248c8ed124e22cc77071312ca",
+  "size": 2263280,
+  "sha256": "b2d493a3cea1fd736dfba780bd9049c2fd0850bfbe213fee7b65d982dc05b47c"
 }

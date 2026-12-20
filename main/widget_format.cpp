@@ -75,10 +75,17 @@ bool widget_payload_inspect(const uint8_t *data, size_t size, WidgetPayloadInfo 
 {
     WidgetPayloadInfo parsed = {};
     if (info != nullptr) *info = parsed;
-    if (data == nullptr || size <= kWidgetPrefix || size > kWidgetLimit) return false;
+    if (data == nullptr || size < 4 || size > kWidgetLimit) return false;
 
     size_t offset = 0;
-    if (memcmp(data, "LFW1", 4) == 0) {
+    if (memcmp(data, "LFW4", 4) == 0) {
+        if (size <= kMemoPrefixBytes || size > kMemoPrefixBytes + kMemoPayloadMaxBytes) return false;
+        const uint32_t length = uint32_t(data[4]) | (uint32_t(data[5]) << 8) |
+                                (uint32_t(data[6]) << 16) | (uint32_t(data[7]) << 24);
+        if (length != size - kMemoPrefixBytes) return false;
+        parsed.version = 4;
+        offset = kMemoPrefixBytes;
+    } else if (memcmp(data, "LFW1", 4) == 0) {
         parsed.version = 1;
         offset = kWidgetPrefix;
     } else if (memcmp(data, "LFW2", 4) == 0) {
@@ -97,7 +104,7 @@ bool widget_payload_inspect(const uint8_t *data, size_t size, WidgetPayloadInfo 
     } else {
         return false;
     }
-    if (size <= offset || size - offset > kWidgetPayloadMaxBytes) return false;
+    if (size <= offset || (parsed.version != 4 && size - offset > kWidgetPayloadMaxBytes)) return false;
 
     const char *json = reinterpret_cast<const char *>(data + offset);
     const char *end = nullptr;
@@ -111,11 +118,18 @@ bool widget_payload_inspect(const uint8_t *data, size_t size, WidgetPayloadInfo 
     auto *kind = cJSON_GetObjectItemCaseSensitive(root, "kind");
     auto *title = cJSON_GetObjectItemCaseSensitive(root, "title");
     auto *body = cJSON_GetObjectItemCaseSensitive(root, "body");
-    bool valid = cJSON_IsString(kind) && cJSON_IsString(title) && cJSON_IsString(body);
+    // 方格纸标题由小程序从首段提取，设备只负责校验组件归属和编辑数据边界。
+    const auto *layout = cJSON_GetObjectItemCaseSensitive(root, "layout");
+    const bool inline_title = parsed.version == 4 && !title && cJSON_IsString(layout) &&
+                              strcmp(layout->valuestring, "grid") == 0 &&
+                              cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "flow"));
+    bool valid = cJSON_IsString(kind) && (inline_title || cJSON_IsString(title)) && cJSON_IsString(body);
     parsed.kind = valid ? kind_from_text(kind->valuestring) : WidgetKind::none;
     if (valid && parsed.kind == WidgetKind::none) valid = false;
     if (valid && parsed.version == 2 && parsed.kind != WidgetKind::calendar) valid = false;
     if (valid && parsed.version == 3 && parsed.kind != WidgetKind::countdown) valid = false;
+
+    if (valid && parsed.version == 4 && parsed.kind != WidgetKind::memo) valid = false;
 
     int target = 0;
     if (valid && parsed.kind == WidgetKind::countdown) {
@@ -137,7 +151,7 @@ bool widget_payload_inspect(const uint8_t *data, size_t size, WidgetPayloadInfo 
                 break;
             }
         }
-        if (title->valuestring[0] != '\0' || body->valuestring[0] != '\0' || target != 0) {
+        if (inline_title || title->valuestring[0] != '\0' || body->valuestring[0] != '\0' || target != 0) {
             parsed.user_data = true;
         }
         parsed.json_offset = offset;
