@@ -4,7 +4,7 @@ const { clearMiniProgramCaches } = require("../../frame/local-cache")
 const workspace = require("../../frame/workspace")
 const { inspectFirmware } = require("../../frame/protocol")
 const { release, updateInfo, loadFirmware } = require("../../frame/firmware")
-const { wifiSummary, wifiBrief, wifiFailure, validationError, standbyInfo, usbDiskInfo, pollWifi } = require("../../frame/wifi")
+const { wifiBrief, wifiFailure, validationError, standbyInfo, usbDiskInfo, pollWifi } = require("../../frame/wifi")
 const { userMessage } = require("../../frame/errors")
 
 Page({
@@ -16,7 +16,6 @@ Page({
     connectionKind: "",
     connectionLabel: "",
     wifi: null,
-    wifiSummary: "",
     wifiBrief: "",
     standbyMode: null,
     standbyShort: "",
@@ -35,8 +34,8 @@ Page({
     wifiBusy: false,
     wifiError: "",
     wifiMessage: "",
-    wifiEditorOpen: false,
-    keyboardBottom: 0,
+    wifiDirty: false,
+
     currentVersion: "",
     release,
     update: {},
@@ -81,8 +80,8 @@ Page({
         selected: "", version: "", progress: "", error: "",
         deviceName: "", deviceNameEditing: false, deviceNameDraft: "", deviceNameBusy: false,
         deviceNameError: "", deviceNameMessage: "",
-        wifiEditorOpen: false, wifiPassword: "", wifiBusy: false, wifiError: "",
-        wifi: null, wifiSsid: "", wifiSummary: "", wifiMessage: "",
+        wifiDirty: false, showPassword: false, wifiPassword: "", wifiBusy: false, wifiError: "",
+        wifi: null, wifiSsid: "", wifiMessage: "",
         usbDiskMode: null, usbDiskShort: "", usbDiskDesc: "", usbDiskState: "",
         usbDiskStateLabel: "", usbDiskMessage: "", usbDiskError: "", usbBusy: false,
       })
@@ -92,7 +91,7 @@ Page({
       this.setData({
         wifi: null,
         playlist: null,
-        wifiEditorOpen: false,
+        wifiDirty: false, showPassword: false,
         wifiBusy: false,
         wifiPassword: "",
         wifiError: "",
@@ -105,11 +104,9 @@ Page({
         usbDiskMessage: "",
         usbDiskError: "",
         usbBusy: false,
-        keyboardBottom: 0,
       })
       this.applyWifi(null, {
         error: "",
-        wifiSummary: "",
         wifiError: "",
         wifiMessage: "",
         usbDiskMode: null,
@@ -120,9 +117,8 @@ Page({
         usbDiskMessage: "",
         usbDiskError: "",
         usbBusy: false,
-        wifiEditorOpen: false,
+        wifiDirty: false, showPassword: false,
         wifiPassword: "",
-        keyboardBottom: 0,
       })
       this.refreshUpgradeLock(null)
       return
@@ -136,12 +132,10 @@ Page({
     if (connectionKind === "bluetooth") this.loadWifi()
     else {
       this.applyWifi(null, {
-        wifiSummary: "",
         wifiError: "",
         wifiMessage: "",
-        wifiEditorOpen: false,
+        wifiDirty: false, showPassword: false,
         wifiPassword: "",
-        keyboardBottom: 0,
       })
     }
     this.refreshUpgradeLock(session.lastStatus)
@@ -162,14 +156,14 @@ Page({
     this.wifiToken = (this.wifiToken || 0) + 1
     this.resetToken = (this.resetToken || 0) + 1
     if (this.data.resetMessage || this.data.resetError || this.data.resetBusy ||
-        this.data.wifiEditorOpen || this.data.wifiBusy || this.data.wifiPassword ||
+        this.data.wifiDirty || this.data.wifiBusy || this.data.wifiPassword || this.data.showPassword ||
         this.data.wifiError || this.data.wifiMessage || this.data.usbDiskMessage ||
-        this.data.usbDiskError || this.data.usbBusy || this.data.keyboardBottom) {
+        this.data.usbDiskError || this.data.usbBusy) {
       this.setData({
         resetMessage: "",
         resetError: "",
         resetBusy: false,
-        wifiEditorOpen: false,
+        wifiDirty: false, showPassword: false,
         wifiBusy: false,
         wifiPassword: "",
         wifiError: "",
@@ -182,7 +176,6 @@ Page({
         usbDiskMessage: "",
         usbDiskError: "",
         usbBusy: false,
-        keyboardBottom: 0,
       })
     }
   },
@@ -324,6 +317,10 @@ Page({
   toggleSection(event) {
     const section = event.currentTarget.dataset.section
     const next = this.data.openSection === section ? "" : section
+    if (this.data.openSection === "wifi") {
+      if (this.data.wifiBusy) return
+      this.cancelWifiEdit()
+    }
     this.setData({ openSection: next })
     clearTimeout(this.usbTimer)
     if ((next === "usb" || next === "wifi") && this.pageSession && !this.data.wifiBusy) this.loadWifi()
@@ -331,19 +328,11 @@ Page({
     if (next === "ota" && this.pageSession && !this.data.busy) this.pageSession.liveStatus().catch(() => {})
   },
 
-  noop() {},
-
-  onKeyboardHeight(event) {
-    const height = Math.max(0, Math.round((event.detail && event.detail.height) || 0))
-    this.setData({ keyboardBottom: height ? height + 12 : 0 })
-  },
-
   applyWifi(wifi, extra = {}) {
     const standby = standbyInfo(wifi)
     const usb = usbDiskInfo(wifi)
     this.setData({
       wifi,
-      wifiSummary: wifi ? wifiSummary(wifi) : "",
       wifiBrief: wifi ? wifiBrief(wifi, true) : "",
       standbyMode: standby.mode,
       standbyShort: standby.short,
@@ -476,7 +465,7 @@ Page({
     this.setData({ wifiError: "" })
     try {
       const wifi = await session.wifiStatus()
-      if (this.data.wifiEditorOpen) return
+      if (this.data.wifiDirty) return
       if (token !== this.wifiToken || session !== workspace.current()) return
       this.applyWifi(wifi, {
         wifiSsid: wifi.ssid || "",
@@ -484,43 +473,27 @@ Page({
       })
     } catch (error) {
       if (token !== this.wifiToken || session !== workspace.current()) return
-      if (this.data.wifiEditorOpen) return
+      if (this.data.wifiDirty) return
       this.applyWifi(null, {
-        wifiSummary: "",
         wifiError: userMessage(error, "读取相框 Wi-Fi 失败，请检查连接后重试。"),
       })
     }
   },
 
-  openWifiEditor() {
-    const session = workspace.current()
-    if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy || this.data.usbBusy || this.data.busy) return
-    this.setData({
-      wifiEditorOpen: true,
-      showPassword: false,
-      wifiSsid: (this.data.wifi && this.data.wifi.ssid) || this.data.wifiSsid || "",
-      wifiPassword: "",
-      wifiError: "",
-      wifiMessage: "",
-      keyboardBottom: 0,
-    })
-  },
-
-  closeWifiEditor() {
-    if (!this.data.wifiEditorOpen || this.data.wifiBusy) return
+  cancelWifiEdit() {
+    if (this.data.wifiBusy) return
     this.wifiToken = (this.wifiToken || 0) + 1
     this.setData({
-      wifiEditorOpen: false,
+      wifiDirty: false, showPassword: false,
       wifiSsid: (this.data.wifi && this.data.wifi.ssid) || "",
       wifiPassword: "",
       wifiError: "",
       wifiMessage: "",
-      keyboardBottom: 0,
     })
   },
 
   editWifiSsid(event) {
-    this.setData({ wifiSsid: event.detail.value, wifiError: "" })
+    this.setData({ wifiDirty: true, wifiSsid: event.detail.value, wifiError: "", wifiMessage: "" })
   },
 
   togglePassword() {
@@ -528,12 +501,13 @@ Page({
   },
 
   editWifiPassword(event) {
-    this.setData({ wifiPassword: event.detail.value, wifiError: "" })
+    this.setData({ wifiDirty: true, wifiPassword: event.detail.value, wifiError: "", wifiMessage: "" })
   },
 
   async saveWifi() {
     const session = workspace.current()
     if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy || this.data.usbBusy || this.data.busy) return
+    if (!this.data.wifiDirty || this.data.diskBusy || this.data.resetBusy) return
     const ssid = this.data.wifiSsid.trim()
     const password = this.data.wifiPassword
     const invalid = validationError(ssid, password)
@@ -560,12 +534,11 @@ Page({
       if (token !== this.wifiToken || session !== workspace.current()) return
       if (status && status.connected && status.ip) {
         this.setData({
-          wifiEditorOpen: false,
+          wifiDirty: false, showPassword: false,
           wifiSsid: status.ssid || ssid,
           wifiPassword: "",
           wifiError: "",
           wifiMessage: `已连接 ${status.ssid}，传图时自动使用 Wi-Fi`,
-          keyboardBottom: 0,
         })
         return
       }
@@ -683,14 +656,12 @@ Page({
         deviceName: "LumenFolio",
         deviceNameDraft: "LumenFolio",
         wifi: null,
-        wifiSummary: "",
         wifiBrief: "",
         wifiSsid: "",
         wifiPassword: "",
         wifiError: "",
         wifiMessage: "",
-        wifiEditorOpen: false,
-        keyboardBottom: 0,
+        wifiDirty: false, showPassword: false,
       })
       wx.showToast({ title: "已提交恢复出厂", icon: "none" })
     } catch (error) {

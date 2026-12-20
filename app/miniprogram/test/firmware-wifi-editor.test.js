@@ -97,17 +97,17 @@ async function testTapOpensEditorWithoutRequests() {
   await page.loadWifi()
   const statusCalls = session.statusCalls
 
-  assert.equal(page.data.wifiEditorOpen, false, "the edit fields must start closed")
-  page.openWifiEditor()
-  assert.equal(page.data.wifiEditorOpen, true, "tapping the current network opens the editor")
+  assert.equal(page.data.wifiDirty, false, "loading the form must not mark credentials dirty")
+  page.editWifiSsid({ detail: { value: "Home" } })
+  assert.equal(page.data.wifiDirty, true, "typing protects the draft from a status refresh")
   assert.equal(page.data.wifiSsid, "Home")
   assert.equal(page.data.wifiPassword, "", "stored passwords are never prefilled")
   assert.equal(session.configureWifiCalls.length, 0, "opening must not write Wi-Fi")
   assert.equal(session.statusCalls, statusCalls, "opening must not issue another status request")
 
   page.setData({ wifiPassword: "temporary-secret" })
-  page.closeWifiEditor()
-  assert.equal(page.data.wifiEditorOpen, false)
+  page.cancelWifiEdit()
+  assert.equal(page.data.wifiDirty, false)
   assert.equal(page.data.wifiPassword, "", "cancel clears the transient password")
   assert.equal(page.data.wifiSsid, "Home", "cancel restores the current network name")
   assert.equal(session.configureWifiCalls.length, 0, "cancel must not send a request")
@@ -124,13 +124,13 @@ async function testConfirmedConnectionClosesEditor() {
   const pollState = { status: null }
   const page = loadFirmwarePage(current, pollState)
   await page.loadWifi()
-  page.openWifiEditor()
+  page.editWifiSsid({ detail: { value: "Home" } })
   page.setData({ wifiSsid: "NewNet", wifiPassword: "password8" })
   pollState.status = { configured: true, connected: true, ssid: "NewNet", ip: "192.168.4.9" }
 
   await page.saveWifi()
   assert.deepEqual(session.configureWifiCalls, [{ ssid: "NewNet", password: "password8" }])
-  assert.equal(page.data.wifiEditorOpen, false, "connected status with IP closes the editor")
+  assert.equal(page.data.wifiDirty, false, "connected status with IP closes the editor")
   assert.equal(page.data.wifiBusy, false)
   assert.equal(page.data.wifiPassword, "", "password is cleared after success")
   assert.equal(page.data.wifiError, "")
@@ -149,11 +149,11 @@ async function testIncompleteOrFailedConnectionStaysOpen() {
     const session = makeSession({ configured: true, connected: true, ssid: "Home", ip: "192.168.1.8" })
     const page = loadFirmwarePage({ session }, { status })
     await page.loadWifi()
-    page.openWifiEditor()
+    page.editWifiSsid({ detail: { value: "Home" } })
     page.setData({ wifiSsid: "NewNet", wifiPassword: "password8" })
 
     await page.saveWifi()
-    assert.equal(page.data.wifiEditorOpen, true, "incomplete or failed connection keeps the editor open")
+    assert.equal(page.data.wifiDirty, true, "incomplete or failed connection keeps the editor open")
     assert.equal(page.data.wifiBusy, false)
     assert.match(page.data.wifiError, /失败|超时/)
     assert.equal(page.data.wifiMessage, "")
@@ -164,11 +164,11 @@ function testHideClosesEditor() {
   installRuntime()
   const session = makeSession({ configured: true, connected: true, ssid: "Home", ip: "192.168.1.8" })
   const page = loadFirmwarePage({ session }, { status: null })
-  page.setData({ wifiEditorOpen: true, wifiPassword: "temporary-secret", keyboardBottom: 300 })
+  page.setData({ wifiDirty: true, wifiPassword: "temporary-secret", showPassword: true })
   page.onHide()
-  assert.equal(page.data.wifiEditorOpen, false)
+  assert.equal(page.data.wifiDirty, false)
   assert.equal(page.data.wifiPassword, "")
-  assert.equal(page.data.keyboardBottom, 0)
+  assert.equal(page.data.showPassword, false)
   assert.equal(session.configureWifiCalls.length, 0)
 }
 
