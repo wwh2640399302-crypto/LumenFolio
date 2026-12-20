@@ -27,6 +27,10 @@
 
     <view class="panel-card stack setting-body" wx:if="{{openSection === 'wifi'}}">
       <block wx:if="{{connectionKind === 'bluetooth'}}">
+        <view class="row-between">
+          <view class="heading">设备 Wi-Fi</view>
+          <view class="badge {{wifi.connected ? 'online' : ''}}">{{wifi ? wifiBrief : diskBusy ? '电脑占用' : wifiError ? '读取失败' : '读取中'}}</view>
+        </view>
         <button
           class="task-bar tone-blue wifi-network-row"
           hover-class="tap-pressed"
@@ -38,7 +42,7 @@
             <view class="line-icon sm icon-wifi"></view>
           </view>
           <view class="task-content">
-            <view class="task-meta">{{wifi ? (wifi.connected ? '已连接' + (wifi.ip ? ' · ' + wifi.ip : '') : wifiSummary) : (wifiError ? '可手动配置' : diskBusy ? '电脑正在管理 SD 卡' : '正在读取状态…')}}</view>
+            <view class="task-meta">{{wifi ? (wifi.connected ? (wifi.ip ? 'IP ' + wifi.ip : '已接入局域网') : wifi.active === false && wifi.configured ? '传图或更新天气时自动唤醒' : wifiSummary) : (wifiError ? '可手动配置' : diskBusy ? '电脑正在管理 SD 卡' : '正在读取状态…')}}</view>
             <view class="task-title">{{wifi ? (wifi.ssid || '尚未配置 Wi-Fi') : '相框 Wi-Fi'}}</view>
           </view>
           <view class="task-pill">{{wifi && wifi.connected ? '修改' : (wifi && wifi.configured ? '重配' : '配置')}}</view>
