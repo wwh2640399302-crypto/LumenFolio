@@ -35,14 +35,15 @@ function wifiSummary(wifi) {
   return reason ? `已配网 · ${reason}` : "已配网 · 正在连接…"
 }
 
-/** 首页配网条只显示结论；SSID、IP 与错误原因放在点开的详情里。 */
-function wifiBrief(wifi) {
+/** 首页配网条和设置页共用状态，设置页的窄标签只展示连接阶段。 */
+function wifiBrief(wifi, compact = false) {
   if (!wifi) return "读取中…"
-  if (wifi.connected) return "已配网 · 已连接"
+  const prefix = compact ? "" : "已配网 · "
+  if (wifi.connected) return prefix + "已连接"
   if (!wifi.configured) return "未配网"
-  if (wifi.active === false) return "已配网 · 休眠"
-  if (Number(wifi.reason)) return "已配网 · 连接异常"
-  return "已配网 · 连接中…"
+  if (wifi.active === false) return prefix + "休眠"
+  if (Number(wifi.reason)) return prefix + "连接异常"
+  return prefix + "连接中…"
 }
 
 /** 生成一次配网失败的可操作提示；超时时带上最后一次设备状态。 */

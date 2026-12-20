@@ -131,13 +131,24 @@
   margin-top: 24rpx;
 }
 
-.setting-trigger {
-  gap: 16rpx;
+.disclosure {
+  flex: none;
+  width: 14rpx;
+  height: 14rpx;
+  margin-right: 6rpx;
+  border-right: 4rpx solid currentColor;
+  border-bottom: 4rpx solid currentColor;
+  transform: rotate(45deg);
 }
 
-.task-bar.is-disabled {
-  filter: grayscale(1);
-  opacity: 0.55;
+.disclosure.expanded {
+  transform: rotate(225deg);
+}
+
+.setting-trigger {
+  min-height: 112rpx;
+  padding: 16rpx 26rpx !important;
+  gap: 16rpx;
 }
 
 .setting-body {
@@ -163,10 +174,10 @@
 .settings-footer {
   padding: 12rpx 0 8rpx;
   text-align: center;
-  font-size: 22rpx;
+  font-size: 24rpx;
   font-weight: 600;
   letter-spacing: 0.4rpx;
-  color: rgba(22, 22, 22, .45);
+  color: #6B675E;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -194,7 +205,7 @@
   }
 
   .settings-footer {
-    color: rgba(244, 238, 226, .45);
+    color: #C7C0B3;
   }
 
   .selected-name {

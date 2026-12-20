@@ -4,7 +4,7 @@ const { clearMiniProgramCaches } = require("../../frame/local-cache")
 const workspace = require("../../frame/workspace")
 const { inspectFirmware } = require("../../frame/protocol")
 const { release, updateInfo, loadFirmware } = require("../../frame/firmware")
-const { wifiSummary, wifiFailure, validationError, standbyInfo, usbDiskInfo, pollWifi } = require("../../frame/wifi")
+const { wifiSummary, wifiBrief, wifiFailure, validationError, standbyInfo, usbDiskInfo, pollWifi } = require("../../frame/wifi")
 const { userMessage } = require("../../frame/errors")
 
 Page({
@@ -17,6 +17,7 @@ Page({
     connectionLabel: "",
     wifi: null,
     wifiSummary: "",
+    wifiBrief: "",
     standbyMode: null,
     standbyShort: "",
     standbyDesc: "",
@@ -74,9 +75,13 @@ Page({
     })
     if (this.owner !== session) {
       this.owner = session
+      this.wifiToken = (this.wifiToken || 0) + 1
       this.image = null
       this.setData({
         selected: "", version: "", progress: "", error: "",
+        deviceName: "", deviceNameEditing: false, deviceNameDraft: "", deviceNameBusy: false,
+        deviceNameError: "", deviceNameMessage: "",
+        wifiEditorOpen: false, wifiPassword: "", wifiBusy: false, wifiError: "",
         wifi: null, wifiSsid: "", wifiSummary: "", wifiMessage: "",
         usbDiskMode: null, usbDiskShort: "", usbDiskDesc: "", usbDiskState: "",
         usbDiskStateLabel: "", usbDiskMessage: "", usbDiskError: "", usbBusy: false,
@@ -188,6 +193,11 @@ Page({
 
   upgradeLockReason(status = this.pageSession?.lastStatus) {
     if (!this.pageSession) return "未连接相框"
+    return this.maintenanceLockReason(status)
+  },
+
+  /** 升级和恢复出厂都需要相框空闲且供电稳定，二次确认后重新检查。 */
+  maintenanceLockReason(status) {
     if (this.data.busy) return "正在升级，请等待完成"
     if (this.data.resetBusy) return "正在恢复出厂"
     if (this.data.wifiBusy) return "正在修改 Wi-Fi 或待机设置"
@@ -226,7 +236,7 @@ Page({
       if (this.data.playlistBusy) this.setData({ playlistBusy: false })
     } else if (session && wasLocked && session === this.pageSession && !this.data.playlistBusy) {
       this.syncPlaylist()
-      if (this.data.openSection === "usb") this.loadWifi()
+      if (!this.data.wifi || this.data.openSection === "usb") this.loadWifi()
     }
     this.refreshUpgradeLock(status)
     if (!status) {
@@ -245,6 +255,7 @@ Page({
   },
 
   editDeviceName() {
+    if (this.data.diskBusy) return
     if (this.data.connectionKind !== "bluetooth") {
       this.setData({ deviceNameError: "设备改名需通过蓝牙连接相框" })
       return
@@ -270,8 +281,9 @@ Page({
   },
 
   async saveDeviceName() {
+    if (this.data.diskBusy) return
     const session = this.pageSession
-    if (!session || this.data.deviceNameBusy) return
+    if (!session || session.link.kind !== "bluetooth" || this.data.deviceNameBusy) return
     const name = String(this.data.deviceNameDraft || "").trim()
     if (!name) {
       this.setData({ deviceNameError: "设备名称不能为空" })
@@ -292,7 +304,7 @@ Page({
       if (session !== this.pageSession) return
       this.setData({ deviceNameError: userMessage(error, "修改设备名称失败，请检查相框连接后重试。") })
     } finally {
-      if (session === this.pageSession) {
+      if (session === this.owner) {
         this.setData({ deviceNameBusy: false })
         this.refreshUpgradeLock()
       }
@@ -314,7 +326,7 @@ Page({
     const next = this.data.openSection === section ? "" : section
     this.setData({ openSection: next })
     clearTimeout(this.usbTimer)
-    if (next === "usb" && this.pageSession) this.loadWifi()
+    if ((next === "usb" || next === "wifi") && this.pageSession && !this.data.wifiBusy) this.loadWifi()
     if (next === "info" && this.pageSession) this.pageSession.liveStatus().catch(() => {})
     if (next === "ota" && this.pageSession && !this.data.busy) this.pageSession.liveStatus().catch(() => {})
   },
@@ -332,6 +344,7 @@ Page({
     this.setData({
       wifi,
       wifiSummary: wifi ? wifiSummary(wifi) : "",
+      wifiBrief: wifi ? wifiBrief(wifi, true) : "",
       standbyMode: standby.mode,
       standbyShort: standby.short,
       standbyDesc: standby.desc,
@@ -384,12 +397,20 @@ Page({
     }
   },
 
+  retryPlaylist() {
+    if (!this.data.playlistBusy && !this.data.busy) this.syncPlaylist()
+  },
+
   togglePlaylist(event) {
+    if (!this.data.playlist || this.data.playlistBusy || this.data.busy) return
     this.syncPlaylist({ enabled: event.detail.value, minutes: this.data.playlist.minutes })
   },
 
   chooseDefault() {
-    if (!this.data.diskBusy && !this.data.playlistBusy && !this.data.busy) chooseDuration(false, (minutes) => {
+    const session = workspace.current()
+    if (!session || this.data.diskBusy || this.data.playlistBusy || this.data.busy) return
+    chooseDuration(false, (minutes) => {
+      if (session !== workspace.current() || !this.data.playlist || this.data.playlistBusy || this.data.busy) return
       this.syncPlaylist({ enabled: this.data.playlist.enabled, minutes })
     })
   },
@@ -398,24 +419,28 @@ Page({
     const mode = Number(event.currentTarget.dataset.mode)
     const session = workspace.current()
     if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy || this.data.busy || ![0, 1, 2].includes(mode)) return
-    if (mode === this.data.standbyMode) return
+    if (mode === this.data.standbyMode || this.data.usbBusy) return
+    const token = this.wifiToken = (this.wifiToken || 0) + 1
     this.setData({ wifiBusy: true, wifiError: "" })
     this.refreshUpgradeLock()
     try {
       const wifi = await session.wireless(`standby=${mode}`)
-      if (session === workspace.current()) this.applyWifi(wifi)
+      if (token === this.wifiToken && session === workspace.current()) this.applyWifi(wifi)
     } catch (error) {
+      if (token !== this.wifiToken || session !== workspace.current()) return
       this.setData({ wifiError: userMessage(error, "切换蓝牙待机模式失败，请稍后重试。") })
     } finally {
-      this.setData({ wifiBusy: false })
-      this.refreshUpgradeLock()
+      if (token === this.wifiToken) {
+        this.setData({ wifiBusy: false })
+        this.refreshUpgradeLock()
+      }
     }
   },
 
   async selectUsbDiskMode(event) {
     const mode = Number(event.currentTarget.dataset.mode)
     const session = workspace.current()
-    if (!session || session.link.kind !== "bluetooth" || this.data.usbBusy || this.data.busy || ![0, 1].includes(mode)) return
+    if (!session || session.link.kind !== "bluetooth" || this.data.usbBusy || this.data.wifiBusy || this.data.busy || ![0, 1].includes(mode)) return
     if (mode === this.data.usbDiskMode) return
     clearTimeout(this.usbTimer)
     this.usbTimer = null
@@ -434,17 +459,21 @@ Page({
       }
       this.applyWifi(wifi, { usbDiskMessage: message || info.message })
     } catch (error) {
+      if (token !== this.wifiToken || session !== workspace.current()) return
       this.setData({ usbDiskError: userMessage(error, "切换 USB 连接模式失败，请稍后重试。") })
     } finally {
-      this.setData({ usbBusy: false })
-      this.refreshUpgradeLock()
+      if (token === this.wifiToken) {
+        this.setData({ usbBusy: false })
+        this.refreshUpgradeLock()
+      }
     }
   },
 
   async loadWifi() {
-    const token = this.wifiToken
     const session = workspace.current()
-    if (!session || session.link.kind !== "bluetooth" || this.data.usbBusy || this.data.diskBusy) return
+    if (!session || session.link.kind !== "bluetooth" || this.data.usbBusy || this.data.wifiBusy || this.data.diskBusy) return
+    const token = this.wifiToken = (this.wifiToken || 0) + 1
+    this.setData({ wifiError: "" })
     try {
       const wifi = await session.wifiStatus()
       if (this.data.wifiEditorOpen) return
@@ -455,6 +484,7 @@ Page({
       })
     } catch (error) {
       if (token !== this.wifiToken || session !== workspace.current()) return
+      if (this.data.wifiEditorOpen) return
       this.applyWifi(null, {
         wifiSummary: "",
         wifiError: userMessage(error, "读取相框 Wi-Fi 失败，请检查连接后重试。"),
@@ -464,7 +494,7 @@ Page({
 
   openWifiEditor() {
     const session = workspace.current()
-    if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy || this.data.busy) return
+    if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy || this.data.usbBusy || this.data.busy) return
     this.setData({
       wifiEditorOpen: true,
       showPassword: false,
@@ -503,7 +533,7 @@ Page({
 
   async saveWifi() {
     const session = workspace.current()
-    if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy || this.data.busy) return
+    if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy || this.data.usbBusy || this.data.busy) return
     const ssid = this.data.wifiSsid.trim()
     const password = this.data.wifiPassword
     const invalid = validationError(ssid, password)
@@ -609,8 +639,9 @@ Page({
       wx.showToast({ title: "请先在电脑上安全弹出相框磁盘", icon: "none" })
       return
     }
-    if (this.data.busy || this.data.wifiBusy) {
-      wx.showToast({ title: "请等待当前操作完成后再试", icon: "none" })
+    const reason = this.maintenanceLockReason(session.lastStatus)
+    if (reason) {
+      wx.showToast({ title: reason, icon: "none" })
       return
     }
     wx.showModal({
@@ -636,7 +667,7 @@ Page({
       return
     }
     if (!session || session.link.kind !== "bluetooth" || this.data.resetBusy ||
-        this.data.busy || this.data.wifiBusy || this.data.diskBusy) return
+        this.maintenanceLockReason(session.lastStatus)) return
     const token = (this.resetToken = (this.resetToken || 0) + 1)
     this.setData({ resetBusy: true, resetError: "", resetMessage: "正在恢复出厂，相框即将重启…" })
     this.refreshUpgradeLock()
