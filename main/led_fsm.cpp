@@ -59,6 +59,9 @@ struct event_item {
 int event_rank(led_event_t event)
 {
     switch (event) {
+    case LED_EV_WAKE:
+    case LED_EV_REFRESH:
+    case LED_EV_OCCUPIED:
     case LED_EV_ANOMALY: return 0;
     case LED_EV_TIMEOUT: return 0;
     case LED_EV_BATTERY: return 1;
@@ -81,7 +84,7 @@ int state_rank(led_state_t state)
     }
 }
 
-// 两级队列：s_queue 负责跨任务投递，fsm_task 每轮至多取一条放进 s_pending。
+// 两级队列：s_queue 负责跨任务投递，fsm_task 每轮批量取出放进 s_pending。
 // s_pending 按优先级插入，所以后到的高优先级会排到已积压的低优先级前面。
 // s_pending、s_pending_count、s_battery_percent 只由 fsm_task 读写。
 // s_state_on 由调用方写、fsm_task 读，单字节不加锁。
@@ -96,6 +99,12 @@ bool s_led_written = false;
 
 void enqueue(const event_item &item)
 {
+    for (uint8_t i = 0; i < s_pending_count; ++i) {
+        if (s_pending[i].event == item.event) {
+            s_pending[i] = item;
+            return;
+        }
+    }
     if (s_pending_count == kQueueDepth) {
         ESP_LOGW(kTag, "事件队列已满，丢弃 %d", item.event);
         return;
@@ -205,7 +214,7 @@ bool fade_to(color target, uint32_t duration_ms, bool interruptible = false,
     constexpr float kPi = 3.14159265f;
     for (uint32_t step = 1; step <= steps; ++step) {
         if (interruptible) {
-            if (interrupt_rank < 0 && uxQueueMessagesWaiting(s_queue) > 0) {
+            if (uxQueueMessagesWaiting(s_queue) > 0) {
                 return false;
             }
             led_state_t now;
@@ -227,29 +236,45 @@ bool fade_to(color target, uint32_t duration_ms, bool interruptible = false,
     return true;
 }
 
-// 播一个一次性灯语。期间新到的事件只入队，播完再出。
+/** @brief 一次性提示同样按 20 ms 检查按键与持续灯语，避免长时间占灯。 */
+void pulse(color target, uint32_t fade, uint32_t hold, int rank)
+{
+    if (!fade_to(target, fade, true, false, LED_STATE_CHARGING, rank)) return;
+    for (uint32_t elapsed = 0; elapsed < hold; elapsed += kFadeStepMs) {
+        led_state_t state;
+        if (uxQueueMessagesWaiting(s_queue) ||
+            (active_state(&state) && state_rank(state) <= rank)) return;
+        vTaskDelay(pdMS_TO_TICKS(kFadeStepMs));
+    }
+    fade_to(kOff, fade, true, false, LED_STATE_CHARGING, rank);
+}
+
 void play(const event_item &item)
 {
     switch (item.event) {
     case LED_EV_ANOMALY:
         for (uint8_t n = 0; n < kAnomalyFlashes; ++n) {
             // 异常灯语较长，但刷新/传输状态出现时必须立即让出，不能把设备状态灯锁死 3 秒。
-            if (!fade_to(kRed, kFastHalfMs, true, false, LED_STATE_CHARGING, 1)) return;
-            if (!fade_to(kOff, kFastHalfMs, true, false, LED_STATE_CHARGING, 1)) return;
+            if (!fade_to(kRed, kFastHalfMs, true, false, LED_STATE_CHARGING, 3)) return;
+            if (!fade_to(kOff, kFastHalfMs, true, false, LED_STATE_CHARGING, 3)) return;
         }
+        break;
+    case LED_EV_OCCUPIED:
+        pulse(kWhite, 100, kShortHoldMs, 1);
+        pulse(kWhite, 100, kShortHoldMs, 1);
+        break;
+    case LED_EV_WAKE:
+    case LED_EV_REFRESH:
+        pulse(item.event == LED_EV_WAKE ? kWhite : kYellow, 100, kShortHoldMs, 1);
         break;
     case LED_EV_BATTERY: {
         s_battery_percent = item.percent;
         const uint32_t hold_ms = kHoldMs > 2 * kEventFadeMs ? (kHoldMs - 2 * kEventFadeMs) : kEventHoldMs;
-        fade_to(battery_color(item.percent), kEventFadeMs);
-        vTaskDelay(pdMS_TO_TICKS(hold_ms));
-        fade_to(kOff, kEventFadeMs);
+        pulse(battery_color(item.percent), kEventFadeMs, hold_ms, 3);
         break;
     }
     case LED_EV_NO_IMAGE:
-        fade_to(kYellow, 100);
-        vTaskDelay(pdMS_TO_TICKS(kShortHoldMs));
-        fade_to(kOff, 140);
+        pulse(kYellow, 100, kShortHoldMs, 3);
         break;
     case LED_EV_BLE_CONNECTED:
     case LED_EV_WIFI_CONNECTED:
@@ -258,9 +283,7 @@ void play(const event_item &item)
         const color c = (item.event == LED_EV_BLE_CONNECTED || item.event == LED_EV_WIFI_CONNECTED) ? kWhite
                       : item.event == LED_EV_DONE ? kGreen
                       : kRed;
-        fade_to(c, kEventFadeMs);
-        vTaskDelay(pdMS_TO_TICKS(kEventHoldMs));
-        fade_to(kOff, kEventFadeMs);
+        pulse(c, kEventFadeMs, kEventHoldMs, item.event == LED_EV_TIMEOUT ? 1 : 3);
         break;
     }
     }
@@ -289,7 +312,7 @@ void fsm_task(void *)
     show(kOff);
     for (;;) {
         event_item item;
-        if (xQueueReceive(s_queue, &item, 0) == pdTRUE) {
+        while (s_pending_count < kQueueDepth && xQueueReceive(s_queue, &item, 0) == pdTRUE) {
             enqueue(item);
         }
 

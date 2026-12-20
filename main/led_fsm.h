@@ -19,6 +19,9 @@
  */
 typedef enum {
     LED_EV_ANOMALY = 0,     // 红色快闪十次
+    LED_EV_WAKE,            // 白灯短闪，已进入交互窗口
+    LED_EV_REFRESH,         // 黄灯短闪，已收到重刷
+    LED_EV_OCCUPIED,        // 白灯双闪，蓝牙连接已占用
     LED_EV_BATTERY,         // 电量颜色常亮一次
     LED_EV_BLE_CONNECTED,   // 白色慢闪一次
     LED_EV_WIFI_CONNECTED,  // 白色慢闪一次
@@ -51,7 +54,7 @@ typedef enum {
 esp_err_t led_fsm_init(void);
 
 /**
- * @brief 入队一条一次性灯语，立即返回，不打断正在播的那一条。
+ * @brief 入队一条一次性灯语，立即返回，按键和持续状态可打断电量提示。
  * @param event 要播放的事件。
  * @param percent 仅 LED_EV_BATTERY 使用，0–100；超过 100 按 100。
  * @return 未初始化为 ESP_ERR_INVALID_STATE，投递队列满为 ESP_ERR_NO_MEM。

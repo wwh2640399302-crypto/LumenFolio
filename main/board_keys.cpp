@@ -4,6 +4,7 @@
 
 #include "app.h"
 #include "board_ble.h"
+#include "led_fsm.h"
 #include "board_pins.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -45,10 +46,13 @@ QueueHandle_t s_queue;
 TaskHandle_t s_key_task;
 bool s_irq_ready;
 bool s_aux_wake;
+bool s_released;
+std::atomic<bool> s_standby{false};
+std::atomic<bool> s_interacting{false};
 std::atomic<bool> s_aux_timed_out{false};
 // 刷新期间置位；解锁后再保留一个短冷却窗。
-volatile bool s_locked;
-volatile TickType_t s_lock_until;
+std::atomic<bool> s_locked;
+std::atomic<TickType_t> s_lock_until;
 
 bool press_allowed(TickType_t now)
 {
@@ -76,7 +80,7 @@ void key_isr(void *context)
     const auto index = reinterpret_cast<size_t>(context);
     gpio_intr_disable(kRoutes[index].pin);
     BaseType_t woken = pdFALSE;
-    vTaskNotifyGiveFromISR(s_key_task, &woken);
+    if (s_key_task) vTaskNotifyGiveFromISR(s_key_task, &woken);
     if (woken) portYIELD_FROM_ISR();
 }
 
@@ -113,7 +117,6 @@ void wait_for_press()
     for (const auto &route : kRoutes) gpio_intr_enable(route.pin);
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     for (const auto &route : kRoutes) gpio_intr_disable(route.pin);
-    app_sample_power_now();
 }
 
 /**
@@ -121,8 +124,7 @@ void wait_for_press()
  *
  * 只有“稳定松开 -> 稳定按下”才产生一次翻页事件；按住不连发，松手回弹
  * 也不会被当成第二次按下。KEY3 在稳定按下后计长按，稳定松开时补短按。
- * 深睡由 KEY3 唤醒时，首次按住/松开只用于唤醒并在松开后开启 10 秒窗口，
- * 窗口内第二次按下才进入短按/长按判定。
+ * 待机首次短按唤醒，松开后开启 10 秒窗口。持续长按可直接进入配对。
  */
 void key_task(void *)
 {
@@ -144,6 +146,7 @@ void key_task(void *)
 
     // 深睡由 KEY3 唤醒时，首次按下只负责唤醒。若任务启动时键已松开，也仍把
     // 本次唤醒视作第一次按下，从当前时刻开启完整 10 秒窗口。
+    if (s_aux_wake && s_released) stable[kAuxIndex] = false;
     bool aux_waiting_release = s_aux_wake && stable[kAuxIndex];
     bool aux_waiting_second = s_aux_wake && !stable[kAuxIndex];
     bool aux_second_candidate = false;
@@ -154,7 +157,9 @@ void key_task(void *)
     constexpr TickType_t stable_ticks = pdMS_TO_TICKS(kStableMs);
     constexpr TickType_t long_ticks = pdMS_TO_TICKS(kAuxLongPressMs);
 
+    bool standby_press = false;
     bool tracking = true;
+    s_interacting.store(s_aux_wake);
     for (;;) {
         const bool aux_pending = aux_waiting_release || aux_waiting_second;
         if (!tracking && !aux_pending && s_irq_ready) {
@@ -170,6 +175,7 @@ void key_task(void *)
             const bool was_candidate = candidate[i];
             tracking |= raw || stable[i];
             if (raw != candidate[i]) {
+                if (raw && i == kAuxIndex) standby_press = s_standby.load();
                 candidate[i] = raw;
                 changed_at[i] = now;
             }
@@ -186,10 +192,10 @@ void key_task(void *)
             if (candidate[i] != stable[i] && now - changed_at[i] >= stable_ticks) {
                 stable[i] = candidate[i];
                 if (stable[i]) {
-                    pressed_at[i] = now;
+                    pressed_at[i] = changed_at[i];
                     long_fired[i] = false;
                     if (kRoutes[i].key != BOARD_KEY_AUX) {
-                        if (s_aux_wake) {
+                        if (aux_pending) {
                             aux_waiting_second = false;
                             aux_second_candidate = false;
                             if (aux_waiting_release) aux_skip_window = true;
@@ -202,6 +208,10 @@ void key_task(void *)
                             ESP_LOGI(kTag, "%s 按下但被%s忽略", kRoutes[i].name,
                                      s_locked ? "刷新锁" : "冷却窗");
                         }
+                    } else if (!aux_waiting_second && standby_press) {
+                        aux_waiting_release = true;
+                        led_event_post(LED_EV_WAKE, 0);
+                        app_sample_power_now();
                     } else if (aux_waiting_second) {
                         aux_waiting_second = false;
                         aux_second_candidate = false;
@@ -221,16 +231,21 @@ void key_task(void *)
                     }
                 } else if (kRoutes[i].key == BOARD_KEY_AUX && !long_fired[i]) {
                     ESP_LOGI(kTag, "%s 短按", kRoutes[i].name);
-                    post_event(BOARD_KEY_AUX);
+                    if (s_locked) {
+                        ESP_LOGI(kTag, "正在刷新，合并重刷请求");
+                    } else {
+                        led_event_post(LED_EV_REFRESH, 0);
+                        post_event(BOARD_KEY_AUX);
+                    }
                 }
             }
 
             if (kRoutes[i].key == BOARD_KEY_AUX && stable[i] && !long_fired[i] &&
-                !aux_waiting_release && !aux_waiting_second &&
-                now - pressed_at[i] >= long_ticks) {
+                raw && !aux_waiting_second && now - pressed_at[i] >= long_ticks) {
+                aux_waiting_release = false;
+                aux_skip_window = false;
                 long_fired[i] = true;
                 ESP_LOGI(kTag, "%s 长按，打开蓝牙窗口", kRoutes[i].name);
-                app_sample_power_now();
                 board_ble_open_window();
             }
 
@@ -239,9 +254,13 @@ void key_task(void *)
             }
         }
 
+        const bool interacting = tracking || aux_waiting_release || aux_waiting_second;
+        if (s_interacting.exchange(interacting) != interacting) app_wake_guard();
+
         if (aux_waiting_second && !aux_second_candidate &&
             static_cast<int32_t>(now - aux_deadline) >= 0) {
             aux_waiting_second = false;
+            s_interacting.store(false);
             s_aux_timed_out.store(true);
             ESP_LOGI(kTag, "%s 二次判定窗口已过期，等待其他交互或回睡", kRoutes[kAuxIndex].name);
             app_wake_guard();
@@ -251,7 +270,17 @@ void key_task(void *)
 
 }  // namespace
 
-esp_err_t board_keys_init(bool aux_wake)
+void board_keys_set_standby(bool standby)
+{
+    s_standby.store(standby);
+}
+
+bool board_keys_interacting()
+{
+    return s_interacting.load();
+}
+
+esp_err_t board_keys_init(bool aux_wake, bool released)
 {
     if (s_queue != nullptr) {
         return ESP_OK;
@@ -262,6 +291,7 @@ esp_err_t board_keys_init(bool aux_wake)
         return ESP_ERR_NO_MEM;
     }
     s_aux_wake = aux_wake;
+    s_released = released;
     s_aux_timed_out.store(false);
     s_locked = false;
     s_lock_until = 0;
@@ -270,7 +300,7 @@ esp_err_t board_keys_init(bool aux_wake)
     if (!s_irq_ready) {
         ESP_LOGW(kTag, "按键中断不可用，回退扫描：%s", esp_err_to_name(irq));
     }
-    if (xTaskCreate(key_task, "keys", 4096, nullptr, 3, &s_key_task) != pdPASS) {
+    if (xTaskCreate(key_task, "keys", 4096, nullptr, 6, &s_key_task) != pdPASS) {
         board_keys_prepare_sleep();
         vQueueDelete(s_queue);
         s_queue = nullptr;

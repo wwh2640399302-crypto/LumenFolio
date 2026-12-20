@@ -36,11 +36,18 @@ typedef struct {
 /**
  * @brief 创建中断、按键任务和事件队列。中断初始化失败时回退到轮询。重复调用返回 ESP_OK。
  *
- * @param aux_wake 是否由 KEY3 唤醒。首次按下只负责唤醒，松开后开启 10 秒二次判定窗口；
- *                 窗口内第二次按下才补判短按或长按。
+ * @param aux_wake 是否由 KEY3 唤醒。首次短按只负责唤醒，松开后开启 10 秒二次判定窗口；
+ *                 持续按住 2 秒也可直接配对。
+ * @param released 启动早期是否已观察到唤醒键松开。
  * @return ESP_OK 成功；队列或任务创建失败时返回底层错误码。
  */
-esp_err_t board_keys_init(bool aux_wake);
+esp_err_t board_keys_init(bool aux_wake, bool released = false);
+
+/** @brief 标记间歇待机，首次短按仅唤醒。 */
+void board_keys_set_standby(bool standby);
+
+/** @brief 判断按键操作与二次判定窗口是否仍需保持唤醒。 */
+bool board_keys_interacting();
 
 /**
  * @brief 查询 KEY3 深睡唤醒后的 10 秒二次判定窗口是否已过期。

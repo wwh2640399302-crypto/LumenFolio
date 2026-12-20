@@ -509,6 +509,12 @@ void open_window(ble_npl_event *)
 {
     if (s_stopping) return;
     s_adv_failures = 0;
+    if (s_conn != BLE_HS_CONN_HANDLE_NONE) {
+        // 连接占用时不能广播，保留会话，避免误中断传图或 OTA。
+        ESP_LOGI(kTag, "已有 BLE 连接，请先断开再配对");
+        led_event_post(LED_EV_OCCUPIED, 0);
+        return;
+    }
     s_window_until_us = esp_timer_get_time() + kWindowMs * 1000LL;
     keep_awake();
     ble_npl_callout_reset(&s_window_timer, ble_npl_time_ms_to_ticks32(kWindowMs));
@@ -581,6 +587,7 @@ void board_ble_open_window()
     if (s_stopping) return;
     if (!s_started) s_started = start_host();
     if (s_started) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_open_event);
+    else led_event_post(LED_EV_TIMEOUT, 0);
 }
 
 void board_ble_resume_update(bool pending)

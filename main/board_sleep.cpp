@@ -68,6 +68,11 @@ lumenfolio::board_sleep::wake_info lumenfolio::board_sleep::wakeup()
         info.key = true;
         info.which = BOARD_KEY_AUX;
     }
+    // 同时命中定时器和 EXT1 时，优先用户操作，避免维护分支直接回睡。
+    if (info.key) {
+        info.timer = false;
+        s_timer_wakes = 0;
+    }
     return info;
 }
 

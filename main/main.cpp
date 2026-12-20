@@ -1060,7 +1060,10 @@ void power_guard_task(void *)
         const bool can_slow = awake && !powered && !s_sleep_hold && !board_wifi_active() &&
                               !board_ble_needs_full_speed() && status.phase == otaIdle &&
                               s_frame_transfer_count.load() == 0;
-        const bool standby = can_slow && !busy && keep_ble && standby_mode == 1;
+        const bool standby = can_slow && !busy && keep_ble && standby_mode == 1 &&
+                             !board_keys_interacting();
+        // 满频锁刚释放时仍保留直接重刷的手感，持续闲置才采用唤醒首击。
+        board_keys_set_standby(standby && esp_timer_get_time() - s_idle_since_us >= 10000000);
         if (was_standby && !standby && !powered && display == display_state::idle) app_sample_power_now();
         was_standby = standby;
         const bool panel = can_slow && panel_lock && s_panel_wait;
@@ -1083,7 +1086,7 @@ void power_guard_task(void *)
         if (board_ble_active()) {
             s_interactive_wake.store(true);
         }
-        if (s_sleep_hold || powered || busy || keep_ble ||
+        if (s_sleep_hold || powered || busy || keep_ble || board_keys_interacting() ||
             board_ble_active() || !gpio_get_level(lumenfolio::board::kKey3)) {
             continue;
         }
@@ -1521,11 +1524,17 @@ void display_task(void *)
         }
         s_idle_since_us = esp_timer_get_time();
 
-        const int count = playlist_frame_count();
+        const int count = picked.cmd == display_cmd::refresh ? playlist_frame_count() : 0;
         s_display_state = display_state::busy;
         const DisplayKeyLock key_lock;
         // 丢弃从本轮取键到锁定之间到达的边沿，防止刷新结束后再补翻一张。
-        while (keys != nullptr && xQueueReceive(keys, &key, 0) == pdTRUE) {}
+        while (keys && xQueueReceive(keys, &key, 0) == pdTRUE) {
+            if (key.key == BOARD_KEY_AUX) {
+                xQueueSendToFront(keys, &key, 0);
+                app_wake_display();
+                break;
+            }
+        }
 
         // 以最后成功的文件名重新定位，重排后翻页仍从屏上画面出发。
         char current[BOARD_SD_FRAME_NAME_BYTES] = {};
@@ -2287,6 +2296,8 @@ extern "C" void app_main(void)
 #endif
 
     s_wake = lumenfolio::board_sleep::wakeup();
+    const bool aux_wake = s_wake.key && s_wake.which == BOARD_KEY_AUX;
+    const bool aux_released = aux_wake && gpio_get_level(lumenfolio::board::kKey3);
     s_interactive_wake.store(!s_wake.timer);
     bool refresh_on_start = false;
     bool preserve_power_screen = false;
@@ -2377,6 +2388,7 @@ extern "C" void app_main(void)
     if (led != ESP_OK) {
         ESP_LOGW(kTag, "LED 不可用：%s，继续运行", esp_err_to_name(led));
     }
+    if (aux_wake) led_event_post(LED_EV_WAKE, 0);
     otaServiceSetTransferLight(ota_transfer_light);
 
     // 必须先于 nvs_flash_init()：待确认镜像遇到 NVS 错误时不能擦除，
@@ -2394,6 +2406,12 @@ extern "C" void app_main(void)
         return;
     }
     s_nvs_ready = true;
+    s_display_signal = xSemaphoreCreateBinaryStatic(&s_display_signal_storage);
+    // KEY3 独立判定长按，启动时尽早接管唤醒键，免得 SD 和 Wi-Fi 初始化吞掉长按。
+    if (board_keys_init(aux_wake, aux_released) != ESP_OK) {
+        ESP_LOGE(kTag, "按键不可用");
+    }
+
     const esp_err_t name_init = device_name_init();
     if (name_init != ESP_OK) {
         ESP_LOGW(kTag, "设备名称初始化失败：%s", esp_err_to_name(name_init));
@@ -2429,12 +2447,6 @@ extern "C" void app_main(void)
         s_quiet_sample_us = esp_timer_get_time();
     }
     board_wifi_load_config();
-    s_display_signal = xSemaphoreCreateBinaryStatic(&s_display_signal_storage);
-    // KEY3 独立判定长按，启动时尽早接管唤醒键，免得 SD 和 Wi-Fi 初始化吞掉长按。
-    if (board_keys_init(s_wake.key && s_wake.which == BOARD_KEY_AUX) != ESP_OK) {
-        ESP_LOGE(kTag, "按键不可用");
-    }
-
     s_thermal.advance(esp_rtc_get_time_us(), true);
     // 温湿度挂在 3V3_MCU 常电上，不依赖 3V3_EXT，可以先于屏幕起来。
     if (board_i2c_init() == ESP_OK && shtc3_init(board_i2c_bus()) == ESP_OK) {
