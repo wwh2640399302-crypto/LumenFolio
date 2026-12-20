@@ -46,6 +46,7 @@ function describeDate(dateText) {
 function initialData() {
   return {
     previewError: "", memoLines: 0, previewReady: false,
+    memoLayouts: widget.MEMO_LAYOUTS, memoStyle: widget.memoLayout(),
     types, heading: "组件", kind: "", items: [], itemsLoading: false, busy: false, connected: false,
     title: "", body: "", date: "", dateRelation: "", editing: "", editingRule: null, error: "", progress: "",
     playlist: null, playlistBusy: false, playlistError: "", weatherBusy: false,
@@ -314,6 +315,7 @@ Page({
       kind, heading: type.name, title: item ? item.title : (kind === "calendar" ? "月历" : type.name), body: item ? item.body : "",
       editing: item ? item.id : "", editingRule: item && item.rule ? item.rule : null, error: "", progress: "",
       template: Boolean(item && item.template),
+      memoStyle: widget.memoLayout(item && item.layout),
       date, dateRelation: kind === "countdown" ? describeDate(date) : "",
       editingPlace: false, locating: false, searchingCity: false,
       cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1,
@@ -324,6 +326,14 @@ Page({
       if (kind === "weather") this.syncPlaylist()
       else this.preview()
     })
+  },
+
+  chooseMemoStyle(event) {
+    if (this.data.busy || this.data.kind !== "memo") return
+    const memoStyle = widget.memoLayout(event.currentTarget.dataset.layout)
+    if (memoStyle.id === this.data.memoStyle.id) return
+    clearTimeout(this.paintTimer)
+    this.setData({ memoStyle, previewReady: false, previewError: "", error: "", progress: "" }, () => this.preview())
   },
 
   change(event) {
@@ -346,6 +356,7 @@ Page({
     }
     const target = Math.floor(Date.parse(`${date}T00:00:00Z`) / 86400000)
     const safeTitle = kind === "calendar" ? (title.trim() || "月历") : title.trim()
+    if (kind === "memo") return { kind, title: safeTitle, body, target: 0, layout: this.data.memoStyle.id }
     return kind === "weather"
       ? { kind, title: safeTitle, body, target: 0, latitude: weather.latitude, longitude: weather.longitude }
       : { kind, title: safeTitle, body, target: kind === "countdown" ? target : 0 }
@@ -362,7 +373,7 @@ Page({
       try {
         if (!this.buffer) this.buffer = wx.createOffscreenCanvas({ type: "2d", width: 1200, height: 1600 })
         const ctx = this.buffer.getContext("2d")
-        if (kind === "memo") memoLines = widget.memoRows(ctx, model.body).length
+        if (kind === "memo") memoLines = widget.memoRows(ctx, model.body, model.layout).length
         widget.paint(ctx, model)
         canvas.width = 1200
         canvas.height = 1600

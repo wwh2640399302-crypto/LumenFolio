@@ -90,6 +90,21 @@ const widget = require("../miniprogram/frame/widget")
   assert.equal(row.y, 408)
 }
 
+// 网格按码点分格，切换版式超长时阻止上传，计划的续行不产生额外任务。
+{
+  const ctx = mockCtx()
+  const grid = { kind: "memo", layout: "grid", title: "方格", body: "字".repeat(396) }
+  widget.paint(ctx, grid)
+  assert.equal(ctx.texts.at(-1).y, 1454)
+  assert.throws(() => widget.paint(ctx, { ...grid, body: grid.body + "字" }), /22 行/)
+  const plan = { ...grid, layout: "plan", body: "√ " + "读".repeat(24) + "\n散步" }
+  widget.paint(ctx, plan)
+  assert.ok(ctx.texts.some(t => t.text === "1 / 2"))
+  assert.equal(widget.memoRows(ctx, plan.body, "plan").length, 3)
+  assert.equal(widget.memoLayout().id, "lined")
+  assert.throws(() => widget.paint(ctx, { ...plan, body: "任务\n".repeat(11) }), /10 行/)
+}
+
 // 超长寄语不能缩成小字或静默截断。
 assert.throws(() => widget.paint(mockCtx(), { kind: "calendar", title: "月历", body: "好".repeat(80) }), /寄语过长/)
 assert.throws(() => widget.paint(mockCtx(), { kind: "countdown", target: 20800, title: "新年", body: "好".repeat(150) }), /祝福语超过/)

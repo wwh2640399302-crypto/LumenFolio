@@ -166,8 +166,13 @@
         <input class="field capsule-field" placeholder-class="field-placeholder" maxlength="18" placeholder="{{kind === 'countdown' ? '例如：相恋、毕业、春节' : '输入备忘标题'}}" value="{{title}}" data-key="title" bindinput="change" disabled="{{busy}}" />
       </view>
       <view class="field-group" wx:if="{{kind === 'memo'}}">
-        <view class="row-between"><view class="field-label">备忘内容</view><view class="muted">{{memoLines}} / 12 行 · {{body.length}} / 240 字</view></view>
-        <textarea class="field capsule-area widget-notes" placeholder-class="field-placeholder" placeholder="输入备忘内容，最多 12 行" value="{{body}}" maxlength="240" bindinput="change" data-key="body" disabled="{{busy}}" />
+        <view class="field-label">纸张样式</view>
+        <view class="row memo-styles">
+          <button wx:for="{{memoLayouts}}" wx:key="id" class="chip {{memoStyle.id === item.id ? 'selected' : ''}}" data-layout="{{item.id}}" bindtap="chooseMemoStyle" disabled="{{busy}}">{{item.name}}</button>
+        </view>
+        <view class="row-between"><view class="field-label">备忘内容</view><view class="muted">{{memoLines}} / {{memoStyle.limit}} 行</view></view>
+        <view class="muted" wx:if="{{memoStyle.id === 'plan'}}">每行一项，行首加 √ 标记完成。长任务可自动折行。</view>
+        <textarea class="field capsule-area widget-notes" placeholder-class="field-placeholder" placeholder="{{memoStyle.id === 'plan' ? '例如：√ 整理书桌' : '输入备忘内容'}}" value="{{body}}" maxlength="1000" bindinput="change" data-key="body" disabled="{{busy}}" />
       </view>
       <block wx:else>
         <view class="field-group" wx:if="{{kind === 'countdown'}}">

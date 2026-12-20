@@ -46,18 +46,83 @@ function wrapText(ctx, text, maxWidth, fontSize) {
   return rows
 }
 
-/** 保留用户换行，按实际绘制粗体测宽，超出一页时阻止上传，避免悄悄截断。 */
-function memoRows(ctx, body) {
-  return body ? wrapText(ctx, body, 952, 52) : []
+const MEMO_LAYOUTS = [
+  { id: "lined", name: "横线纸", limit: 12 },
+  { id: "grid", name: "方格纸", limit: 22 },
+  { id: "plan", name: "计划纸", limit: 10 },
+]
+
+/** 旧版 LFW1 只有正文，缺省沿用横线纸。 */
+function memoLayout(id) {
+  return MEMO_LAYOUTS.find(layout => layout.id === id) || MEMO_LAYOUTS[0]
 }
 
-function lines(ctx, body) {
-  const rows = memoRows(ctx, body)
-  if (rows.length > 12) throw new Error("正文超过一页，请缩短到 12 行以内")
+/** 计划纸仅在手动换行处创建任务框，自动折行继承该项的完成状态。 */
+function memoRows(ctx, body, layout) {
+  if (!body) return []
+  if (layout !== "plan") {
+    if (layout !== "grid") return wrapText(ctx, body, 952, 52)
+    const rows = []
+    for (const line of body.split("\n")) {
+      const chars = Array.from(line)
+      if (!chars.length) rows.push([])
+      for (let i = 0; i < chars.length; i += 18) rows.push(chars.slice(i, i + 18))
+    }
+    return rows
+  }
+  const rows = []
+  for (const line of body.split("\n")) {
+    const done = /^\s*(?:\[x\]|√|✓)/i.test(line)
+    const content = line.replace(/^\s*(?:\[[x ]\]|√|✓)\s*/i, "")
+    wrapText(ctx, content, 884, 50).forEach((text, index) => {
+      rows.push({ text, done, first: index === 0 && !!content.trim() })
+    })
+  }
   return rows
 }
 
-function memo(ctx, body, title) {
+function memoGrid(ctx, title, rows) {
+  rect(ctx, 72, 74, 14, 108, BLUE)
+  label(ctx, title, 126, 130, Math.min(76, Math.floor(990 / Array.from(title).length)), INK, "left")
+  // 每格 56 像素。正文落在格内，按 Unicode 码点对齐中文与数字。
+  for (let i = 0; i <= 18; i++) rect(ctx, 96 + 56 * i, 250, 2, 1234, BLUE)
+  for (let i = 0; i <= 22; i++) rect(ctx, 96, 250 + 56 * i, 1010, 2, BLUE)
+  for (let i = 0; i < rows.length; i++) {
+    const y = 278 + i * 56
+    rows[i].forEach((char, col) => label(ctx, char, 124 + col * 56, y, 40))
+  }
+}
+
+function memoPlan(ctx, title, rows) {
+  const tasks = rows.filter(row => row.first)
+  const done = tasks.filter(row => row.done).length
+  rect(ctx, 68, 66, 1064, 166, INK)
+  label(ctx, title, 112, 149, Math.min(76, Math.floor(742 / Array.from(title).length)), PAPER, "left")
+  label(ctx, done + " / " + tasks.length, 988, 150, 56, GOLD)
+  rect(ctx, 68, 248, 1064, 12, GOLD)
+  if (tasks.length) rect(ctx, 68, 248, Math.round(1064 * done / tasks.length), 12, GREEN)
+  for (let i = 0; i < 10; i++) {
+    const y = 347 + 126 * i
+    const row = rows[i]
+    rect(ctx, 72, y + 56, 1056, 3, BLUE)
+    if (!row) continue
+    if (row.first) {
+      rect(ctx, 94, y - 28, 56, 56, row.done ? GREEN : INK)
+      if (row.done) {
+        for (let j = 0; j < 13; j++) rect(ctx, 103 + j, y - 3 + j, 7, 7, PAPER)
+        for (let j = 0; j < 23; j++) rect(ctx, 115 + j, y + 9 - j, 7, 7, PAPER)
+      } else rect(ctx, 100, y - 22, 44, 44, PAPER)
+    }
+    label(ctx, row.text, 194, y, 50, row.done ? GREEN : INK, "left")
+  }
+}
+
+function memo(ctx, body, title, layout) {
+  const rows = memoRows(ctx, body, layout)
+  const limit = memoLayout(layout).limit
+  if (rows.length > limit) throw new Error("正文超过一页，请缩短到 " + limit + " 行以内")
+  if (layout === "grid") return memoGrid(ctx, title, rows)
+  if (layout === "plan") return memoPlan(ctx, title, rows)
   rect(ctx, 68, 68, 1088, 1488, INK)
   rect(ctx, 56, 56, 1088, 1488, INK)
   rect(ctx, 62, 62, 1076, 1476, PAPER)
@@ -68,7 +133,6 @@ function memo(ctx, body, title) {
   rect(ctx, 62, 292, 280, 6, GREEN)
   rect(ctx, 114, 300, 2, 1228, RED)
   rect(ctx, 122, 300, 2, 1228, RED)
-  const rows = lines(ctx, body)
   for (let i = 0; i < 12; i++) {
     const y = 390 + i * 94
     rect(ctx, 62, y + 52, 1076, 2, BLUE)
@@ -198,7 +262,7 @@ function paint(ctx, model, today = localDay()) {
     }
   } else if (model.kind === "memo") {
     if (!title) throw new Error("请填写标题")
-    memo(ctx, model.body, title)
+    memo(ctx, model.body, title, model.layout)
   } else {
     if (!title) throw new Error("请填写事件名称")
     countdown(ctx, model.target, today, model.body, title)
@@ -341,4 +405,4 @@ function encode(model, today = localDay()) {
   return data.buffer
 }
 
-module.exports = { localDay, paint, encode, memoRows }
+module.exports = { localDay, paint, encode, memoRows, memoLayout, MEMO_LAYOUTS }
