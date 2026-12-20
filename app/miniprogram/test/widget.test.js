@@ -90,12 +90,22 @@ const widget = require("../miniprogram/frame/widget")
   assert.equal(row.y, 408)
 }
 
-// 网格按码点分格，切换版式超长时阻止上传，计划的续行不产生额外任务。
+// 细格作背景，文字按实际宽度排版，切换版式超长时阻止上传，计划的续行不产生额外任务。
 {
   const ctx = mockCtx()
-  const grid = { kind: "memo", layout: "grid", title: "方格", body: "字".repeat(396) }
+  const grid = { kind: "memo", layout: "grid", title: "方格", body: "字".repeat(650) }
   widget.paint(ctx, grid)
-  assert.equal(ctx.texts.at(-1).y, 1454)
+  assert.equal(ctx.texts.length, 25)
+  assert.equal(ctx.texts[0].text.length, 26)
+  const vertical = ctx.rects.filter(r => r.h === 1600 && r.w === 1)
+  assert.equal(vertical.length, 60)
+  const rgb = vertical[0].color.slice(1).match(/../g).map(hex => parseInt(hex, 16))
+  const dither = require("../miniprogram/frame/dither")
+  assert.equal(dither.renderSync([...rgb, 255], 1, 1, 0)[0], 4, "细格应编码为蓝墨而非纸白")
+  const old = widget.openMemo({ layout: "grid", title: "原标题", body: "原文" })
+  assert.equal(old.body, "原标题\n原文")
+  assert.equal(widget.gridTitle("\n  今天的安排  \n第二段"), "今天的安排")
+  assert.equal(widget.openMemo({ layout: "grid", flow: true, title: "旧标题", body: "新标题" }).body, "新标题")
   assert.throws(() => widget.paint(ctx, { ...grid, body: grid.body + "字" }), /字数超过/)
   const plan = { ...grid, layout: "plan", body: "√ " + "读".repeat(24) + "\n散步" }
   widget.paint(ctx, plan)
@@ -137,7 +147,7 @@ const widget = require("../miniprogram/frame/widget")
   assert.equal(flower.x, 1040)
   const grid = mockCtx()
   widget.paint(grid, { ...model, layout: "grid" })
-  assert.equal(grid.texts.at(-1).x, 1040)
+  assert.equal(grid.texts.at(-1).x, 1080)
   assert.throws(() => widget.paint(mockCtx(), { ...model, title: "字".repeat(30) }), /标题字数超过/)
 }
 

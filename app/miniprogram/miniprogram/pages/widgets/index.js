@@ -46,7 +46,8 @@ function describeDate(dateText) {
 function initialData() {
   return {
     previewError: "", previewReady: false,
-    formats: {}, taskFocus: -1, alignments: ["左对齐", "居中", "右对齐"],
+    formats: {}, formatPanel: "", taskFocus: -1,
+    alignments: [{ id: "left", name: "左对齐" }, { id: "center", name: "居中" }, { id: "right", name: "右对齐" }],
     memoLayouts: widget.MEMO_LAYOUTS, memoColors: widget.MEMO_COLORS, ...widget.memoDraft(), tasks: [],
     types, heading: "组件", kind: "", items: [], itemsLoading: false, busy: false, connected: false,
     title: "", body: "", date: "", dateRelation: "", editing: "", editingRule: null, error: "", progress: "",
@@ -318,7 +319,7 @@ Page({
       kind, heading: type.name, title: item ? item.title : (kind === "calendar" ? "月历" : type.name), body: item ? item.body : "",
       editing: item ? item.id : "", editingRule: item && item.rule ? item.rule : null, error: "", progress: "",
       template: Boolean(item && item.template),
-      ...(kind === "memo" ? this.memoFields(widget.memoDraft(item || {})) : {}),
+      ...(kind === "memo" ? this.memoFields(widget.openMemo(item || {})) : {}),
       date, dateRelation: kind === "countdown" ? describeDate(date) : "",
       editingPlace: false, locating: false, searchingCity: false,
       cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1,
@@ -335,7 +336,7 @@ Page({
     const tasks = draft.body.split("\n").map((text, index) => ({
       text, index, done: draft.checked.includes(index),
     }))
-    return { ...draft, tasks, taskFocus: -1, formats: {} }
+    return { ...draft, tasks, taskFocus: -1, formats: {}, formatPanel: "" }
   },
 
   updateMemo(patch) {
@@ -431,13 +432,20 @@ Page({
     this.paintTimer = setTimeout(() => this.preview(), 150)
   },
 
+  toggleFormatPanel(event) {
+    if (this.data.busy) return
+    const panel = event.currentTarget.dataset.panel
+    this.setData({ formatPanel: this.data.formatPanel === panel ? "" : panel })
+  },
+
   setMemoFont(event) {
     const editor = this.editor
     if (!editor || this.data.busy) return
     const { key, color, index } = event.currentTarget.dataset
+    if (this.data.formatPanel) this.setData({ formatPanel: "" })
     if (key === "size") editor.format("fontSize", Number(event.detail.value) / 2 + "px")
     else if (key === "color") editor.format("color", widget.MEMO_COLORS[color].ink)
-    else if (key === "align") editor.format("align", ["left", "center", "right"][index])
+    else if (key === "align") editor.format("align", this.data.alignments[index].id)
     else editor.format(key)
     // 部分基础库仅改变选区格式时不触发 input。
     editor.getContents({ success: detail => {
@@ -452,7 +460,15 @@ Page({
     const style = { ...this.data.style }
     if (style.size === this.data.memoStyle.size) style.size = memoStyle.size
     if (memoStyle.id === "plan") this.editor = null
-    this.updateMemo({ memoStyle, style, formats: {}, taskFocus: -1 })
+    const patch = { memoStyle, style, formats: {}, taskFocus: -1, formatPanel: "" }
+    if (memoStyle.id === "grid" && this.data.title.trim() && this.data.title.trim() !== "备忘录") {
+      const draft = widget.openMemo({ ...this.model(), layout: "grid", style })
+      if (draft.body !== this.data.body) {
+        Object.assign(patch, this.memoFields(draft), { title: "备忘录" })
+        if (this.editor) this.editor.setContents({ delta: widget.toDelta({ ...draft, layout: "grid" }) })
+      }
+    }
+    this.updateMemo(patch)
   },
 
   change(event) {
@@ -479,6 +495,10 @@ Page({
       const layout = this.data.memoStyle.id
       const memo = { kind, title: safeTitle, body, target: 0, layout, checked: this.data.checked }
       if (layout === "plan") return memo
+      if (layout === "grid") {
+        memo.title = widget.gridTitle(body)
+        memo.flow = true
+      }
       return { ...memo, style: this.data.style, marks: this.data.marks, align: this.data.align }
     }
     return kind === "weather"
@@ -496,7 +516,7 @@ Page({
         const model = this.model()
         if (!this.buffer) this.buffer = wx.createOffscreenCanvas({ type: "2d", width: 1200, height: 1600 })
         const ctx = this.buffer.getContext("2d")
-        widget.paint(ctx, model)
+        widget.paint(ctx, model, undefined, true)
         canvas.width = 1200
         canvas.height = 1600
         canvas.getContext("2d").drawImage(this.buffer, 0, 0)
@@ -517,7 +537,12 @@ Page({
     const owner = this.owner
     this.createSelectorQuery().select("#sheet").fields({ node: true }).exec(([result]) => {
       if (!result || !result.node || owner !== this.owner || this.pageHidden) return
+      const grid = this.data.kind === "memo" && this.data.memoStyle.id === "grid"
+      if (grid) widget.paint(result.node.getContext("2d"), this.model())
       wx.canvasToTempFilePath({
+        complete: () => {
+          if (grid && owner === this.owner && !this.pageHidden) this.preview()
+        },
         canvas: result.node, destWidth: 1200, destHeight: 1600,
         success: ({ tempFilePath }) => {
           if (owner === this.owner && !this.pageHidden) show(tempFilePath)
@@ -1060,7 +1085,7 @@ Page({
     if (!id || this.data.busy || this.data.playlistBusy || this.data.diskBusy || this.data.cardMissing || this.data.liveBusy) return
     wx.showModal({
       title: "移除组件",
-      content: `从相框移除「${this.data.title || this.data.heading}」？已保存的内容将被删除。`,
+      content: `从相框移除「${this.model().title || this.data.heading}」？已保存的内容将被删除。`,
       confirmText: "确认移除",
       success: (res) => { if (res.confirm && session === workspace.current() && id === this.data.editing) this.confirmCloseWidget(id) },
     })

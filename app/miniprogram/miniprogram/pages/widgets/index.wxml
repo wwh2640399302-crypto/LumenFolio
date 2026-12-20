@@ -161,7 +161,7 @@
   </block>
   <block wx:else>
     <view class="panel-card stack">
-      <view class="field-group" wx:if="{{kind !== 'calendar'}}">
+      <view class="field-group" wx:if="{{kind === 'countdown' || (kind === 'memo' && memoStyle.id !== 'grid')}}">
         <view class="field-label">{{kind === 'countdown' ? '事件名称' : '备忘标题'}}</view>
         <input class="field capsule-field" placeholder-class="field-placeholder" maxlength="{{kind === 'memo' ? -1 : 18}}" placeholder="{{kind === 'countdown' ? '例如：相恋、毕业、春节' : '输入备忘标题'}}" value="{{title}}" data-key="title" bindinput="change" disabled="{{busy}}" />
       </view>
@@ -180,20 +180,23 @@
           <button class="quiet task-add" bindtap="addTask" disabled="{{busy}}">＋ 添加一项</button>
         </block>
         <block wx:else>
-          <view class="field-label">备忘内容</view>
+          <view class="field-label">{{memoStyle.id === 'grid' ? '备忘内容 · 首段作为标题' : '备忘内容'}}</view>
           <editor id="memo-editor" class="memo-editor" style="font-size: {{style.size / 2}}px" placeholder="输入文字，选中后调整格式" read-only="{{busy}}" bindready="editorReady" bindinput="editorInput" bindstatuschange="editorStatus"></editor>
-          <view class="row-between"><view class="field-label">字号</view><text>{{formats.size || style.size}} px</text></view>
-          <slider min="32" max="72" step="2" activeColor="#249970" value="{{formats.size || style.size}}" data-key="size" bindchange="setMemoFont" disabled="{{busy}}" />
-          <view class="row memo-styles">
-            <button class="chip {{formats.bold ? 'selected' : ''}}" data-key="bold" bindtap="setMemoFont" disabled="{{busy}}">粗体</button>
-            <button class="chip {{formats.italic ? 'selected' : ''}}" data-key="italic" bindtap="setMemoFont" disabled="{{busy}}">斜体</button>
-            <button class="chip {{formats.underline ? 'selected' : ''}}" data-key="underline" bindtap="setMemoFont" disabled="{{busy}}">下划线</button>
+          <view class="format-bar">
+            <button class="tool size-tool {{formatPanel === 'size' ? 'active' : ''}}" aria-label="字号" data-panel="size" bindtap="toggleFormatPanel">{{formats.size || style.size}}</button>
+            <button class="tool bold-tool {{formats.bold ? 'active' : ''}}" aria-label="粗体" data-key="bold" bindtap="setMemoFont">B</button>
+            <button class="tool italic-tool {{formats.italic ? 'active' : ''}}" aria-label="斜体" data-key="italic" bindtap="setMemoFont">I</button>
+            <button class="tool underline-tool {{formats.underline ? 'active' : ''}}" aria-label="下划线" data-key="underline" bindtap="setMemoFont">U</button>
+            <button class="tool {{formatPanel === 'color' ? 'active' : ''}}" aria-label="文字颜色" data-panel="color" bindtap="toggleFormatPanel">
+              <view class="tool-color" style="background: {{memoColors[formats.color || 0].ink}}"></view>
+            </button>
+            <view class="tool-divider"></view>
+            <button wx:for="{{alignments}}" wx:key="id" class="tool align-{{item.id}} {{(formats.align || 'left') === item.id ? 'active' : ''}}" aria-label="{{item.name}}" data-key="align" data-index="{{index}}" bindtap="setMemoFont">
+              <view class="align-line"></view><view class="align-line short"></view><view class="align-line"></view><view class="align-line short"></view>
+            </button>
           </view>
-          <view class="row memo-styles">
-            <button wx:for="{{alignments}}" wx:key="*this" class="chip {{(formats.align || 'left') === (index === 0 ? 'left' : index === 1 ? 'center' : 'right') ? 'selected' : ''}}" data-key="align" data-index="{{index}}" bindtap="setMemoFont" disabled="{{busy}}">{{item}}</button>
-          </view>
-          <view class="row memo-colors">
-            <view class="field-label">文字颜色</view>
+          <slider wx:if="{{formatPanel === 'size'}}" min="32" max="72" step="2" show-value activeColor="#249970" value="{{formats.size || style.size}}" data-key="size" bindchange="setMemoFont" disabled="{{busy}}" />
+          <view class="row memo-colors" wx:elif="{{formatPanel === 'color'}}">
             <button wx:for="{{memoColors}}" wx:key="name" class="ink-choice" style="background: {{item.ink}} !important" aria-label="{{item.name}}" data-key="color" data-color="{{index}}" bindtap="setMemoFont" disabled="{{busy}}">{{(formats.color || 0) === index ? '✓' : ''}}</button>
           </view>
         </block>

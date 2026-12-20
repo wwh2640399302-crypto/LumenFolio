@@ -154,19 +154,37 @@ function toDelta(model) {
   return { ops }
 }
 
+/** 旧方格纸标题作为首段载入，正文格式与换行原样保留。 */
+function openMemo(item = {}) {
+  const draft = memoDraft(item)
+  const title = String(item.title || "").trim()
+  if (draft.memoStyle.id !== "grid" || item.flow || !title || title === gridTitle(draft.body)) return draft
+  const header = packStyle({ ...draft.style, bold: true, size: 64, color: 0 })
+  const marks = draft.marks || packStyle(draft.style).repeat(Array.from(draft.body.replace(/\n/g, "")).length)
+  return {
+    ...draft, body: title + (draft.body ? "\n" + draft.body : ""),
+    marks: header.repeat(Array.from(title).length) + marks, align: "0" + draft.align,
+    checked: draft.checked.map(index => index + 1),
+  }
+}
+
+function gridTitle(body) {
+  return body.split("\n").map(line => line.trim()).find(Boolean) || ""
+}
+
 function memoFont(style) {
   return (style.italic ? "italic " : "") + (style.bold ? "bold " : "") + style.size + "px sans-serif"
 }
 
-function memoText(ctx, text, x, y, style, centered = false) {
+function memoText(ctx, text, x, y, style) {
   ctx.font = memoFont(style)
-  ctx.textAlign = centered ? "center" : "left"
+  ctx.textAlign = "left"
   ctx.textBaseline = "middle"
   ctx.fillStyle = MEMO_COLORS[style.color].ink
   ctx.fillText(text, x, y)
   if (style.underline) {
     const width = ctx.measureText(text).width
-    rect(ctx, centered ? x - width / 2 : x, y + style.size / 2 + 1, width, 3, ctx.fillStyle)
+    rect(ctx, x, y + style.size / 2 + 1, width, 3, ctx.fillStyle)
   }
 }
 
@@ -176,19 +194,19 @@ function memoPage(ctx, model) {
   const { memoStyle, body, checked, style } = draft
   const grid = memoStyle.id === "grid"
   const plan = memoStyle.id === "plan"
-  let largest = draft.marks ? 32 : style.size
-  if (grid) for (let i = 0; i < draft.marks.length / 2; i++) largest = Math.max(largest, styleAt(draft, i).size)
-  const cell = largest + 16
-  const columns = Math.floor(1008 / cell)
-  const limit = grid ? Math.floor(1232 / cell) : plan ? 10 : 12
+  const lineWidth = grid ? 1040 : plan ? 884 : 936
+  let usedHeight = 0
   const rows = []
   let index = 0
   for (const [lineIndex, line] of body.split("\n").entries()) {
     const align = plan ? "left" : alignment[Number(draft.align[lineIndex])] || "left"
     let row = { runs: [], width: 0, align, first: !!line.trim(), done: checked.includes(lineIndex) }
     function append() {
+      const tallest = row.runs.length ? Math.max(...row.runs.map(run => run.style.size)) : style.size
+      row.baseline = usedHeight + tallest
+      usedHeight += tallest + 16
       rows.push(row)
-      if (rows.length > limit) {
+      if (grid ? usedHeight > 1440 : rows.length > (plan ? 10 : 12)) {
         throw new Error(plan ? "字数超过计划纸可用范围，请减少事项或精简内容" :
           "字数超过当前纸张可用范围，请缩小字号或精简内容")
       }
@@ -197,10 +215,10 @@ function memoPage(ctx, model) {
     for (const char of line) {
       const font = plan ? style : styleAt(draft, index++)
       ctx.font = memoFont(font)
-      const width = grid ? cell : ctx.measureText(char).width
-      if (row.runs.length && row.width + width > (grid ? columns * cell : plan ? 884 : 936)) append()
+      const width = ctx.measureText(char).width
+      if (row.runs.length && row.width + width > lineWidth) append()
       const last = row.runs[row.runs.length - 1]
-      if (!grid && last && packStyle(last.style) === packStyle(font)) {
+      if (last && packStyle(last.style) === packStyle(font)) {
         last.text += char
         last.width += width
       } else row.runs.push({ text: char, style: font, width })
@@ -208,7 +226,7 @@ function memoPage(ctx, model) {
     }
     append()
   }
-  return { rows, style, cell, limit, columns }
+  return { rows, style, lineWidth }
 }
 
 function memoTitleSize(ctx, title, width, size) {
@@ -224,18 +242,20 @@ function rowOffset(row, width) {
   return row.align === "center" ? spare / 2 : row.align === "right" ? spare : 0
 }
 
-function memoGrid(ctx, title, { rows, cell, limit, columns }) {
-  rect(ctx, 72, 74, 14, 108, BLUE)
-  label(ctx, title, 126, 130, memoTitleSize(ctx, title, 990, 76), INK, "left")
-  const left = (1200 - columns * cell) / 2
-  const top = 250 + (1232 - limit * cell) / 2
-  for (let i = 0; i <= columns; i++) rect(ctx, left + cell * i, top, 2, limit * cell + 2, BLUE)
-  for (let i = 0; i <= limit; i++) rect(ctx, left, top + cell * i, columns * cell + 2, 2, BLUE)
-  rows.forEach((row, i) => {
-    const start = Math.floor(rowOffset(row, columns * cell) / cell)
-    row.runs.forEach((run, col) =>
-      memoText(ctx, run.text, left + (start + col + 0.5) * cell, top + (i + 0.5) * cell, run.style, true))
-  })
+/** 细格铺满底纸，文字按实际宽度与行高自由排版。 */
+function memoGrid(ctx, { rows, lineWidth }, thumbnail) {
+  // 缩略图每四个原图像素约占一像素，预先混合纸色，避免细格抽样丢线。
+  const stroke = thumbnail ? 4 : 1
+  const ink = thumbnail ? "#d2d7e7" : BLUE
+  for (let x = 10; x < 1200; x += 20) rect(ctx, x - (thumbnail ? 2 : 0), 0, stroke, 1600, ink)
+  for (let y = 10; y < 1600; y += 20) rect(ctx, 0, y - (thumbnail ? 2 : 0), 1200, stroke, ink)
+  for (const row of rows) {
+    let x = 80 + rowOffset(row, lineWidth)
+    for (const run of row.runs) {
+      memoText(ctx, run.text, x, 80 + row.baseline - run.style.size / 2, run.style)
+      x += run.width
+    }
+  }
 }
 
 function memoPlan(ctx, title, { rows, style }) {
@@ -262,10 +282,10 @@ function memoPlan(ctx, title, { rows, style }) {
   }
 }
 
-function memo(ctx, model, title) {
+function memo(ctx, model, title, thumbnail) {
   if (textBytes(JSON.stringify(model)).byteLength > 4096) throw new Error("备忘内容超过存储空间，请精简文字")
   const page = memoPage(ctx, model)
-  if (model.layout === "grid") return memoGrid(ctx, title, page)
+  if (model.layout === "grid") return memoGrid(ctx, page, thumbnail)
   if (model.layout === "plan") return memoPlan(ctx, title, page)
   const { rows } = page
   rect(ctx, 68, 68, 1088, 1488, INK)
@@ -384,7 +404,7 @@ function countdown(ctx, target, today, wish = "", title = "") {
   rect(ctx, 56, 1528, 180, 10, GOLD)
 }
 
-function paint(ctx, model, today = localDay()) {
+function paint(ctx, model, today = localDay(), thumbnail = false) {
   rect(ctx, 0, 0, 1200, 1600, PAPER)
   const title = String(model.title || "").trim()
   if (model.kind === "calendar") {
@@ -411,8 +431,9 @@ function paint(ctx, model, today = localDay()) {
       rect(ctx, 56, 1540, 1088, 4, INK)
     }
   } else if (model.kind === "memo") {
-    if (!title) throw new Error("请填写标题")
-    memo(ctx, model, title)
+    if (model.layout === "grid" && !model.body.trim()) throw new Error("请填写备忘内容")
+    if (!title && model.layout !== "grid") throw new Error("请填写标题")
+    memo(ctx, model, title, thumbnail)
   } else {
     if (!title) throw new Error("请填写事件名称")
     countdown(ctx, model.target, today, model.body, title)
@@ -555,4 +576,4 @@ function encode(model, today = localDay()) {
   return data.buffer
 }
 
-module.exports = { localDay, paint, encode, memoPage, memoDraft, memoLayout, readDelta, toDelta, editorStyle, MEMO_LAYOUTS, MEMO_COLORS }
+module.exports = { localDay, paint, encode, memoPage, memoDraft, openMemo, gridTitle, memoLayout, readDelta, toDelta, editorStyle, MEMO_LAYOUTS, MEMO_COLORS }
