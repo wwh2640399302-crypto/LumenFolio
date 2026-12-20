@@ -13,6 +13,7 @@ Component({
     refreshing: false,
     connectionText: "未连接",
     hintText: "",
+    hintScroll: false,
     batteryText: "",
     environmentText: "",
   },
@@ -192,6 +193,7 @@ Component({
         refreshing: conn.phase === "connecting" || Boolean(this.data.refreshing && view.connected),
         connectionText: view.text,
         hintText: view.hint,
+        hintScroll: Boolean(view.hint && view.hint.length > 12),
         batteryText: session ? formatBattery(last, true) : "",
         environmentText: session && last ? formatEnvironment(last) : "",
       })

@@ -14,7 +14,7 @@ const { inspectFirmware } = require("../../frame/protocol")
 const { release, updateInfo, loadFirmware } = require("../../frame/firmware")
 const { wifiBrief, wifiFailure, validationError, standbyInfo, usbDiskInfo, pollWifi } = require("../../frame/wifi")
 const { userMessage } = require("../../frame/errors")
-const { rememberedAddress } = require("../../frame/session")
+const { rememberedAddress, forgetAddress } = require("../../frame/session")
 
 function bluetoothMacFromIdentity(identity) {
   const parts = String(identity || "").trim().toLowerCase().split(":")
@@ -75,6 +75,8 @@ Page({
     resetBusy: false,
     resetMessage: "",
     resetError: "",
+    factoryExpanded: false,
+    hasHistory: false,
     busy: false,
     upgradeBlocked: false,
     upgradeBlockReason: "",
@@ -90,6 +92,17 @@ Page({
 
   onShow() {
     live.observe(this, workspace)
+    if (!this.unsubscribe) {
+      this.unsubscribe = workspace.subscribe((session) => {
+        if (session !== this.pageSession || Boolean(session) !== this.data.connected) {
+          this.bindSession(session)
+        }
+      })
+    }
+    const current = workspace.current()
+    if (current !== this.pageSession || Boolean(current) !== this.data.connected) {
+      this.bindSession(current)
+    }
   },
 
   bindSession(session) {
@@ -181,6 +194,10 @@ Page({
 
   onHide() {
     live.detach(this)
+    if (this.unsubscribe) {
+      this.unsubscribe()
+      this.unsubscribe = null
+    }
     clearTimeout(this.usbTimer)
     this.pageSession = null
     this.playlistTicket = (this.playlistTicket || 0) + 1
@@ -214,6 +231,38 @@ Page({
 
   goConnect() {
     wx.switchTab({ url: "/pages/connect/index" })
+  },
+
+  toggleFactoryWarn() {
+    if (!this.data.connected || this.data.connectionKind !== "bluetooth") {
+      wx.showToast({ title: "请先通过蓝牙连接相框后再恢复出厂", icon: "none" })
+      return
+    }
+    this.setData({ factoryExpanded: !this.data.factoryExpanded })
+  },
+
+  forgetDevice() {
+    if (this.data.busy || this.data.resetBusy) {
+      wx.showToast({ title: "正在处理任务，请完成后再操作", icon: "none" })
+      return
+    }
+    const session = workspace.current()
+    const saved = wx.getStorageSync("lastFrame") || {}
+    const identity = (session && session.identity) || saved.identity || ""
+    const label = (session && session.label && session.label()) || saved.name || "这台相框"
+    wx.showModal({
+      title: "忘记设备",
+      content: `确定清除本机保存的「${label}」配对记录与局域网地址吗？不会删除相框里的照片和设置，下次需重新查找配对。`,
+      confirmText: "忘记设备",
+      success: ({ confirm }) => {
+        if (!confirm) return
+        if (identity) forgetAddress(identity)
+        try { wx.removeStorageSync("lastFrame") } catch {}
+        connector.setManualOffline(true)
+        this.setData({ hasHistory: false, factoryExpanded: false, openSection: "" })
+        wx.showToast({ title: "已忘记设备", icon: "none" })
+      },
+    })
   },
 
   disconnectCurrent() {
@@ -265,7 +314,7 @@ Page({
   },
 
   onFrameStatus(session, status, wasLocked) {
-    if (session !== this.pageSession) this.bindSession(session)
+    if (session !== this.pageSession || Boolean(session) !== this.data.connected) this.bindSession(session)
     const savedName = (wx.getStorageSync("lastFrame") || {}).name || ""
     const deviceName = status?.device_name || status?.project ||
       this.data.deviceName || savedName || "LumenFolio"
@@ -294,7 +343,7 @@ Page({
     const deviceInfo = [
       ["固件版本", status.version || "未知"],
       ["屏幕", "1200 × 1600 · 六色电子纸"],
-      ["连接", session.link.kind === "bluetooth" ? "蓝牙" : "Wi-Fi"],
+      ["连接", session?.link?.kind === "bluetooth" ? "蓝牙" : "Wi-Fi"],
       ...(bleMac ? [["蓝牙 MAC", bleMac]] : []),
       ...(lanIp ? [["IP 地址", lanIp]] : []),
       ["相框时间", status.rtc ? new Date(status.rtc * 1000).toLocaleString() : "等待校时"],
@@ -388,6 +437,7 @@ Page({
     if ((next === "usb" || next === "wifi") && this.pageSession && !this.data.wifiBusy) this.loadWifi()
     if (next === "info" && this.pageSession) this.pageSession.liveStatus().catch(() => {})
     if (next === "ota" && this.pageSession && !this.data.busy) this.pageSession.liveStatus().catch(() => {})
+    if (next === "factory") this.setData({ hasHistory: Boolean(wx.getStorageSync("lastFrame")), factoryExpanded: false })
   },
 
   applyWifi(wifi, extra = {}) {
@@ -508,8 +558,7 @@ Page({
         try {
           const next = await session.forgetWifi()
           if (token !== this.wifiToken || session !== workspace.current()) return
-          const { rememberAddress } = require("../../frame/session")
-          if (session.identity) rememberAddress(session.identity, "")
+          if (session.identity) forgetAddress(session.identity)
           this.applyWifi(next, {
             wifiDirty: false,
             showPassword: false,
@@ -689,19 +738,29 @@ Page({
   chooseLocal() {
     if (this.data.upgradeBlocked || this.data.diskBusy || this.data.liveBusy) return
     const owner = workspace.current()
+    const capacity = Number(owner?.lastStatus?.capacity) || 4 * 1024 * 1024
     wx.chooseMessageFile({
       count: 1,
       type: "file",
-      extension: ["bin"],
       success: (result) => {
         const file = result.tempFiles && result.tempFiles[0]
         if (!file) return
+        if (!file.size || file.size < 288) {
+          this.image = null
+          this.setData({ selected: "", version: "", error: "文件为空或不完整，不是有效的固件镜像。" })
+          return
+        }
+        if (file.size > capacity) {
+          this.image = null
+          this.setData({ selected: "", version: "", error: "固件文件过大，超过相框升级分区容量。" })
+          return
+        }
         wx.getFileSystemManager().readFile({
           filePath: file.path,
           success: (read) => {
             if (owner && owner === workspace.current() && !this.data.busy) this.useImage(read.data, file.name)
           },
-          fail: () => this.setData({ error: "这个固件文件无法读取" }),
+          fail: () => this.setData({ error: "这个固件文件无法读取，请重新发送后重试。" }),
         })
       },
     })
@@ -709,12 +768,18 @@ Page({
 
   useImage(data, name) {
     try {
-      const firmware = inspectFirmware(data)
+      const owner = workspace.current()
+      const maxBytes = Number(owner?.lastStatus?.capacity) || 4 * 1024 * 1024
+      const firmware = inspectFirmware(data, { requireChecksum: true, maxBytes })
       this.image = data
       this.setData({ selected: name, version: firmware.version, progress: "", error: "" })
     } catch (error) {
       this.image = null
-      this.setData({ selected: "", version: "", error: "文件校验失败，请选择适用于此相框的 LumenFolio.bin。" })
+      this.setData({
+        selected: "",
+        version: "",
+        error: userMessage(error, "固件校验失败，请确认文件完整且适用于此相框。"),
+      })
     }
   },
 

@@ -97,6 +97,32 @@
   color: #B45353;
 }
 
+.status-hint.marquee {
+  text-overflow: clip;
+  text-align: left;
+}
+
+.status-hint-track {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  animation: statusMarquee 10s linear infinite;
+}
+
+.status-hint-copy {
+  display: inline-block;
+  padding-right: 48rpx;
+}
+
+@keyframes statusMarquee {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
 .status-environment {
   margin-top: 4rpx;
   color: #6B675E;

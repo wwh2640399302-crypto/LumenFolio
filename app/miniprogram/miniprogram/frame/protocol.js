@@ -77,11 +77,31 @@ function formatStatus(status) {
  * 只认普通 ESP-IDF 应用镜像。完整校验由相框完成，这里只拦明显选错的文件。
  * @param {ArrayBuffer} buffer
  */
-function inspectFirmware(buffer) {
+function inspectFirmware(buffer, options = {}) {
+  const { requireChecksum = false, maxBytes = 4 * 1024 * 1024 } = options
+  if (!buffer || typeof buffer.byteLength !== "number") {
+    throw new Error("无法读取固件内容，请重新选择文件")
+  }
   const bytes = new Uint8Array(buffer)
-  if (bytes.length < 288 || bytes[0] !== 0xe9) throw new Error("不是 ESP-IDF 应用镜像，请选择 LumenFolio.bin")
-  const view = new DataView(buffer)
-  if (view.getUint32(32, true) !== 0xabcd5432) throw new Error("不是 ESP-IDF 应用镜像，请选择 LumenFolio.bin")
+  if (bytes.length < 288) throw new Error("文件不完整，不是有效的固件镜像")
+  if (bytes.length > maxBytes) throw new Error("固件文件过大，超过升级分区容量上限")
+  if (bytes[0] !== 0xe9) throw new Error("不是有效的 ESP-IDF 应用固件文件")
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  if (view.getUint32(32, true) !== 0xabcd5432) throw new Error("不是有效的 ESP-IDF 应用固件文件")
+  if (requireChecksum) {
+    if (view.getUint16(12, true) !== 0x0009) {
+      throw new Error("芯片型号不匹配，请选择适用于 ESP32-S3 的固件")
+    }
+    if (bytes[23] !== 1 || bytes.length < 320) {
+      throw new Error("固件缺少完整性校验信息，无法安全升级")
+    }
+    const { sha256 } = require("./sha256")
+    const payload = bytes.slice(0, bytes.length - 32)
+    const expected = Array.from(bytes.subarray(bytes.length - 32), b => b.toString(16).padStart(2, "0")).join("")
+    if (sha256(payload.buffer) !== expected) {
+      throw new Error("固件校验和无效，文件可能已损坏或传输不完整")
+    }
+  }
   const text = (start, length) => {
     const end = bytes.indexOf(0, start)
     const stop = end < 0 || end > start + length ? start + length : end
@@ -89,12 +109,13 @@ function inspectFirmware(buffer) {
   }
   const version = text(48, 32)
   const project = text(80, 32)
-  if (project !== "LumenFolio" || !version || /[\u0000-\u001f\u007f]/.test(version)) {
-    throw new Error("镜像必须属于 LumenFolio，且包含可显示的版本")
+  if (project !== "LumenFolio") throw new Error("此固件不属于 LumenFolio 相框")
+  if (!version || /[\u0000-\u001f\u007f]/.test(version)) {
+    throw new Error("固件版本号无效，无法安全升级")
   }
   // ESP-IDF app 描述中的 app_elf_sha256，和固件、桌面客户端使用相同的构建标识。
   const imageId = Array.from(bytes.subarray(176, 208), byte => byte.toString(16).padStart(2, "0")).join("")
-  return { version, project, imageId, bytes: buffer.byteLength }
+  return { version, project, imageId, bytes: bytes.byteLength }
 }
 
 /** SD 文件名按固件的字节上限截断，不能按字符数截。 */

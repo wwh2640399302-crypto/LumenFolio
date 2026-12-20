@@ -20,7 +20,9 @@ function notify() {
   for (const listener of [...listeners]) {
     try {
       listener(session)
-    } catch {}
+    } catch (error) {
+      console.warn("[workspace] listener failed", error && error.message ? error.message : error)
+    }
   }
 }
 

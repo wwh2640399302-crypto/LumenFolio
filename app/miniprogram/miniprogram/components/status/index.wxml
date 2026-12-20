@@ -8,7 +8,13 @@
       <text class="status-connection">{{connectionText}}</text>
       <text class="status-battery" wx:if="{{batteryText}}">{{batteryText}}</text>
     </view>
-    <view class="status-hint {{state}}" wx:if="{{hintText}}">{{hintText}}</view>
+    <view class="status-hint {{state}} {{hintScroll ? 'marquee' : ''}}" wx:if="{{hintText}}">
+      <view class="status-hint-track" wx:if="{{hintScroll}}">
+        <text class="status-hint-copy">{{hintText}}</text>
+        <text class="status-hint-copy">{{hintText}}</text>
+      </view>
+      <text wx:else>{{hintText}}</text>
+    </view>
     <view class="status-environment" wx:elif="{{showEnvironment && connected && environmentText}}">
       {{environmentText}}
     </view>

@@ -7,7 +7,6 @@
     <view class="grow">
       <view class="hero-title">设置</view>
     </view>
-    <button wx:if="{{!connected}}" class="pill-action mint" bindtap="goConnect">连接相框</button>
   </view>
 
   <view class="panel-card empty-card stack" wx:if="{{!connected}}">
@@ -355,7 +354,7 @@
           <view class="check-circle solid"><view class="line-icon sm icon-folder"></view></view>
           <view class="task-content">
             <view class="task-title">从本地文件升级</view>
-            <view class="task-meta">选择微信聊天中的 LumenFolio.bin</view>
+            <view class="task-meta">选择聊天中的固件文件</view>
           </view>
           <view class="task-pill">选择文件</view>
         </button>
@@ -429,15 +428,15 @@
   </view>
 
   <view class="setting-item">
-    <view class="task-bar setting-trigger tone-coral" hover-class="tap-pressed" data-section="factory" bindtap="toggleSection">
+    <view class="task-bar setting-trigger" hover-class="tap-pressed" data-section="factory" bindtap="toggleSection">
       <view class="row grow">
         <view class="check-circle solid"><view class="line-icon sm icon-reset"></view></view>
         <view class="task-content">
-          <view class="task-title">恢复出厂</view>
-          <view class="task-meta" wx:if="{{connected}}">{{resetBusy ? '正在恢复出厂…' : '清除照片、组件内容和设置'}}</view>
+          <view class="task-title">连接与重置</view>
+          <view class="task-meta">断开 · 忘记 · 恢复出厂</view>
         </view>
       </view>
-      <view class="task-pill" wx:if="{{connected}}">{{connectionKind !== 'bluetooth' ? '需蓝牙' : resetBusy ? '处理中' : '重置'}}</view>
+      <view class="task-pill">{{resetBusy ? '处理中' : '管理'}}</view>
       <view class="disclosure {{openSection === 'factory' ? 'expanded' : ''}}"></view>
     </view>
 
@@ -446,15 +445,32 @@
         <view class="notice-banner">{{resetMessage}}</view>
         <button class="primary" wx:if="{{!connected}}" bindtap="goConnect">重新配对相框</button>
       </view>
-      <view class="empty-card stack" wx:elif="{{!connected}}">
-        <view class="line-icon icon-reset"></view>
-        <view class="heading">尚未连接相框</view>
-        <view class="muted">先用蓝牙连接相框，才能恢复出厂。</view>
-      </view>
-      <block wx:elif="{{connectionKind !== 'bluetooth'}}">
-        <view class="muted">请先在连接页通过蓝牙连接这台相框，再恢复出厂设置。</view>
-      </block>
-      <block wx:else>
+
+      <button class="task-bar tone-mint" wx:if="{{connected}}" bindtap="disconnectCurrent" disabled="{{busy || resetBusy}}">
+        <view class="check-circle solid"><view class="line-icon sm icon-close"></view></view>
+        <view class="task-content">
+          <view class="task-title">断开连接</view>
+          <view class="task-meta">暂时离线，稍后可一键重连</view>
+        </view>
+      </button>
+
+      <button class="task-bar tone-yellow" wx:if="{{connected || hasHistory}}" bindtap="forgetDevice" disabled="{{busy || resetBusy}}">
+        <view class="check-circle solid"><view class="line-icon sm icon-refresh"></view></view>
+        <view class="task-content">
+          <view class="task-title">忘记设备</view>
+          <view class="task-meta">清除本机配对记录，不删相框照片</view>
+        </view>
+      </button>
+
+      <button class="task-bar tone-coral" bindtap="toggleFactoryWarn" disabled="{{resetBusy}}">
+        <view class="check-circle solid"><view class="line-icon sm icon-reset"></view></view>
+        <view class="task-content">
+          <view class="task-title">{{resetBusy ? '正在恢复出厂…' : '恢复出厂'}}</view>
+          <view class="task-meta">{{resetBusy ? '请勿重复提交或关闭小程序' : (connected && connectionKind !== 'bluetooth' ? '需先通过蓝牙连接相框' : '清除照片、组件内容和设置')}}</view>
+        </view>
+      </button>
+
+      <block wx:if="{{factoryExpanded && connected && connectionKind === 'bluetooth'}}">
         <view class="heading">清除前请先备份</view>
         <view class="muted">普通照片、组件内容和天气缓存将永久删除。蓝牙配对、Wi-Fi、天气位置、待机和轮播设置会重置。</view>
         <view class="muted">保留空白组件模板、和风天气凭据、硬件身份与校准数据。</view>
@@ -474,8 +490,6 @@
       </block>
     </view>
   </view>
-
-  <button class="quiet disconnect-btn" wx:if="{{connected}}" bindtap="disconnectCurrent" disabled="{{busy || resetBusy}}">断开连接</button>
 
   <view class="settings-footer">{{footerText}}</view>
 </view>

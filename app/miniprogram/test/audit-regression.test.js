@@ -266,3 +266,33 @@ test("createUploadProgress 统一输出百分比与预计剩余时间", () => {
   assert.equal(done.percent, 100)
   assert.equal(done.text, "正在上传 100% · 等待确认")
 })
+
+test("inspectFirmware 严格校验芯片型号、项目名、版本号与末尾 SHA-256（不限文件名）", () => {
+  const { inspectFirmware } = require("../miniprogram/frame/protocol")
+  const { sha256 } = require("../miniprogram/frame/sha256")
+  const buf = Buffer.alloc(320)
+  buf[0] = 0xe9
+  buf.writeUInt16LE(0x0009, 12)
+  buf[23] = 1
+  buf.writeUInt32LE(0xabcd5432, 32)
+  buf.write("0.5.3", 48)
+  buf.write("LumenFolio", 80)
+  buf.fill(0x22, 176, 208)
+  const digest = Buffer.from(sha256(Uint8Array.from(buf.subarray(0, 288)).buffer), "hex")
+  digest.copy(buf, 288)
+  const ok = inspectFirmware(Uint8Array.from(buf).buffer, { requireChecksum: true })
+  assert.equal(ok.version, "0.5.3")
+
+  const badChip = Buffer.from(buf)
+  badChip.writeUInt16LE(0x0005, 12)
+  assert.throws(() => inspectFirmware(Uint8Array.from(badChip).buffer, { requireChecksum: true }), /ESP32-S3/)
+
+  const badHash = Buffer.from(buf)
+  badHash[120] ^= 0xff
+  assert.throws(() => inspectFirmware(Uint8Array.from(badHash).buffer, { requireChecksum: true }), /校验和无效/)
+
+  const badProject = Buffer.from(buf)
+  badProject.write("OtherApp\0\0\0", 80)
+  Buffer.from(sha256(Uint8Array.from(badProject.subarray(0, 288)).buffer), "hex").copy(badProject, 288)
+  assert.throws(() => inspectFirmware(Uint8Array.from(badProject).buffer, { requireChecksum: true }), /LumenFolio/)
+})
