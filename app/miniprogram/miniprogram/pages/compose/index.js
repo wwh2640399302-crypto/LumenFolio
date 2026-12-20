@@ -91,16 +91,22 @@ Page({
     }
     if (!session) {
       this.storageSession = null
-      if (this.data.sdMounted) this.setData({ sdMounted: false })
+      this.storageRead = null
+      this.setData({ sdMounted: false, storageError: "", checkingStorage: false })
       return
     }
-    if (session !== this.storageSession) {
-      this.storageSession = session
-      this.setData({ sdMounted: false })
-      if (!this.data.diskBusy) this.detectStorage()
+    // 实时状态覆盖旧的容量查询；旧固件没有 mounted 时才单独查询。
+    const changed = session !== this.storageSession
+    this.storageSession = session
+    if (this.data.diskBusy || typeof status?.mounted === "boolean") {
+      this.storageRead = null
+      const sdMounted = !this.data.diskBusy && status?.mounted === true
+      if (sdMounted !== this.data.sdMounted || this.data.storageError || this.data.checkingStorage) {
+        this.setData({ sdMounted, storageError: "", checkingStorage: false })
+      }
+    } else if (changed || wasLocked) {
+      this.detectStorage()
     }
-    if (this.data.diskBusy) this.setData({ sdMounted: false })
-    else if (session && wasLocked) this.detectStorage()
     if (this.waitingDisplay && status?.display_state === "busy") this.seenBusy = true
     if (this.waitingDisplay && this.seenBusy && status?.display_state === "idle") {
       this.waitingDisplay = false
@@ -115,13 +121,18 @@ Page({
   onUnload() { live.detach(this) },
 
   async detectStorage() {
+    const session = this.storageSession
+    if (!session || this.data.diskBusy) return
+    const request = this.storageRead = {}
+    const active = () => this.storageRead === request && session === this.storageSession && session === workspace.current()
+    this.setData({ checkingStorage: true, storageError: "", sdMounted: false })
     try {
-      const session = workspace.current()
-      const storage = await session.storage()
-      if (session !== workspace.current()) return
-      this.setData({ sdMounted: storage.sdMounted })
+      const storage = await (session.refreshStorage ? session.refreshStorage() : session.storage())
+      if (active()) this.setData({ sdMounted: storage.sdMounted })
     } catch (error) {
-      this.setData({ error: userMessage(error, "读取相框存储信息失败，请检查连接后重试。") })
+      if (active()) this.setData({ storageError: userMessage(error, "无法读取 SD 卡状态，请重试。") })
+    } finally {
+      if (active()) this.setData({ checkingStorage: false })
     }
   },
 
@@ -177,23 +188,15 @@ Page({
   },
 
   setMode(event) {
-    if (this.data.busy) return
+    if (this.data.busy || !this.data.picture) return
     const previewMode = event.currentTarget.dataset.mode === "preview"
     this.setData({ previewMode, error: "" })
     if (previewMode) this.makePreview()
     else this.paint()
   },
 
-  toggleMode() {
-    if (this.data.busy) return
-    if (!this.data.picture) {
-      this.choosePicture()
-      return
-    }
-    const previewMode = !this.data.previewMode
-    this.setData({ previewMode, error: "" })
-    if (previewMode) this.makePreview()
-    else this.paint()
+  goConnect() {
+    wx.switchTab({ url: "/pages/connect/index" })
   },
 
   selectAlgorithm(event) {

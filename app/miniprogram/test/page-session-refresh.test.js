@@ -108,6 +108,21 @@ async function testComposePageFollowsSessionChanges() {
   assert.equal(page.data.label, "测试相框")
   assert.equal(page.data.sdMounted, true)
 
+  page.onFrameStatus(session, { mounted: false }, false)
+  assert.equal(page.data.sdMounted, false)
+  page.onFrameStatus(session, { mounted: true }, false)
+  assert.equal(page.data.sdMounted, true)
+
+  // 旧固件的迟到查询不应覆盖后续明确的拔卡通知。
+  let complete
+  session.storage = () => new Promise(resolve => { complete = resolve })
+  const reading = page.detectStorage()
+  page.onFrameStatus(session, { mounted: false }, false)
+  complete({ sdMounted: true })
+  await reading
+  assert.equal(page.data.sdMounted, false)
+  assert.equal(page.data.checkingStorage, false)
+
   workspace.session = null
   page.onFrameStatus(null, null, false)
   assert.equal(page.data.connected, false)

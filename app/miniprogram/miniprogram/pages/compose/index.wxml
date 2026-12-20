@@ -5,37 +5,14 @@
 
   <view class="hero-header">
     <view class="grow">
-      <view class="hero-title">画面取景工作台</view>
+      <view class="hero-title">照片取景</view>
       <view class="hero-subtitle">1200 × 1600 · 六色墨水 · {{label}}</view>
     </view>
   </view>
 
-  <view class="bento-grid">
-    <view class="bento-tile compact tone-mint {{busy ? 'is-disabled' : ''}}" hover-class="tap-pressed" hover-stay-time="110" bindtap="choosePicture">
-      <view class="bento-top">
-        <view class="line-icon icon-folder"></view>
-      </view>
-      <view class="bento-body">
-        <view class="bento-time">{{picture ? '点击更换照片' : '从手机相册选择'}}</view>
-        <view class="bento-name">{{picture ? '更换图片' : '打开图片'}}</view>
-      </view>
-    </view>
-
-    <view class="bento-tile compact {{previewMode ? 'tone-blue' : 'tone-yellow'}} {{busy ? 'is-disabled' : ''}}" hover-class="tap-pressed" hover-stay-time="110" bindtap="toggleMode">
-      <view class="bento-top">
-        <view class="line-icon icon-palette"></view>
-      </view>
-      <view class="bento-body">
-        <view class="bento-time">{{picture ? '点击切换画布模式' : '载入后可预览'}}</view>
-        <view class="bento-name">{{previewMode ? '六色预览' : '取景构图'}}</view>
-      </view>
-    </view>
-  </view>
-  <view class="lock-reason" wx:if="{{busy}}">正在上传，完成前不能更换照片、切换模式或调整画面</view>
-
   <view class="panel-card canvas-card stack">
     <view class="row-between">
-      <view class="heading">3 : 4 相框画幅</view>
+      <view class="heading">3 : 4 画幅</view>
       <view class="row" wx:if="{{picture}}">
         <button class="chip {{previewMode ? '' : 'selected'}}" data-mode="crop" bindtap="setMode" disabled="{{busy}}">取景</button>
         <button class="chip {{previewMode ? 'selected' : ''}}" data-mode="preview" bindtap="setMode" disabled="{{busy}}">六色预览</button>
@@ -44,7 +21,8 @@
     </view>
 
     <block wx:if="{{picture}}">
-      <view class="muted" wx:if="{{!previewMode}}">单指移动照片，双指缩放或旋转。</view>
+      <view class="lock-reason" wx:if="{{busy}}">上传完成后可调整或更换照片</view>
+      <view class="muted" wx:elif="{{!previewMode}}">单指移动照片，双指缩放或旋转。</view>
       <view class="viewport-wrap">
         <view class="viewport">
           <canvas type="2d" id="viewport" class="viewport-canvas" disable-scroll="{{!previewMode}}" bindtouchstart="touchStart" bindtouchmove="touchMove" bindtouchend="touchEnd" bindtouchcancel="touchEnd"></canvas>
@@ -59,6 +37,7 @@
         <button class="tool-btn tone-mint fill-btn" bindtap="fillToFrame" disabled="{{busy}}">铺满画框</button>
       </view>
 
+      <button class="quiet" bindtap="choosePicture" disabled="{{busy}}">更换照片</button>
       <picker mode="selector" range="{{algorithms}}" value="{{algorithm}}" bindchange="selectAlgorithm" disabled="{{busy}}">
         <view class="task-bar tone-yellow {{busy ? 'is-disabled' : ''}}">
           <view class="check-circle solid">
@@ -82,9 +61,9 @@
     <view class="empty-viewport" wx:else hover-class="tap-pressed" hover-stay-time="110" bindtap="choosePicture">
       <image class="empty-logo only-light" src="/images/icon.png" mode="aspectFit" />
       <image class="empty-logo only-dark" src="/images/icon-dark.png" mode="aspectFit" />
-      <view class="empty-title">点击载入相册原图</view>
-      <view class="muted">在 1200 × 1600 竖幅相框中自由裁剪与预览六色半色调效果</view>
-      <button class="pill-action mint">选择手机照片</button>
+      <view class="empty-title">选择一张照片</view>
+      <view class="muted">调整构图后，可以预览相框上的六色效果。</view>
+      <button class="pill-action mint">打开相册</button>
     </view>
   </view>
 
@@ -93,17 +72,17 @@
       <view class="heading">上传与存储</view>
       <view class="badge {{connected ? 'online' : ''}}">{{connected ? '已连接' : '离线模式'}}</view>
     </view>
-    <view class="muted">{{connected ? '照片将保存到相框的 SD 卡并显示。' : '当前为离线模式，可完整体验取景与 14 种抖动预览；连接相框后即可上传。'}}</view>
+    <view class="muted">{{connected ? '照片将保存到相框的 SD 卡并显示。' : '可离线取景和预览，上传照片需要连接相框。'}}</view>
 
-    <block wx:if="{{connected}}">
-      <view class="muted" wx:if="{{!sdMounted && !diskBusy}}">请确认相框已装入 SD 卡，再重新连接。</view>
+    <button class="primary" wx:if="{{!connected}}" bindtap="goConnect">前往连接相框</button>
+    <block wx:else>
       <view class="stack">
         <view class="muted">照片名称（可选）</view>
         <input
           class="field"
           placeholder-class="field-placeholder"
           value="{{photoName}}"
-          placeholder="留空自动命名 Film N（最多 95 字节，约 31 个汉字）"
+          placeholder="留空自动命名，如 Film 12"
           maxlength="-1"
           bindinput="editPhotoName"
           disabled="{{busy || diskBusy || liveBusy}}"
@@ -118,10 +97,13 @@
           <view class="task-meta">SD 存储卡 · 自动选择传输方式</view>
           <view class="task-title">{{busy ? '正在处理…' : (error && picture ? '重新发送' : '上传到相框')}}</view>
         </view>
-        <view class="task-pill">发送</view>
       </button>
-      <view class="lock-reason" wx:if="{{connected && !busy && (diskBusy || liveBusy || !picture || !sdMounted || photoNameError)}}">
-        {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : liveBusy ? '相框正在刷新画面或更新天气，请稍候' : !sdMounted ? '未检测到 SD 卡，请插卡后重新连接' : !picture ? '请先选择一张照片' : photoNameError}}
+      <view wx:if="{{storageError && !diskBusy}}" class="stack">
+        <view class="error-banner">{{storageError}}</view>
+        <button class="quiet" bindtap="detectStorage">重新读取 SD 卡</button>
+      </view>
+      <view class="lock-reason" wx:elif="{{!busy && !photoNameError && (diskBusy || liveBusy || !picture || !sdMounted)}}">
+        {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : liveBusy ? '相框正在刷新画面或更新天气，请稍候' : checkingStorage ? '正在检查 SD 卡…' : !sdMounted ? '未检测到 SD 卡，请检查卡是否插好' : '请先选择一张照片'}}
       </view>
 
       <button class="danger-btn" wx:if="{{canCancel}}" bindtap="cancelUpload">取消上传</button>

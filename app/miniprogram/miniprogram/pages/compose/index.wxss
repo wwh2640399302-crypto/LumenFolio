@@ -57,7 +57,7 @@
   justify-content: center;
   gap: 20rpx;
   width: 100%;
-  aspect-ratio: 3 / 4;
+  min-height: 450rpx;
   padding: 48rpx;
   border-radius: 34rpx;
   border: 4rpx dashed #161616;

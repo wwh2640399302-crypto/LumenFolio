@@ -202,10 +202,9 @@
                 <view class="line-icon sm icon-bluetooth"></view>
               </view>
               <view class="task-content">
-                <view class="task-meta">点击连接这台相框</view>
                 <view class="task-title">{{item.name}}</view>
               </view>
-              <view class="task-pill">选择</view>
+              <view class="task-pill">连接</view>
             </button>
           </view>
         </scroll-view>
