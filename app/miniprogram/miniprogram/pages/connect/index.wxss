@@ -239,3 +239,15 @@
   margin-right: 8rpx;
 }
 
+
+.cover-picker {
+  flex: none;
+  gap: 12rpx;
+  align-self: center;
+}
+.cover-swatch {
+  width: 28rpx;
+  height: 28rpx;
+  border: 3rpx solid currentColor;
+  border-radius: 50%;
+}

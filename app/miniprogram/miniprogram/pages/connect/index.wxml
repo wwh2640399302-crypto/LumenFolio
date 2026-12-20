@@ -4,10 +4,13 @@
   <view class="hero-header">
     <view class="grow">
       <view class="hero-title">{{connected ? (currentLabel || '我的相框') : '连接你的相框'}}</view>
-      <view class="hero-subtitle">六色电子纸相框 · 自动选择传输方式</view>
+      <view class="hero-subtitle">{{connected && deviceSuffix ? '相框尾号 ' + deviceSuffix : '六色电子纸相框 · 自动选择传输方式'}}</view>
     </view>
+    <button wx:if="{{deviceSuffix && (connected || hasLast)}}" class="pill-action cover-picker" bindtap="chooseCoverTone">
+      <view class="cover-swatch {{coverTone}}"></view>配色
+    </button>
   </view>
-  <view wx:if="{{connected || hasLast}}" class="task-bar live-card {{diskBusy ? 'disk-notice' : 'tone-mint'}}" bindtap="locateCurrent">
+  <view wx:if="{{connected || hasLast}}" class="task-bar live-card {{diskBusy ? 'disk-notice' : coverTone}}" bindtap="locateCurrent">
     <view class="live-mat" wx:if="{{!diskBusy}}">
       <image wx:if="{{liveImage}}" data-path="{{liveImage}}" class="live-photo" src="{{liveImage}}" mode="aspectFit" catchtap="enlargeCurrent" binderror="coverError" />
       <view wx:elif="{{coverRetry}}" class="cover-placeholder" catchtap="retryCover" hover-class="tap-pressed">

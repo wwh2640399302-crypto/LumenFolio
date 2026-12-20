@@ -8,6 +8,12 @@ const { userMessage } = require("../../frame/errors")
 
 /** 连续建连失败达到该次数后停止自动重连，等待用户主动重试。 */
 const CONNECT_FAILURE_LIMIT = 3
+const COVER_COLORS = [
+  { name: "薄荷绿", tone: "tone-mint" },
+  { name: "晴空蓝", tone: "tone-blue" },
+  { name: "日光黄", tone: "tone-yellow" },
+  { name: "珊瑚粉", tone: "tone-coral" },
+]
 
 function withTimeout(promise, ms, message) {
   let timer = null
@@ -35,6 +41,8 @@ Page({
     error: "",
     connected: false,
     currentLabel: "",
+    coverTone: "tone-mint",
+    deviceSuffix: "",
     currentKind: "",
     wifi: null,
     wifiSummary: "",
@@ -52,7 +60,32 @@ Page({
 
   onFrameStatus(session, status) {
     const update = updateInfo(status)
+    const identity = session?.identity || wx.getStorageSync("lastFrame")?.identity || ""
+    if (identity !== this.coverIdentity) {
+      this.coverIdentity = identity
+      const saved = identity && wx.getStorageSync("lf-cover-tone-" + identity)
+      const color = COVER_COLORS.find(item => item.tone === saved) || COVER_COLORS[0]
+      this.setData({ coverTone: color.tone, deviceSuffix: identity.slice(-5).replace(":", "").toUpperCase() })
+    }
     this.setData({ firmwareHint: update.available ? update.label : "" })
+  },
+
+  chooseCoverTone() {
+    const identity = this.coverIdentity
+    if (!identity) return
+    wx.showActionSheet({
+      itemList: COVER_COLORS.map(item => item.name + (this.data.coverTone === item.tone ? "（当前）" : "")),
+      success: ({ tapIndex }) => {
+        const color = COVER_COLORS[tapIndex]
+        if (!color || identity !== this.coverIdentity) return
+        try {
+          wx.setStorageSync("lf-cover-tone-" + identity, color.tone)
+          this.setData({ coverTone: color.tone })
+        } catch {
+          wx.showToast({ title: "配色保存失败，请检查本机存储", icon: "none" })
+        }
+      },
+    })
   },
 
   openFirmware() {
