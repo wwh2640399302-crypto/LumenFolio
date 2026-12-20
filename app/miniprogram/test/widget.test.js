@@ -96,13 +96,19 @@ const widget = require("../miniprogram/frame/widget")
   const grid = { kind: "memo", layout: "grid", title: "方格", body: "字".repeat(396) }
   widget.paint(ctx, grid)
   assert.equal(ctx.texts.at(-1).y, 1454)
-  assert.throws(() => widget.paint(ctx, { ...grid, body: grid.body + "字" }), /22 行/)
+  assert.throws(() => widget.paint(ctx, { ...grid, body: grid.body + "字" }), /字数超过/)
   const plan = { ...grid, layout: "plan", body: "√ " + "读".repeat(24) + "\n散步" }
   widget.paint(ctx, plan)
   assert.ok(ctx.texts.some(t => t.text === "1 / 2"))
-  assert.equal(widget.memoRows(ctx, plan.body, "plan").length, 3)
+  assert.equal(widget.memoPage(ctx, plan).rows.length, 3)
   assert.equal(widget.memoLayout().id, "lined")
-  assert.throws(() => widget.paint(ctx, { ...plan, body: "任务\n".repeat(11) }), /10 行/)
+  const styled = { ...plan, body: "任务一\n任务二", checked: [1], style: { size: 44, italic: true, bold: false, underline: true, color: 2 } }
+  const rows = widget.memoPage(ctx, styled).rows
+  assert.deepEqual(rows.map(row => row.done), [false, true])
+  widget.paint(ctx, styled)
+  assert.ok(ctx.fonts.includes("italic 44px sans-serif"))
+  assert.equal(widget.memoDraft({ ...styled, body: "√ 文字" }).body, "√ 文字")
+  assert.throws(() => widget.paint(ctx, { ...plan, body: "任务\n".repeat(11) }), /字数超过/)
 }
 
 // 超长寄语不能缩成小字或静默截断。

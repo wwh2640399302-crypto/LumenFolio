@@ -47,57 +47,116 @@ function wrapText(ctx, text, maxWidth, fontSize) {
 }
 
 const MEMO_LAYOUTS = [
-  { id: "lined", name: "横线纸", limit: 12 },
-  { id: "grid", name: "方格纸", limit: 22 },
-  { id: "plan", name: "计划纸", limit: 10 },
+  { id: "lined", name: "横线纸", size: 52 },
+  { id: "grid", name: "方格纸", size: 40 },
+  { id: "plan", name: "计划纸", size: 50 },
+]
+const MEMO_COLORS = [
+  { name: "墨黑", ink: INK }, { name: "蓝色", ink: BLUE },
+  { name: "红色", ink: RED }, { name: "绿色", ink: GREEN },
 ]
 
-/** 旧版 LFW1 只有正文，缺省沿用横线纸。 */
 function memoLayout(id) {
   return MEMO_LAYOUTS.find(layout => layout.id === id) || MEMO_LAYOUTS[0]
 }
 
-/** 计划纸仅在手动换行处创建任务框，自动折行继承该项的完成状态。 */
-function memoRows(ctx, body, layout) {
-  if (!body) return []
-  if (layout !== "plan") {
-    if (layout !== "grid") return wrapText(ctx, body, 952, 52)
-    const rows = []
-    for (const line of body.split("\n")) {
+/** 旧版无样式字段。仅在打开旧计划时转换行首标记，正文中输入的字符原样保留。 */
+function memoDraft(item = {}) {
+  const layout = memoLayout(item.layout)
+  const style = item.style || {}
+  const checked = Array.isArray(item.checked) ? item.checked : []
+  let body = String(item.body || "")
+  if (layout.id === "plan" && !Array.isArray(item.checked)) {
+    body = body.split("\n").map((line, index) => {
+      if (/^\s*(?:\[x\]|√|✓)/i.test(line)) checked.push(index)
+      return line.replace(/^\s*(?:\[[x ]\]|√|✓)\s*/i, "")
+    }).join("\n")
+  }
+  return {
+    body, checked, memoStyle: layout,
+    style: {
+      size: Number.isInteger(style.size) && style.size >= 32 && style.size <= 72 ? style.size : layout.size,
+      bold: style.bold !== false, italic: !!style.italic, underline: !!style.underline,
+      color: MEMO_COLORS[style.color] ? style.color : 0,
+    },
+  }
+}
+
+function memoFont(style) {
+  return (style.italic ? "italic " : "") + (style.bold ? "bold " : "") + style.size + "px sans-serif"
+}
+
+function memoText(ctx, text, x, y, style, centered = false) {
+  ctx.font = memoFont(style)
+  ctx.textAlign = centered ? "center" : "left"
+  ctx.textBaseline = "middle"
+  ctx.fillStyle = MEMO_COLORS[style.color].ink
+  ctx.fillText(text, x, y)
+  if (style.underline) {
+    const width = ctx.measureText(text).width
+    rect(ctx, centered ? x - width / 2 : x, y + style.size / 2 + 1, width, 3, ctx.fillStyle)
+  }
+}
+
+/** 与实际绘制共用字体、格距与可用宽度，超页时不截断原文。 */
+function memoPage(ctx, model) {
+  const { memoStyle, body, checked, style } = memoDraft(model)
+  const grid = memoStyle.id === "grid"
+  const plan = memoStyle.id === "plan"
+  const cell = style.size + 16
+  const columns = Math.floor(1008 / cell)
+  const limit = grid ? Math.floor(1232 / cell) : plan ? 10 : 12
+  const rows = []
+  ctx.font = memoFont(style)
+  const width = (plan ? 884 : 952) - (style.italic ? 16 : 0)
+  if (body) for (const [index, line] of body.split("\n").entries()) {
+    if (grid) {
       const chars = Array.from(line)
       if (!chars.length) rows.push([])
-      for (let i = 0; i < chars.length; i += 18) rows.push(chars.slice(i, i + 18))
+      for (let i = 0; i < chars.length; i += columns) rows.push(chars.slice(i, i + columns))
+    } else {
+      let text = ""
+      let first = true
+      const append = () => rows.push({ text, first: first && !!line.trim(), done: checked.includes(index) })
+      for (const char of line) {
+        if (text && ctx.measureText(text + char).width > width) {
+          append()
+          text = ""
+          first = false
+        }
+        text += char
+      }
+      append()
     }
-    return rows
+    if (rows.length > limit) throw new Error("字数超过当前纸张可用范围，请缩小字号或精简内容")
   }
-  const rows = []
-  for (const line of body.split("\n")) {
-    const done = /^\s*(?:\[x\]|√|✓)/i.test(line)
-    const content = line.replace(/^\s*(?:\[[x ]\]|√|✓)\s*/i, "")
-    wrapText(ctx, content, 884, 50).forEach((text, index) => {
-      rows.push({ text, done, first: index === 0 && !!content.trim() })
-    })
-  }
-  return rows
+  return { rows, style, cell, limit, columns }
 }
 
-function memoGrid(ctx, title, rows) {
+function memoTitleSize(ctx, title, width, size) {
+  for (; size >= 36; size -= 2) {
+    ctx.font = `bold ${size}px sans-serif`
+    if (ctx.measureText(title).width <= width) return size
+  }
+  throw new Error("标题字数超过可用宽度，请精简标题")
+}
+
+function memoGrid(ctx, title, { rows, style, cell, limit, columns }) {
   rect(ctx, 72, 74, 14, 108, BLUE)
-  label(ctx, title, 126, 130, Math.min(76, Math.floor(990 / Array.from(title).length)), INK, "left")
-  // 每格 56 像素。正文落在格内，按 Unicode 码点对齐中文与数字。
-  for (let i = 0; i <= 18; i++) rect(ctx, 96 + 56 * i, 250, 2, 1234, BLUE)
-  for (let i = 0; i <= 22; i++) rect(ctx, 96, 250 + 56 * i, 1010, 2, BLUE)
-  for (let i = 0; i < rows.length; i++) {
-    const y = 278 + i * 56
-    rows[i].forEach((char, col) => label(ctx, char, 124 + col * 56, y, 40))
-  }
+  label(ctx, title, 126, 130, memoTitleSize(ctx, title, 990, 76), INK, "left")
+  const left = (1200 - columns * cell) / 2
+  const top = 250 + (1232 - limit * cell) / 2
+  for (let i = 0; i <= columns; i++) rect(ctx, left + cell * i, top, 2, limit * cell + 2, BLUE)
+  for (let i = 0; i <= limit; i++) rect(ctx, left, top + cell * i, columns * cell + 2, 2, BLUE)
+  rows.forEach((row, i) => row.forEach((char, col) =>
+    memoText(ctx, char, left + (col + 0.5) * cell, top + (i + 0.5) * cell, style, true)))
 }
 
-function memoPlan(ctx, title, rows) {
+function memoPlan(ctx, title, { rows, style }) {
   const tasks = rows.filter(row => row.first)
   const done = tasks.filter(row => row.done).length
   rect(ctx, 68, 66, 1064, 166, INK)
-  label(ctx, title, 112, 149, Math.min(76, Math.floor(742 / Array.from(title).length)), PAPER, "left")
+  label(ctx, title, 112, 149, memoTitleSize(ctx, title, 742, 76), PAPER, "left")
   label(ctx, done + " / " + tasks.length, 988, 150, 56, GOLD)
   rect(ctx, 68, 248, 1064, 12, GOLD)
   if (tasks.length) rect(ctx, 68, 248, Math.round(1064 * done / tasks.length), 12, GREEN)
@@ -113,22 +172,22 @@ function memoPlan(ctx, title, rows) {
         for (let j = 0; j < 23; j++) rect(ctx, 115 + j, y + 9 - j, 7, 7, PAPER)
       } else rect(ctx, 100, y - 22, 44, 44, PAPER)
     }
-    label(ctx, row.text, 194, y, 50, row.done ? GREEN : INK, "left")
+    memoText(ctx, row.text, 194, y, style)
   }
 }
 
-function memo(ctx, body, title, layout) {
-  const rows = memoRows(ctx, body, layout)
-  const limit = memoLayout(layout).limit
-  if (rows.length > limit) throw new Error("正文超过一页，请缩短到 " + limit + " 行以内")
-  if (layout === "grid") return memoGrid(ctx, title, rows)
-  if (layout === "plan") return memoPlan(ctx, title, rows)
+function memo(ctx, model, title) {
+  if (textBytes(JSON.stringify(model)).byteLength > 4096) throw new Error("备忘内容超过存储空间，请精简文字")
+  const page = memoPage(ctx, model)
+  if (model.layout === "grid") return memoGrid(ctx, title, page)
+  if (model.layout === "plan") return memoPlan(ctx, title, page)
+  const { rows, style } = page
   rect(ctx, 68, 68, 1088, 1488, INK)
   rect(ctx, 56, 56, 1088, 1488, INK)
   rect(ctx, 62, 62, 1076, 1476, PAPER)
   rect(ctx, 62, 62, 1076, 22, GREEN)
   for (const x of [180, 460, 740, 1020]) rect(ctx, x - 24, 84, 48, 8, GOLD)
-  label(ctx, title, 600, 190, Math.min(82, Math.floor(960 / Math.max(1, Array.from(title).length))))
+  label(ctx, title, 600, 190, memoTitleSize(ctx, title, 960, 82))
   rect(ctx, 62, 286, 1076, 6, INK)
   rect(ctx, 62, 292, 280, 6, GREEN)
   rect(ctx, 114, 300, 2, 1228, RED)
@@ -136,7 +195,7 @@ function memo(ctx, body, title, layout) {
   for (let i = 0; i < 12; i++) {
     const y = 390 + i * 94
     rect(ctx, 62, y + 52, 1076, 2, BLUE)
-    if (rows[i]) label(ctx, rows[i], 144, y + 18, 52, INK, "left")
+    if (rows[i]) memoText(ctx, rows[i].text, 144, y + 44 - style.size / 2, style)
   }
   rect(ctx, 960, 1520, 156, 6, GREEN)
 }
@@ -262,7 +321,7 @@ function paint(ctx, model, today = localDay()) {
     }
   } else if (model.kind === "memo") {
     if (!title) throw new Error("请填写标题")
-    memo(ctx, model.body, title, model.layout)
+    memo(ctx, model, title)
   } else {
     if (!title) throw new Error("请填写事件名称")
     countdown(ctx, model.target, today, model.body, title)
@@ -405,4 +464,4 @@ function encode(model, today = localDay()) {
   return data.buffer
 }
 
-module.exports = { localDay, paint, encode, memoRows, memoLayout, MEMO_LAYOUTS }
+module.exports = { localDay, paint, encode, memoPage, memoDraft, memoLayout, MEMO_LAYOUTS, MEMO_COLORS }

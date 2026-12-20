@@ -45,8 +45,8 @@ function describeDate(dateText) {
 /** 设备编辑数据随会话销毁，避免旧画面被提交到另一台相框。 */
 function initialData() {
   return {
-    previewError: "", memoLines: 0, previewReady: false,
-    memoLayouts: widget.MEMO_LAYOUTS, memoStyle: widget.memoLayout(),
+    previewError: "", previewReady: false,
+    memoLayouts: widget.MEMO_LAYOUTS, memoColors: widget.MEMO_COLORS, ...widget.memoDraft(), tasks: [],
     types, heading: "组件", kind: "", items: [], itemsLoading: false, busy: false, connected: false,
     title: "", body: "", date: "", dateRelation: "", editing: "", editingRule: null, error: "", progress: "",
     playlist: null, playlistBusy: false, playlistError: "", weatherBusy: false,
@@ -311,11 +311,11 @@ Page({
     this.locationTicket = (this.locationTicket || 0) + 1
     this.citySearchTicket = (this.citySearchTicket || 0) + 1
     this.setData({
-      previewError: "", memoLines: 0, previewReady: false,
+      previewError: "", previewReady: false,
       kind, heading: type.name, title: item ? item.title : (kind === "calendar" ? "月历" : type.name), body: item ? item.body : "",
       editing: item ? item.id : "", editingRule: item && item.rule ? item.rule : null, error: "", progress: "",
       template: Boolean(item && item.template),
-      memoStyle: widget.memoLayout(item && item.layout),
+      ...(kind === "memo" ? this.memoFields(widget.memoDraft(item || {})) : {}),
       date, dateRelation: kind === "countdown" ? describeDate(date) : "",
       editingPlace: false, locating: false, searchingCity: false,
       cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1,
@@ -328,17 +328,60 @@ Page({
     })
   },
 
+  memoFields(draft) {
+    const tasks = draft.body.split("\n").map((text, index) => ({
+      text, index, done: draft.checked.includes(index),
+    })).filter(task => task.text.trim())
+    return { ...draft, tasks }
+  },
+
+  updateMemo(patch) {
+    if (this.data.busy || this.data.kind !== "memo") return
+    clearTimeout(this.paintTimer)
+    this.setData({ ...patch, previewReady: false, previewError: "", error: "", progress: "" }, () => this.preview())
+  },
+
+  toggleTask(event) {
+    const index = Number(event.currentTarget.dataset.index)
+    const checked = new Set(this.data.checked)
+    if (checked.has(index)) checked.delete(index)
+    else checked.add(index)
+    this.updateMemo(this.memoFields({ body: this.data.body, checked: [...checked] }))
+  },
+
+  setMemoFont(event) {
+    const { key, color } = event.currentTarget.dataset
+    const style = { ...this.data.style }
+    if (key === "size") style.size = Number(event.detail.value)
+    else if (key === "color") style.color = Number(color)
+    else style[key] = !style[key]
+    this.updateMemo({ style })
+  },
+
   chooseMemoStyle(event) {
     if (this.data.busy || this.data.kind !== "memo") return
     const memoStyle = widget.memoLayout(event.currentTarget.dataset.layout)
     if (memoStyle.id === this.data.memoStyle.id) return
-    clearTimeout(this.paintTimer)
-    this.setData({ memoStyle, previewReady: false, previewError: "", error: "", progress: "" }, () => this.preview())
+    const style = { ...this.data.style }
+    if (style.size === this.data.memoStyle.size) style.size = memoStyle.size
+    this.updateMemo({ memoStyle, style })
   },
 
   change(event) {
     const { key } = event.currentTarget.dataset
     const next = { [key]: event.detail.value, previewReady: false, previewError: "", progress: "", error: "" }
+    if (key === "body" && this.data.kind === "memo") {
+      // 插入或删除行时按相同内容重新匹配，避免把完成标记转移给别的任务。
+      const lines = next.body.split("\n")
+      const checked = []
+      for (const task of this.data.tasks) {
+        if (!task.done) continue
+        const index = lines[task.index] === task.text && !checked.includes(task.index)
+          ? task.index : lines.findIndex((text, i) => text === task.text && !checked.includes(i))
+        if (index >= 0) checked.push(index)
+      }
+      Object.assign(next, this.memoFields({ body: next.body, checked }))
+    }
     if (key === "date" && this.data.kind === "countdown") {
       next.dateRelation = describeDate(event.detail.value)
     }
@@ -356,7 +399,8 @@ Page({
     }
     const target = Math.floor(Date.parse(`${date}T00:00:00Z`) / 86400000)
     const safeTitle = kind === "calendar" ? (title.trim() || "月历") : title.trim()
-    if (kind === "memo") return { kind, title: safeTitle, body, target: 0, layout: this.data.memoStyle.id }
+    if (kind === "memo") return { kind, title: safeTitle, body, target: 0, layout: this.data.memoStyle.id,
+      style: this.data.style, checked: this.data.checked }
     return kind === "weather"
       ? { kind, title: safeTitle, body, target: 0, latitude: weather.latitude, longitude: weather.longitude }
       : { kind, title: safeTitle, body, target: kind === "countdown" ? target : 0 }
@@ -368,19 +412,17 @@ Page({
     this.createSelectorQuery().select("#sheet").fields({ node: true }).exec((result) => {
       const canvas = result[0] && result[0].node
       if (!canvas || this.data.kind !== kind || this.pageHidden) return
-      const model = this.model()
-      let memoLines = 0
       try {
+        const model = this.model()
         if (!this.buffer) this.buffer = wx.createOffscreenCanvas({ type: "2d", width: 1200, height: 1600 })
         const ctx = this.buffer.getContext("2d")
-        if (kind === "memo") memoLines = widget.memoRows(ctx, model.body, model.layout).length
         widget.paint(ctx, model)
         canvas.width = 1200
         canvas.height = 1600
         canvas.getContext("2d").drawImage(this.buffer, 0, 0)
-        this.setData({ memoLines, previewReady: true, previewError: "" })
+        this.setData({ previewReady: true, previewError: "" })
       } catch (error) {
-        this.setData({ memoLines, previewReady: false, previewError: error.message || "请检查组件内容" })
+        this.setData({ previewReady: false, previewError: error.message || "请检查组件内容" })
       }
     })
   },

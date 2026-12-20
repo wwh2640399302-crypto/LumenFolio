@@ -146,11 +146,11 @@
         <view class="field-label">月历寄语</view>
         <input class="field capsule-field" placeholder-class="field-placeholder" placeholder="留空按月份自动配句" maxlength="-1" value="{{body}}" bindinput="change" data-key="body" disabled="{{busy}}" />
       </view>
-      <view class="heading">画面预览</view>
-      <canvas type="2d" id="sheet" class="widget-preview" bindtap="enlarge"></canvas>
+      <view class="heading" wx:if="{{!previewError}}">画面预览</view>
+      <canvas hidden="{{!!previewError}}" type="2d" id="sheet" class="widget-preview" bindtap="enlarge"></canvas>
       <view class="error-banner" wx:if="{{error}}">{{error}}</view>
       <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
-      <view class="error-banner" wx:if="{{previewError}}">{{previewError}}</view>
+      <view class="error-banner" wx:if="{{previewError && kind !== 'memo'}}">{{previewError}}</view>
       <button wx:if="{{connected}}" class="primary" bindtap="save" disabled="{{diskBusy || cardMissing || liveBusy || busy || playlistBusy || !previewReady}}">
         {{busy ? '正在同步…' : editingRule && !editingRule.enabled ? '保存修改' : editing ? '更新并显示' : '保存到相框并显示'}}
       </button>
@@ -163,16 +163,33 @@
     <view class="panel-card stack">
       <view class="field-group" wx:if="{{kind !== 'calendar'}}">
         <view class="field-label">{{kind === 'countdown' ? '事件名称' : '备忘标题'}}</view>
-        <input class="field capsule-field" placeholder-class="field-placeholder" maxlength="18" placeholder="{{kind === 'countdown' ? '例如：相恋、毕业、春节' : '输入备忘标题'}}" value="{{title}}" data-key="title" bindinput="change" disabled="{{busy}}" />
+        <input class="field capsule-field" placeholder-class="field-placeholder" maxlength="{{kind === 'memo' ? -1 : 18}}" placeholder="{{kind === 'countdown' ? '例如：相恋、毕业、春节' : '输入备忘标题'}}" value="{{title}}" data-key="title" bindinput="change" disabled="{{busy}}" />
       </view>
       <view class="field-group" wx:if="{{kind === 'memo'}}">
         <view class="field-label">纸张样式</view>
         <view class="row memo-styles">
           <button wx:for="{{memoLayouts}}" wx:key="id" class="chip {{memoStyle.id === item.id ? 'selected' : ''}}" data-layout="{{item.id}}" bindtap="chooseMemoStyle" disabled="{{busy}}">{{item.name}}</button>
         </view>
-        <view class="row-between"><view class="field-label">备忘内容</view><view class="muted">{{memoLines}} / {{memoStyle.limit}} 行</view></view>
-        <view class="muted" wx:if="{{memoStyle.id === 'plan'}}">每行一项，行首加 √ 标记完成。长任务可自动折行。</view>
-        <textarea class="field capsule-area widget-notes" placeholder-class="field-placeholder" placeholder="{{memoStyle.id === 'plan' ? '例如：√ 整理书桌' : '输入备忘内容'}}" value="{{body}}" maxlength="1000" bindinput="change" data-key="body" disabled="{{busy}}" />
+        <view class="row-between"><view class="field-label">正文字号</view><text>{{style.size}} px</text></view>
+        <slider min="32" max="72" step="2" activeColor="#249970" value="{{style.size}}" data-key="size" bindchange="setMemoFont" disabled="{{busy}}" />
+        <view class="row memo-styles">
+          <button class="chip {{style.bold ? 'selected' : ''}}" data-key="bold" bindtap="setMemoFont" disabled="{{busy}}">粗体</button>
+          <button class="chip {{style.italic ? 'selected' : ''}}" data-key="italic" bindtap="setMemoFont" disabled="{{busy}}">斜体</button>
+          <button class="chip {{style.underline ? 'selected' : ''}}" data-key="underline" bindtap="setMemoFont" disabled="{{busy}}">下划线</button>
+        </view>
+        <view class="row memo-colors">
+          <view class="field-label">文字颜色</view>
+          <button wx:for="{{memoColors}}" wx:key="name" class="ink-choice" style="background: {{item.ink}} !important" aria-label="{{item.name}}" data-key="color" data-color="{{index}}" bindtap="setMemoFont" disabled="{{busy}}">{{style.color === index ? '✓' : ''}}</button>
+        </view>
+        <view class="field-label">备忘内容</view>
+        <textarea class="field capsule-area widget-notes" placeholder-class="field-placeholder" placeholder="{{memoStyle.id === 'plan' ? '每行一项，点击下方方框标记完成' : '输入备忘内容'}}" value="{{body}}" maxlength="-1" bindinput="change" data-key="body" disabled="{{busy}}" />
+        <view class="error-banner" wx:if="{{previewError}}">{{previewError}}</view>
+        <block wx:if="{{memoStyle.id === 'plan' && !previewError}}">
+          <button wx:for="{{tasks}}" wx:key="index" class="plan-task" bindtap="toggleTask" data-index="{{item.index}}" disabled="{{busy}}">
+            <view class="task-box {{item.done ? 'tone-mint' : ''}}">{{item.done ? '✓' : ''}}</view>
+            <text>{{item.text}}</text>
+          </button>
+        </block>
       </view>
       <block wx:else>
         <view class="field-group" wx:if="{{kind === 'countdown'}}">
@@ -191,8 +208,8 @@
           <input class="field capsule-field" placeholder-class="field-placeholder" placeholder="{{kind === 'countdown' ? '选填，留空不显示' : '留空按月份自动配句'}}" maxlength="-1" value="{{body}}" bindinput="change" data-key="body" disabled="{{busy}}" />
         </view>
       </block>
-      <view class="heading">画面预览</view>
-      <canvas type="2d" id="sheet" class="widget-preview" bindtap="enlarge"></canvas>
+      <view class="heading" wx:if="{{!previewError}}">画面预览</view>
+      <canvas hidden="{{!!previewError}}" type="2d" id="sheet" class="widget-preview" bindtap="enlarge"></canvas>
       <view class="field-group" wx:if="{{connected && editing && editingRule && !cardMissing}}">
         <view class="field-label">轮播设置</view>
         <view class="field capsule-field row-between">
@@ -202,7 +219,7 @@
       </view>
       <view class="error-banner" wx:if="{{error}}">{{error}}</view>
       <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
-      <view class="error-banner" wx:if="{{previewError}}">{{previewError}}</view>
+      <view class="error-banner" wx:if="{{previewError && kind !== 'memo'}}">{{previewError}}</view>
       <button wx:if="{{connected}}" class="primary" bindtap="save" disabled="{{diskBusy || cardMissing || liveBusy || busy || playlistBusy || !previewReady}}">
         {{busy ? '正在同步…' : editingRule && !editingRule.enabled ? '保存修改' : editing ? '更新并显示' : '保存到相框并显示'}}
       </button>
