@@ -24,17 +24,23 @@ constexpr uint32_t kSlowHalfMs = 600;     // 慢呼吸：渐亮 600 ms，渐灭 
 constexpr uint32_t kEventFadeMs = 220;    // 一次性提示渐亮/渐灭时长
 constexpr uint32_t kShortHoldMs = 40;     // 短提示峰值保持
 constexpr uint32_t kEventHoldMs = 200;    // 常规提示峰值保持
+constexpr uint32_t kWakeFadeMs = 140;     // 唤醒白灯渐亮/渐灭时长
+constexpr uint32_t kWakeHoldMs = 260;     // 唤醒白灯峰值保持（总计约 540 ms）
 constexpr uint32_t kSteadyFadeMs = 280;   // 常亮切换与熄灯渐变时长
 constexpr uint32_t kHoldMs = 1200;        // 电量提示总时长：约 1.2 s
 constexpr uint8_t kBrightness = 32;       // 0–255，3V3 直驱单颗，先压低
+constexpr uint8_t kWakeBrightness = 64;   // 唤醒白灯稍亮一些，避免浅睡/亮环境下漏看
 
 constexpr uint8_t kAnomalyFlashes = 10;
 constexpr uint8_t kQueueDepth = 8;
+constexpr int kStateYieldAny = -1;        // 按 expect_state / 任意持续态让出
+constexpr int kStateYieldNone = -2;       // 不因持续状态中断，保证唤醒提示完整播完
 
 struct color { uint8_t r, g, b; };
 
 constexpr color kOff   = {0, 0, 0};
 constexpr color kWhite = {kBrightness, kBrightness, kBrightness};
+constexpr color kWakeWhite = {kWakeBrightness, kWakeBrightness, kWakeBrightness};
 constexpr color kBlue  = {0, 0, kBrightness};
 constexpr color kCyan  = {0, kBrightness, kBrightness};
 constexpr color kYellow = {kBrightness, kBrightness, 0};
@@ -120,6 +126,26 @@ void enqueue(const event_item &item)
     }
     s_pending[at] = item;
     ++s_pending_count;
+}
+
+void drain_queue()
+{
+    event_item item;
+    while (s_pending_count < kQueueDepth && xQueueReceive(s_queue, &item, 0) == pdTRUE) {
+        enqueue(item);
+    }
+}
+
+bool has_interrupting_event(int current_event_rank)
+{
+    drain_queue();
+    if (s_pending_count == 0) {
+        return false;
+    }
+    if (current_event_rank < 0) {
+        return true;
+    }
+    return event_rank(s_pending[0].event) < current_event_rank;
 }
 
 bool dequeue(event_item *out)
@@ -218,7 +244,7 @@ void check_suspend()
  */
 bool fade_to(color target, uint32_t duration_ms, bool interruptible = false,
              bool expect_state = false, led_state_t expected = LED_STATE_CHARGING,
-             int interrupt_rank = -1)
+             int interrupt_rank = kStateYieldAny, int current_event_rank = -1)
 {
     check_suspend();
     if (s_led_written && same_color(s_current, target)) {
@@ -228,8 +254,10 @@ bool fade_to(color target, uint32_t duration_ms, bool interruptible = false,
     const int max_delta = std::max({std::abs(static_cast<int>(target.r) - static_cast<int>(start.r)),
                                     std::abs(static_cast<int>(target.g) - static_cast<int>(start.g)),
                                     std::abs(static_cast<int>(target.b) - static_cast<int>(start.b))});
-    const uint32_t scaled_ms = (kBrightness > 0)
-        ? std::max<uint32_t>(kFadeStepMs, (duration_ms * static_cast<uint32_t>(max_delta) + kBrightness - 1) / kBrightness)
+    const uint32_t ref_max = std::max<uint32_t>({kBrightness, target.r, target.g, target.b,
+                                                 start.r, start.g, start.b});
+    const uint32_t scaled_ms = (ref_max > 0)
+        ? std::max<uint32_t>(kFadeStepMs, (duration_ms * static_cast<uint32_t>(max_delta) + ref_max - 1) / ref_max)
         : duration_ms;
     const uint32_t steps = std::max<uint32_t>(1, scaled_ms / kFadeStepMs);
     constexpr float kPi = 3.14159265f;
@@ -238,17 +266,19 @@ bool fade_to(color target, uint32_t duration_ms, bool interruptible = false,
     for (uint32_t step = 1; step <= steps; ++step) {
         if (s_suspend_requested.load()) return false;
         if (interruptible) {
-            if (uxQueueMessagesWaiting(s_queue) > 0) {
+            if (has_interrupting_event(current_event_rank)) {
                 return false;
             }
-            led_state_t now;
-            const bool has_state = active_state(&now);
-            if (interrupt_rank >= 0) {
-                if (has_state && state_rank(now) <= interrupt_rank) {
+            if (interrupt_rank != kStateYieldNone) {
+                led_state_t now;
+                const bool has_state = active_state(&now);
+                if (interrupt_rank >= 0) {
+                    if (has_state && state_rank(now) <= interrupt_rank) {
+                        return false;
+                    }
+                } else if (expect_state ? (!has_state || now != expected) : has_state) {
                     return false;
                 }
-            } else if (expect_state ? (!has_state || now != expected) : has_state) {
-                return false;
             }
         }
         const float ratio = 0.5f * (1.0f - cosf(kPi * static_cast<float>(step) / static_cast<float>(steps)));
@@ -260,47 +290,50 @@ bool fade_to(color target, uint32_t duration_ms, bool interruptible = false,
     return true;
 }
 
-/** @brief 一次性提示同样按 20 ms 检查按键与持续灯语，避免长时间占灯。 */
-void pulse(color target, uint32_t fade, uint32_t hold, int rank)
+/** @brief 一次性提示同样按 20 ms 检查更高优先级事件与持续灯语，避免被低优先级事件误掐断。 */
+void pulse(color target, uint32_t fade, uint32_t hold, int rank, int current_event_rank = -1)
 {
-    if (!fade_to(target, fade, true, false, LED_STATE_CHARGING, rank)) return;
+    if (!fade_to(target, fade, true, false, LED_STATE_CHARGING, rank, current_event_rank)) return;
     TickType_t last_wake = xTaskGetTickCount();
     const TickType_t step_ticks = std::max<TickType_t>(1, pdMS_TO_TICKS(kFadeStepMs));
     for (uint32_t elapsed = 0; elapsed < hold; elapsed += kFadeStepMs) {
         led_state_t state;
-        if (s_suspend_requested.load() || uxQueueMessagesWaiting(s_queue) ||
-            (active_state(&state) && state_rank(state) <= rank)) return;
+        if (s_suspend_requested.load() || has_interrupting_event(current_event_rank) ||
+            (rank != kStateYieldNone && active_state(&state) && state_rank(state) <= rank)) return;
         vTaskDelayUntil(&last_wake, step_ticks);
     }
-    fade_to(kOff, fade, true, false, LED_STATE_CHARGING, rank);
+    fade_to(kOff, fade, true, false, LED_STATE_CHARGING, rank, current_event_rank);
 }
 
 void play(const event_item &item)
 {
+    const int ev_rank = event_rank(item.event);
     switch (item.event) {
     case LED_EV_ANOMALY:
         for (uint8_t n = 0; n < kAnomalyFlashes; ++n) {
             // 异常灯语较长，但刷新/传输状态出现时必须立即让出，不能把设备状态灯锁死 3 秒。
-            if (!fade_to(kRed, kFastHalfMs, true, false, LED_STATE_CHARGING, 3)) return;
-            if (!fade_to(kOff, kFastHalfMs, true, false, LED_STATE_CHARGING, 3)) return;
+            if (!fade_to(kRed, kFastHalfMs, true, false, LED_STATE_CHARGING, 3, ev_rank)) return;
+            if (!fade_to(kOff, kFastHalfMs, true, false, LED_STATE_CHARGING, 3, ev_rank)) return;
         }
         break;
     case LED_EV_OCCUPIED:
-        pulse(kWhite, 100, kShortHoldMs, 1);
-        pulse(kWhite, 100, kShortHoldMs, 1);
+        pulse(kWhite, 100, kShortHoldMs, 1, ev_rank);
+        pulse(kWhite, 100, kShortHoldMs, 1, ev_rank);
         break;
     case LED_EV_WAKE:
+        pulse(kWakeWhite, kWakeFadeMs, kWakeHoldMs, kStateYieldNone, ev_rank);
+        break;
     case LED_EV_REFRESH:
-        pulse(item.event == LED_EV_WAKE ? kWhite : kYellow, 100, kShortHoldMs, 1);
+        pulse(kYellow, 100, kShortHoldMs, 1, ev_rank);
         break;
     case LED_EV_BATTERY: {
         s_battery_percent = item.percent;
         const uint32_t hold_ms = kHoldMs > 2 * kEventFadeMs ? (kHoldMs - 2 * kEventFadeMs) : kEventHoldMs;
-        pulse(battery_color(item.percent), kEventFadeMs, hold_ms, 3);
+        pulse(battery_color(item.percent), kEventFadeMs, hold_ms, 3, ev_rank);
         break;
     }
     case LED_EV_NO_IMAGE:
-        pulse(kYellow, 100, kShortHoldMs, 3);
+        pulse(kYellow, 100, kShortHoldMs, 3, ev_rank);
         break;
     case LED_EV_BLE_CONNECTED:
     case LED_EV_WIFI_CONNECTED:
@@ -309,7 +342,7 @@ void play(const event_item &item)
         const color c = (item.event == LED_EV_BLE_CONNECTED || item.event == LED_EV_WIFI_CONNECTED) ? kWhite
                       : item.event == LED_EV_DONE ? kGreen
                       : kRed;
-        pulse(c, kEventFadeMs, kEventHoldMs, item.event == LED_EV_TIMEOUT ? 1 : 3);
+        pulse(c, kEventFadeMs, kEventHoldMs, item.event == LED_EV_TIMEOUT ? 1 : 3, ev_rank);
         break;
     }
     }
@@ -338,11 +371,9 @@ void fsm_task(void *)
     show(kOff);
     for (;;) {
         check_suspend();
-        event_item item;
-        while (s_pending_count < kQueueDepth && xQueueReceive(s_queue, &item, 0) == pdTRUE) {
-            enqueue(item);
-        }
+        drain_queue();
 
+        event_item item;
         if (dequeue(&item)) {
             play(item);
             continue;

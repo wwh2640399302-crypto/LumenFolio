@@ -273,7 +273,6 @@ void key_task(void *)
                         ESP_LOGI(kTag, "正在刷新，合并重刷请求");
                         led_event_post(LED_EV_REFRESH, 0);
                     } else {
-                        led_event_post(LED_EV_REFRESH, 0);
                         post_event(BOARD_KEY_AUX);
                     }
                 }

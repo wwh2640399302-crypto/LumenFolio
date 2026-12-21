@@ -482,7 +482,7 @@ function paint(ctx, model, today = localDay(), thumbnail = false) {
       rect(ctx, 56, 1540, 1088, 4, INK)
     }
   } else if (model.kind === "memo") {
-    if (model.layout === "grid" && !model.body.trim()) throw new Error("请填写备忘内容")
+    if (!thumbnail && model.layout === "grid" && !model.body.trim()) throw new Error("请填写备忘内容")
     if (!title && model.layout !== "grid") throw new Error("请填写标题")
     memo(ctx, model, title, thumbnail)
   } else {

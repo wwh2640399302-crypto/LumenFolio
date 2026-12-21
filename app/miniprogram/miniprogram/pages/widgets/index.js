@@ -584,8 +584,9 @@ Page({
     const owner = this.owner
     this.createSelectorQuery().select("#sheet").fields({ node: true }).exec(([result]) => {
       if (!result || !result.node || owner !== this.owner || this.pageHidden) return
+      const model = this.model()
       const grid = this.data.kind === "memo" && this.data.memoStyle.id === "grid"
-      if (grid) widget.paint(result.node.getContext("2d"), this.model())
+      if (grid) widget.paint(result.node.getContext("2d"), model, undefined, !model.body.trim())
       wx.canvasToTempFilePath({
         complete: () => {
           if (grid && owner === this.owner && !this.pageHidden) this.preview()
@@ -604,6 +605,10 @@ Page({
     if (!session || session !== workspace.current() || !this.data.previewReady ||
         this.data.busy || this.data.diskBusy || this.data.cardMissing || this.data.liveBusy || this.data.playlistBusy) return
     const model = this.model()
+    if (model.kind === "memo" && model.layout === "grid" && !model.body.trim()) {
+      this.setData({ error: "请填写备忘内容" })
+      return
+    }
     const previousEditing = this.data.editing
     const id = previousEditing || (model.kind === "calendar" ? "LF-calendar.bin" : `LF-${model.kind}-${Date.now()}.bin`)
     this.buffer = null
