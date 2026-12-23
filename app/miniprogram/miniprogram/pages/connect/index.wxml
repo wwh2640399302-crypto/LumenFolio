@@ -1,3 +1,25 @@
+<template name="backKeys">
+  <view class="hardware-demo" aria-label="相框背面，从左到右为下一张、上一张、重刷配对键，USB 接口在右侧">
+    <view class="rear-shell">
+      <view class="mini-cluster"><view></view><view></view><view></view></view>
+      <view class="usb-edge"></view>
+      <view class="stand-seam"></view>
+      <view class="rear-light"></view>
+      <view class="screw-pair"></view>
+    </view>
+    <view class="key-detail">
+      <view class="detail-heading">机身背面</view>
+      <view class="rear-buttons">
+        <view class="rear-key"><view class="key-next"></view></view>
+        <view class="rear-key"><view class="key-prev"></view></view>
+        <view class="rear-key key-pair"><view class="key-signal"></view></view>
+      </view>
+      <view class="key-labels"><text>下一张</text><text>上一张</text><text>重刷</text></view>
+      <view class="hold-hint">长按重刷键 2 秒配对</view>
+    </view>
+  </view>
+</template>
+
 <view class="page stack">
   <status-info />
   <view class="error-banner" wx:if="{{!connected && error && !step}}">{{error}}</view>
@@ -103,9 +125,44 @@
     </view>
   </view>
 
+  <button class="pill-action manual-link" bindtap="openGuide" disabled="{{busy}}">快速开始</button>
+
   <view class="sheet-mask" wx:if="{{step}}" catchtap="closeSheet" catchtouchmove="noop">
     <view class="sheet-panel stack {{keyboardBottom ? 'keyboard-open' : ''}}" style="{{keyboardBottom ? 'padding-bottom:' + keyboardBottom + 'px' : ''}}" catchtap="noop">
       <view class="sheet-handle"></view>
+      <block wx:if="{{step === 'guide'}}">
+        <view class="row-between">
+          <view class="heading">快速开始</view>
+          <button aria-label="关闭快速开始" class="icon-circle-btn" bindtap="closeSheet"><view class="line-icon sm icon-close"></view></button>
+        </view>
+        <view class="guide-tabs">
+          <button wx:for="{{guideTabs}}" wx:key="id" class="pill-action {{guideTab === item.id ? 'mint' : ''}}" data-id="{{item.id}}" bindtap="guideSection">{{item.title}}</button>
+        </view>
+        <block wx:if="{{guideTab === 'keys'}}">
+          <template is="backKeys" />
+          <view class="guide-text">白灯慢闪时可配对，双闪时先断开已连接的手机。</view>
+        </block>
+        <block wx:elif="{{guideTab === 'lights'}}">
+          <view class="light-list">
+            <view><text class="lamp white"></text>白灯慢闪 · 等待配对</view>
+            <view><text class="lamp white"></text>白灯双闪 · 蓝牙已连接</view>
+            <view><text class="lamp yellow"></text>黄灯 · 刷屏中</view>
+            <view><text class="lamp blue"></text>蓝灯 · 蓝牙传输</view>
+            <view><text class="lamp cyan"></text>青灯 · Wi-Fi 传输</view>
+            <view><text class="lamp violet"></text>紫灯 · 移动磁盘</view>
+          </view>
+        </block>
+        <block wx:else>
+          <view class="frame-scene"><view class="frame-stand"></view><view class="frame-face"><view class="paper-landscape"><view class="paper-sun"></view></view></view></view>
+          <view class="guide-text">取景选图 → 裁剪 → 六色预览 → 发送</view>
+          <view class="guide-text">同一局域网下，优先通过 Wi-Fi 传图。</view>
+        </block>
+        <block wx:if="{{connected}}">
+          <button class="sheet-primary tone-mint" bindtap="resumeCurrent">去取景</button>
+          <button class="pill-action guide-wifi" wx:if="{{currentKind === 'bluetooth' && !wifiLoading && wifi && !wifi.configured}}" bindtap="openDeviceWifi">设置网络</button>
+        </block>
+        <button wx:else class="sheet-primary tone-mint" bindtap="openConnect">连接相框</button>
+      </block>
       <block wx:if="{{step === 'connect'}}">
         <view class="row-between">
           <view class="row">
@@ -116,7 +173,9 @@
             <view class="line-icon sm icon-close"></view>
           </button>
         </view>
-        <view class="muted">长按相框机身侧面的重刷键 2 秒（白灯慢闪），再点「配对新相框」并按手机提示完成配对。</view>
+        <view wx:if="{{afterReset}}" class="notice-banner">相框重启后，在手机系统蓝牙里忽略旧相框，再重新配对。</view>
+        <template is="backKeys" />
+        <view class="guide-text">白灯慢闪后，点「配对新相框」。</view>
         <button class="task-bar tone-mint quick-connect" wx:if="{{hasHistory && !connected}}" bindtap="quickConnect" disabled="{{busy}}">
           <view class="check-circle solid">
             <view class="line-icon sm icon-link"></view>
@@ -195,7 +254,11 @@
             <view class="line-icon sm icon-close"></view>
           </button>
         </view>
-        <view class="muted">{{message}}</view>
+        <block wx:if="{{!devices.length && !busy}}">
+          <template is="backKeys" />
+          <view class="guide-text">白灯双闪时，先断开已连接的手机。</view>
+        </block>
+        <view class="muted" wx:if="{{message && message !== error}}">{{message}}</view>
         <view class="loading-bar-shell" wx:if="{{busy || (scanning && !devices.length && !error)}}"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
         <button class="pill-action" data-step="wifi" bindtap="choose" disabled="{{busy}}">手动输入局域网地址</button>
 

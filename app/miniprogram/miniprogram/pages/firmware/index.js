@@ -840,12 +840,13 @@ Page({
     try {
       await session.factoryReset()
       // 只有设备明确回复 rebooting 才清理；恢复出厂后小程序也回到干净状态。
-      clearMiniProgramCaches()
       if (session !== workspace.current() && workspace.current()) return
+      clearMiniProgramCaches()
+      try { wx.setStorageSync("lf-repair-guide", true) } catch {}
       if (session === workspace.current()) workspace.close()
       if (token !== this.resetToken) return
       this.setData({
-        resetMessage: "相框已接受恢复出厂请求。重启后请在系统蓝牙中忽略旧设备，长按重刷键 2 秒重新配对，再配置 Wi-Fi。",
+        resetMessage: "相框将重启。请先在手机系统蓝牙中忽略旧相框，再按图重新配对。",
         deviceName: "LumenFolio",
         deviceNameDraft: "LumenFolio",
         wifi: null,

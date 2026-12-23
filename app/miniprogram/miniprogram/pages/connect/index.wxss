@@ -295,3 +295,112 @@
   border: 3rpx solid currentColor;
   border-radius: 50%;
 }
+
+.sheet-panel > view, .sheet-panel > button { flex-shrink: 0; }
+.manual-link, .guide-wifi { align-self: center; }
+.guide-tabs, .key-labels { display: flex; gap: 12rpx; }
+.guide-tabs .pill-action { flex: 1; padding: 0 4rpx !important; }
+.guide-text, .light-list { font-size: 28rpx; line-height: 1.55; }
+.guide-text { text-align: center; }
+.light-list view { display: flex; align-items: center; padding: 12rpx 0; }
+.lamp {
+  flex: none;
+  width: 24rpx;
+  height: 24rpx;
+  margin-right: 20rpx;
+  border-radius: 50%;
+  border: 3rpx solid currentColor;
+}
+.lamp.white { background: white; }
+.lamp.yellow { background: #ffcb33; }
+.lamp.blue { background: #5394ec; }
+.lamp.cyan { background: #44dbde; }
+.lamp.violet { background: #b88bee; }
+
+/* 背视图按 130 × 180 绘制。右方是局部放大，翻页键符号随 PCB 转 180°。 */
+.hardware-demo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #e4efef;
+  border-radius: 32rpx;
+  padding: 26rpx 30rpx;
+  color: #191d23;
+}
+.rear-shell {
+  box-sizing: border-box;
+  position: relative;
+  width: 208rpx;
+  height: 288rpx;
+  flex: none;
+  background: #fffdf6;
+  border: 4rpx solid;
+  border-radius: 17rpx;
+  box-shadow: 4rpx 5rpx #252732;
+}
+.mini-cluster {
+  display: flex;
+  position: absolute;
+  right: 12%;
+  top: 4%;
+  gap: 4rpx;
+  padding: 4rpx;
+  border: 2rpx solid #292c31;
+  border-radius: 28rpx;
+  background: #ffe48e;
+}
+.mini-cluster view {
+  box-sizing: border-box;
+  width: 16rpx;
+  height: 16rpx;
+  border: 2rpx solid;
+  background: #fffdf6;
+  border-radius: 50%;
+}
+.mini-cluster view:last-child { background: #ffc337; }
+.usb-edge { position: absolute; right: -5rpx; top: 6%; width: 6rpx; height: 16rpx; background: #24252b; border-radius: 6rpx; }
+.stand-seam { position: absolute; bottom: 7%; left: 12%; width: 76%; height: 44%; border: 3rpx solid #6b6c69; border-radius: 6rpx 6rpx 14rpx 14rpx; box-sizing: border-box; }
+.stand-seam::after { content: ""; position: absolute; inset: 16% 12%; border: 2rpx solid #92938c; border-radius: 12rpx; }
+.screw-pair { position: absolute; left: 8%; bottom: 3%; width: 84%; display: flex; justify-content: space-between; }
+.screw-pair::before,.screw-pair::after { content:""; width: 5rpx; height: 5rpx; background: #797a76; border-radius: 50%; }
+.rear-light { position: absolute; top: 7%; left: 12%; border-radius: 50%; width: 8rpx; height: 8rpx; border: 2rpx solid; background: white; box-shadow: 0 0 0 5rpx #d8ecdf; }
+.key-detail { width: 60%; text-align: center; font-weight: 700; }
+.detail-heading { font-size: 28rpx; margin-bottom: 22rpx; }
+.rear-buttons, .key-labels { display: flex; justify-content: space-around; align-items: center; gap: 0; }
+.rear-key {
+  width: 68rpx;
+  height: 68rpx;
+  border: 4rpx solid;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #fffdf6;
+  box-shadow: 0 5rpx #252732;
+  color: #191d23;
+}
+.key-pair { background: #ffe184; }
+.key-next, .key-prev { border: 14rpx solid transparent; border-right: 20rpx solid; margin-right: 20rpx; }
+.key-prev { transform: rotate(180deg); margin: 0 0 0 20rpx; }
+.key-signal, .key-signal::before {
+  width: 35rpx;
+  height: 35rpx;
+  border: 5rpx solid transparent;
+  border-top-color: currentColor;
+  border-radius: 50%;
+}
+.key-signal { position: relative; bottom: 8rpx; transform: rotate(180deg); }
+.key-signal::before { content: ""; position: absolute; top: 5rpx; left: 5rpx; width: 15rpx; height: 15rpx; }
+.key-signal::after { content: ""; position: absolute; top: 17rpx; left: 13rpx; width: 9rpx; height: 9rpx; border-radius: 50%; background: currentColor; }
+.key-labels { margin-top: 14rpx; font-size: 25rpx; }
+.key-labels text { width: 33.33%; white-space: nowrap; }
+.hold-hint { margin-top: 18rpx; font-size: 26rpx; }
+.frame-scene { display: flex; align-items: center; justify-content: center; position: relative; padding: 26rpx; background: #e4efef; border-radius: 32rpx; color: #191d23; }
+.frame-face { transform: skew(-6deg); width: 164rpx; height: 226rpx; box-sizing: border-box; padding: 21rpx 13rpx; background: #fffdf6; border: 4rpx solid; border-radius: 16rpx; box-shadow: 6rpx 4rpx #222; }
+.frame-stand { position: absolute; width: 76rpx; height: 96rpx; margin-left: 170rpx; bottom: 24rpx; border: 6rpx solid; border-radius: 12rpx; transform: skew(30deg); }
+.paper-landscape { height: 100%; border: 3rpx solid; background: linear-gradient(150deg,transparent 55%,#4c8870 55%),linear-gradient(30deg,#5486bd 46%,#fcebb9 46%); }
+.paper-sun { width: 44rpx; height: 44rpx; margin: 22rpx; border-radius: 50%; background: #ec705c; }
+@media (prefers-color-scheme: dark) {
+  .hardware-demo, .frame-scene { background: #283b4b; }
+  .key-detail { color: #f4eee2; }
+}

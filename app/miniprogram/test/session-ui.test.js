@@ -64,12 +64,13 @@ test("未配网时允许先设置网络，断开后清理后台组件和首页�
     close() {},
   }
   t.mock.method(FrameSession, "bluetooth", () => session)
-  let prompt
-  wx.showModal = (options) => { prompt = options }
   connect.onShow()
   await connect.connectBluetooth({ name: "Test" })
-  assert.equal(prompt.confirmText, "设置网络")
-  prompt.success({ confirm: true })
+  assert.equal(connect.data.step, "guide")
+  assert.equal(connect.welcome(session), false)
+  session.lastStatus = { factory_reset_epoch: 1 }
+  assert.equal(connect.welcome(session), true)
+  await connect.openDeviceWifi()
   assert.equal(connect.data.step, "deviceWifi")
   widgets.onShow()
   widgets.setData({ items: [{ id: "old" }], editing: "old", body: "private", kind: "memo" })
@@ -83,6 +84,22 @@ test("未配网时允许先设置网络，断开后清理后台组件和首页�
   assert.equal(connect.data.wifiPassword, "")
   connect.onUnload()
   widgets.onUnload()
+})
+
+test("恢复出厂后打开一次配对指引，关闭后仍可手动查看", () => {
+  store.clear()
+  store.set("lf-repair-guide", true)
+  const home = page("connect")
+  home.onShow()
+  assert.equal(home.data.step, "connect")
+  assert.equal(home.data.afterReset, true)
+  home.closeSheet()
+  home.onHide()
+  home.onShow()
+  assert.equal(home.data.step, "")
+  home.openGuide()
+  assert.equal(home.data.step, "guide")
+  home.onUnload()
 })
 
 test("重命名区分保留名称和可用中文名", () => {
