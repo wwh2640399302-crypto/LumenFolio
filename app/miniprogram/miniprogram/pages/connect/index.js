@@ -15,7 +15,18 @@ const COVER_COLORS = [
   { name: "晴空蓝", tone: "tone-blue" },
   { name: "日光黄", tone: "tone-yellow" },
   { name: "珊瑚粉", tone: "tone-coral" },
+  { name: "杏子橙", tone: "tone-apricot" },
+  { name: "纸白", tone: "tone-paper" },
 ]
+const COVER_PATTERNS = [
+  { name: "六色条", tone: "print-stripe" },
+  { name: "彩点", tone: "print-dots" },
+  { name: "晨山", tone: "print-ridge" },
+  { name: "拼布", tone: "print-quilt" },
+  { name: "落日", tone: "print-dusk" },
+  { name: "唱片", tone: "print-vinyl" },
+]
+const COVER_OPTIONS = [...COVER_COLORS, ...COVER_PATTERNS]
 
 function withTimeout(promise, ms, message) {
   let timer = null
@@ -51,6 +62,11 @@ Page({
     connected: false,
     currentLabel: "",
     coverTone: "tone-mint",
+    coverGroups: [
+      { title: "纯色", choices: COVER_COLORS },
+      { title: "六色纹理", choices: COVER_PATTERNS },
+    ],
+    draftTone: "",
     deviceSuffix: "",
     currentKind: "",
     wifi: null,
@@ -73,28 +89,33 @@ Page({
     if (identity !== this.coverIdentity) {
       this.coverIdentity = identity
       const saved = identity && wx.getStorageSync("lf-cover-tone-" + identity)
-      const color = COVER_COLORS.find(item => item.tone === saved) || COVER_COLORS[0]
-      this.setData({ coverTone: color.tone, deviceSuffix: identity.slice(-5).replace(":", "").toUpperCase() })
+      const color = COVER_OPTIONS.find(item => item.tone === saved) || COVER_COLORS[0]
+      if (this.data.step === "appearance") this.closeSheet()
+      this.setData({ coverTone: color.tone, patterned: COVER_PATTERNS.includes(color), deviceSuffix: identity.slice(-5).replace(":", "").toUpperCase() })
     }
     this.setData({ firmwareHint: update.available ? update.label : "" })
   },
 
   chooseCoverTone() {
-    const identity = this.coverIdentity
-    if (!identity) return
-    wx.showActionSheet({
-      itemList: COVER_COLORS.map(item => item.name + (this.data.coverTone === item.tone ? "（当前）" : "")),
-      success: ({ tapIndex }) => {
-        const color = COVER_COLORS[tapIndex]
-        if (!color || identity !== this.coverIdentity) return
-        try {
-          wx.setStorageSync("lf-cover-tone-" + identity, color.tone)
-          this.setData({ coverTone: color.tone })
-        } catch {
-          wx.showToast({ title: "配色保存失败，请检查本机存储", icon: "none" })
-        }
-      },
-    })
+    if (!this.coverIdentity || this.data.busy || this.data.wifiBusy) return
+    this.appearanceFor = this.coverIdentity
+    this.setData({ step: "appearance", draftTone: this.data.coverTone, draftPatterned: !!this.data.patterned })
+  },
+
+  previewTone(event) {
+    const tone = event.currentTarget.dataset.tone
+    if (COVER_OPTIONS.some(item => item.tone === tone)) this.setData({ draftTone: tone, draftPatterned: COVER_PATTERNS.some(item => item.tone === tone) })
+  },
+
+  applyTone() {
+    const identity = this.appearanceFor
+    if (!identity || identity !== this.coverIdentity || this.data.step !== "appearance") return
+    try {
+      wx.setStorageSync("lf-cover-tone-" + identity, this.data.draftTone)
+      this.setData({ coverTone: this.data.draftTone, patterned: this.data.draftPatterned, step: "" })
+    } catch {
+      wx.showToast({ title: "配色保存失败，请检查本机存储", icon: "none" })
+    }
   },
 
   /** 只在主动配对或输入地址后展示。按相框和恢复出厂次数去重，自动重连不打扰用户。 */

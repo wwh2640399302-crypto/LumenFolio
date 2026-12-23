@@ -338,32 +338,51 @@
   border-radius: 17rpx;
   box-shadow: 4rpx 5rpx #252732;
 }
+/* 背面 130 × 180 mm，键帽和灯孔直径约 10 mm。 */
 .mini-cluster {
-  display: flex;
   position: absolute;
-  right: 12%;
-  top: 4%;
-  gap: 4rpx;
-  padding: 4rpx;
-  border: 2rpx solid #292c31;
-  border-radius: 28rpx;
-  background: #ffe48e;
+  left: 13%;
+  top: 5%;
+  display: flex;
+  gap: 3.5rpx;
 }
-.mini-cluster view {
+.mini-cluster view, .rear-light {
   box-sizing: border-box;
   width: 16rpx;
   height: 16rpx;
-  border: 2rpx solid;
-  background: #fffdf6;
+  border: 2rpx solid #252732;
   border-radius: 50%;
+  background: #fffdf6;
 }
 .mini-cluster view:last-child { background: #ffc337; }
-.usb-edge { position: absolute; right: -5rpx; top: 6%; width: 6rpx; height: 16rpx; background: #24252b; border-radius: 6rpx; }
-.stand-seam { position: absolute; bottom: 7%; left: 12%; width: 76%; height: 44%; border: 3rpx solid #6b6c69; border-radius: 6rpx 6rpx 14rpx 14rpx; box-sizing: border-box; }
-.stand-seam::after { content: ""; position: absolute; inset: 16% 12%; border: 2rpx solid #92938c; border-radius: 12rpx; }
-.screw-pair { position: absolute; left: 8%; bottom: 3%; width: 84%; display: flex; justify-content: space-between; }
-.screw-pair::before,.screw-pair::after { content:""; width: 5rpx; height: 5rpx; background: #797a76; border-radius: 50%; }
-.rear-light { position: absolute; top: 7%; left: 12%; border-radius: 50%; width: 8rpx; height: 8rpx; border: 2rpx solid; background: white; box-shadow: 0 0 0 5rpx #d8ecdf; }
+.rear-light {
+  position: absolute;
+  top: 5%;
+  right: 13%;
+  background: #a2ebc6;
+}
+.stand-seam {
+  position: absolute;
+  top: 49%;
+  bottom: 10%;
+  left: 12%;
+  right: 12%;
+  border: 2rpx solid #757670;
+  border-top: none;
+  border-radius: 0 0 6rpx 6rpx;
+  box-shadow: 0 3rpx #cecbc1;
+}
+.stand-seam::before, .stand-seam::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: 26rpx;
+  height: 10rpx;
+  border-top: 2rpx solid #757670;
+  background: repeating-linear-gradient(#d8d6cc 0 1rpx, transparent 1rpx 4rpx);
+}
+.stand-seam::before { right: 100%; }
+.stand-seam::after { left: 100%; }
 .key-detail { width: 60%; text-align: center; font-weight: 700; }
 .detail-heading { font-size: 28rpx; margin-bottom: 22rpx; }
 .rear-buttons, .key-labels { display: flex; justify-content: space-around; align-items: center; gap: 0; }
@@ -389,7 +408,7 @@
   border-top-color: currentColor;
   border-radius: 50%;
 }
-.key-signal { position: relative; bottom: 8rpx; transform: rotate(180deg); }
+.key-signal { position: relative; bottom: 7rpx; transform: rotate(180deg); }
 .key-signal::before { content: ""; position: absolute; top: 5rpx; left: 5rpx; width: 15rpx; height: 15rpx; }
 .key-signal::after { content: ""; position: absolute; top: 17rpx; left: 13rpx; width: 9rpx; height: 9rpx; border-radius: 50%; background: currentColor; }
 .key-labels { margin-top: 14rpx; font-size: 25rpx; }
@@ -403,4 +422,99 @@
 @media (prefers-color-scheme: dark) {
   .hardware-demo, .frame-scene { background: #283b4b; }
   .key-detail { color: #f4eee2; }
+}
+
+/* 纹理铺在卡片底层，文字区域另加纸色衬底。 */
+.color-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10rpx; margin-top: 14rpx; }
+.color-choice {
+  width: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  background: transparent;
+  color: inherit;
+  font-size: 23rpx;
+  line-height: 1.5;
+  font-weight: 700;
+  border-radius: 0;
+}
+.color-choice::after { border: 0; }
+.color-chip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 86rpx;
+  margin-bottom: 8rpx;
+  border: 3rpx solid currentColor;
+  border-radius: 24rpx;
+}
+.selected-ink {
+  width: 42rpx;
+  height: 42rpx;
+  border: 3rpx solid #171820;
+  border-radius: 50%;
+  background: #fffdf6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.selected-ink::after {
+  content: "";
+  width: 20rpx;
+  height: 10rpx;
+  border-left: 5rpx solid #171820;
+  border-bottom: 5rpx solid #171820;
+  transform: translateY(-3rpx) rotate(-45deg);
+}
+.sample-card .live-mat { width: 120rpx; height: 160rpx; }
+.sample-card .paper-landscape { width: 100%; border: 0; }
+.live-card.patterned .task-content {
+  padding: 14rpx 18rpx;
+  background: rgba(255,253,246,.94);
+  border-radius: 20rpx;
+}
+.live-card.patterned .live-chevron {
+  box-shadow: 3rpx -3rpx 0 #fffdf6, inset -3rpx 3rpx 0 #fffdf6;
+}
+.print-stripe {
+  background: repeating-linear-gradient(120deg,#f7edd3 0 27rpx,#e16a4f 27rpx 54rpx,#ffce48 54rpx 81rpx,#649275 81rpx 108rpx,#507fb0 108rpx 135rpx,#303849 135rpx 162rpx) !important;
+}
+.color-chip.print-stripe, .cover-swatch.print-stripe {
+  background: linear-gradient(120deg,#f7edd3 16.67%,#e16a4f 16.67% 33.33%,#ffce48 33.33% 50%,#649275 50% 66.67%,#507fb0 66.67% 83.33%,#303849 83.33%) !important;
+}
+.print-dots {
+  background:
+    radial-gradient(circle at 18% 17%,#d95142 0 8%,transparent 9%),
+    radial-gradient(circle at 72% 20%,#4a77b3 0 13%,transparent 14%),
+    radial-gradient(circle at 40% 51%,#f9c632 0 17%,transparent 18%),
+    radial-gradient(circle at 82% 78%,#222b39 0 8%,transparent 9%),
+    radial-gradient(circle at 12% 81%,#649275 0 10%,transparent 11%) #fff6df !important;
+  background-size: 92rpx 92rpx !important;
+}
+.print-ridge {
+  background:
+    linear-gradient(150deg,transparent 60%,#273749 60%),
+    linear-gradient(25deg,#588a6a 42%,transparent 42%),
+    linear-gradient(145deg,transparent 42%,#5083bd 42% 66%,#fff6e2 66%),
+    radial-gradient(circle at 26% 25%,#d94f37 0 10%,transparent 11%) #ffe29c !important;
+}
+.print-quilt {
+  background:
+    linear-gradient(45deg,#263549 12%,transparent 12% 88%,#fff1d1 88%),
+    conic-gradient(from 45deg,#4e78ae 25%,#f6cf58 25% 50%,#da624c 50% 75%,#629773 75%) #629773 !important;
+  background-size: 88rpx 88rpx !important;
+}
+.print-dusk {
+  background:
+    linear-gradient(170deg,transparent 74%,#242d46 74%),
+    linear-gradient(12deg,#598b78 28%,transparent 28%),
+    radial-gradient(ellipse at 68% 51%,#ffce54 0 24%,transparent 24.5%),
+    linear-gradient(#df6953 0 54%,#fff2cf 54% 60%,#5176a8 60%) !important;
+}
+.print-vinyl {
+  background: repeating-radial-gradient(circle at 76% 64%,#252e43 0 16rpx,#fdf2d9 16rpx 22rpx,#4376ad 22rpx 35rpx,#619173 35rpx 49rpx,#f9cc4a 49rpx 61rpx,#e66d51 61rpx 74rpx) !important;
+}
+@media (prefers-color-scheme: dark) {
+  .live-card.patterned .task-content { background: rgba(24,33,44,.95); }
+  .live-card.patterned .live-chevron { color: #161616; }
+  .color-chip { border-color: #f4eee2 !important; }
 }
