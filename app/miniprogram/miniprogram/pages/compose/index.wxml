@@ -30,25 +30,59 @@
         </view>
       </view>
 
-      <view class="tool-grid" wx:if="{{!previewMode}}">
-        <button class="tool-btn calm-tool" data-turn="-90" bindtap="rotate" disabled="{{busy}}">−90°</button>
-        <button class="tool-btn calm-tool" data-turn="90" bindtap="rotate" disabled="{{busy}}">+90°</button>
-        <button class="tool-btn calm-tool" bindtap="reset" disabled="{{busy}}">复位</button>
-        <button class="tool-btn tone-mint fill-btn" bindtap="fillToFrame" disabled="{{busy}}">铺满画框</button>
+      <view class="compose-row">
+        <view class="compose-bar">
+          <block wx:if="{{!previewMode}}">
+            <button class="tool icon-tool" aria-label="向左旋转90度" data-turn="-90" bindtap="rotate" disabled="{{busy}}">
+              <view class="line-icon sm icon-rotate-left"></view>
+            </button>
+            <button class="tool icon-tool" aria-label="向右旋转90度" data-turn="90" bindtap="rotate" disabled="{{busy}}">
+              <view class="line-icon sm icon-rotate-right"></view>
+            </button>
+            <button class="tool" bindtap="reset" disabled="{{busy}}">复位</button>
+            <button class="tool" bindtap="fillToFrame" disabled="{{busy}}">铺满</button>
+            <view class="tool-divider"></view>
+            <button class="tool tone-trigger-tool {{toolbarPanel === 'tone' || tone !== 'natural' ? 'active' : ''}}" bindtap="toggleTonePanel" disabled="{{busy}}">{{toneLabel}}</button>
+            <picker class="tool-picker" mode="selector" range="{{algorithms}}" value="{{algorithm}}" bindchange="selectAlgorithm" disabled="{{busy}}">
+              <view class="tool">算法</view>
+            </picker>
+          </block>
+          <block wx:else>
+            <button class="tool preview-tone-tool {{toolbarPanel === 'tone' || tone !== 'natural' ? 'active' : ''}}" bindtap="toggleTonePanel" disabled="{{busy}}">影调 · {{toneName}}</button>
+            <picker class="tool-picker preview-algo-picker" mode="selector" range="{{algorithms}}" value="{{algorithm}}" bindchange="selectAlgorithm" disabled="{{busy}}">
+              <view class="tool">{{algorithms[algorithm]}}</view>
+            </picker>
+          </block>
+        </view>
+        <button class="swap-pill" hover-class="tap-pressed" hover-stay-time="110" bindtap="choosePicture" disabled="{{busy}}">换图</button>
       </view>
-
-      <view class="row-between compose-meta-actions">
-        <picker class="grow" mode="selector" range="{{algorithms}}" value="{{algorithm}}" bindchange="selectAlgorithm" disabled="{{busy}}">
-          <view class="info-strip {{busy ? 'is-disabled' : ''}}">
-            <view class="task-content">
-              <view class="task-meta">抖动算法{{algorithm === 1 ? ' · 推荐' : ''}}</view>
-              <view class="task-title algo-title">{{algorithms[algorithm]}}</view>
-            </view>
-            <view class="row-value-action">切换 ▾</view>
+      <view class="tone-drawer stack" wx:if="{{toolbarPanel === 'tone'}}">
+        <view class="row tone-preset-row">
+          <button wx:for="{{tonePresets}}" wx:key="id" class="chip {{tone === item.id ? 'selected' : ''}}" data-tone="{{item.id}}" bindtap="selectTone" disabled="{{busy}}">{{item.name}}</button>
+        </view>
+        <view class="tone-custom-panel" wx:if="{{tone === 'custom'}}">
+          <view class="row-between tone-custom-head">
+            <view class="tone-custom-title">自定义影调</view>
+            <button class="tone-reset-btn" bindtap="resetCustomTone" disabled="{{busy}}">重置</button>
           </view>
-        </picker>
-        <button class="pill-action" bindtap="choosePicture" disabled="{{busy}}">换图</button>
+          <view class="tone-slider-row">
+            <text class="tone-slider-label">亮度</text>
+            <slider class="tone-slider" min="-40" max="40" step="1" value="{{customToneView.brightness}}" activeColor="#5FB695" backgroundColor="#DCD7CA" block-color="#4E9F80" block-size="18" data-param="brightness" bindchange="changeCustomTone" disabled="{{busy}}" />
+            <text class="tone-slider-value">{{customToneView.brightnessText}}</text>
+          </view>
+          <view class="tone-slider-row">
+            <text class="tone-slider-label">对比度</text>
+            <slider class="tone-slider" min="70" max="150" step="1" value="{{customToneView.contrastPct}}" activeColor="#5FB695" backgroundColor="#DCD7CA" block-color="#4E9F80" block-size="18" data-param="contrastPct" bindchange="changeCustomTone" disabled="{{busy}}" />
+            <text class="tone-slider-value">{{customToneView.contrastPct}}%</text>
+          </view>
+          <view class="tone-slider-row">
+            <text class="tone-slider-label">饱和度</text>
+            <slider class="tone-slider" min="50" max="180" step="1" value="{{customToneView.saturationPct}}" activeColor="#5FB695" backgroundColor="#DCD7CA" block-color="#4E9F80" block-size="18" data-param="saturationPct" bindchange="changeCustomTone" disabled="{{busy}}" />
+            <text class="tone-slider-value">{{customToneView.saturationPct}}%</text>
+          </view>
+        </view>
       </view>
+      <view class="compose-algo-note" wx:if="{{!previewMode}}">当前算法：{{algorithms[algorithm]}}{{algorithm === 1 ? ' · 推荐' : ''}}</view>
       <view class="ink-strip">
         <view class="ink" wx:for="{{inks}}" wx:key="name">
           <view class="dot" style="background: {{item.color}};"></view>

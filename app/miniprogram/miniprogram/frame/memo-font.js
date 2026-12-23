@@ -20,16 +20,19 @@ function loadFontFace(source) {
   })
 }
 
-/** 按需加载独立分包中的思源宋体（WOFF2），合并并发请求且失败后允许重试。 */
+/** 按需并行加载双分包中的思源宋体（WOFF2，覆盖 GB2312），合并并发请求且失败后允许重试。 */
 function ensureMemoSong() {
   if (loaded) return Promise.resolve(true)
   if (inflight) return inflight
-  inflight = Promise.resolve()
-    .then(() => require.async("../memo-font/song.js"))
-    .then((mod) => {
-      const base64 = typeof mod === "string" ? mod : mod?.default
-      if (!base64) throw new Error("宋体字库分包无效")
-      return loadFontFace(`url("data:font/woff2;base64,${base64}")`)
+  inflight = Promise.all([
+    require.async("../memo-font-a/song.js"),
+    require.async("../memo-font-b/song.js"),
+  ])
+    .then(([partA, partB]) => {
+      const a = typeof partA === "string" ? partA : partA?.default
+      const b = typeof partB === "string" ? partB : partB?.default
+      if (!a || !b) throw new Error("宋体字库分包无效")
+      return loadFontFace(`url("data:font/woff2;base64,${a}${b}")`)
     })
     .then(() => {
       loaded = true

@@ -7,7 +7,8 @@
     "pages/widgets/index"
   ],
   "subPackages": [
-    { "root": "memo-font", "pages": [] },
+    { "root": "memo-font-a", "pages": [] },
+    { "root": "memo-font-b", "pages": [] },
     { "root": "ota-a", "pages": [] },
     { "root": "ota-b", "pages": [] }
   ],

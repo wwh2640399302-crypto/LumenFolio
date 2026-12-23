@@ -1,6 +1,7 @@
 const live = require("../../frame/live")
 const workspace = require("../../frame/workspace")
 const dither = require("../../frame/dither")
+const { TONE_PRESETS, DEFAULT_CUSTOM_TONE, normalizeCustomTone, applyTone } = require("../../frame/tone")
 const gesture = require("../../frame/gesture")
 const { userMessage } = require("../../frame/errors")
 const { createUploadProgress } = require("../../frame/progress")
@@ -51,6 +52,24 @@ const INK_PACKED = INKS.map((ink) => {
 })
 const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1
 
+function toneMeta(toneId) {
+  const found = TONE_PRESETS.find((item) => item.id === toneId) || TONE_PRESETS[0]
+  return {
+    toneName: found.name,
+    toneLabel: found.id === "natural" ? "影调" : found.name,
+  }
+}
+
+function customToneView(custom) {
+  const normalized = normalizeCustomTone(custom)
+  return {
+    brightness: normalized.brightness,
+    brightnessText: normalized.brightness > 0 ? `+${normalized.brightness}` : String(normalized.brightness),
+    contrastPct: Math.round(normalized.contrast * 100),
+    saturationPct: Math.round(normalized.saturation * 100),
+  }
+}
+
 Page({
   data: {
     connected: false,
@@ -60,6 +79,13 @@ Page({
     previewing: false,
     algorithm: 1,
     algorithms: ALGORITHMS,
+    tone: "natural",
+    toneName: "自然",
+    toneLabel: "影调",
+    tonePresets: TONE_PRESETS,
+    customTone: { ...DEFAULT_CUSTOM_TONE },
+    customToneView: customToneView(DEFAULT_CUSTOM_TONE),
+    toolbarPanel: "",
     inks: INKS,
     sdMounted: false,
     progress: "",
@@ -191,7 +217,7 @@ Page({
   setMode(event) {
     if (this.data.busy || !this.data.picture) return
     const previewMode = event.currentTarget.dataset.mode === "preview"
-    this.setData({ previewMode, error: "" })
+    this.setData({ previewMode, toolbarPanel: "", error: "" })
     if (previewMode) this.makePreview()
     else this.paint()
   },
@@ -200,10 +226,62 @@ Page({
     wx.switchTab({ url: "/pages/connect/index" })
   },
 
+  toggleTonePanel() {
+    if (this.data.busy) return
+    this.setData({ toolbarPanel: this.data.toolbarPanel === "tone" ? "" : "tone" })
+  },
+
   selectAlgorithm(event) {
     if (this.data.busy) return
     this.clearResult()
-    this.setData({ algorithm: Number(event.detail.value) })
+    this.setData({ algorithm: Number(event.detail.value), toolbarPanel: "" })
+    if (this.data.previewMode) this.makePreview()
+  },
+
+  selectTone(event) {
+    if (this.data.busy) return
+    const tone = event.currentTarget.dataset.tone
+    if (!tone) return
+    const keepOpen = tone === "custom"
+    const nextPanel = keepOpen ? "tone" : ""
+    if (tone === this.data.tone) {
+      if (this.data.toolbarPanel !== nextPanel) this.setData({ toolbarPanel: nextPanel })
+      return
+    }
+    this.clearResult()
+    this.setData({ tone, ...toneMeta(tone), toolbarPanel: nextPanel })
+    if (this.data.previewMode) this.makePreview()
+  },
+
+  changeCustomTone(event) {
+    if (this.data.busy) return
+    const param = event.currentTarget.dataset.param
+    const value = Number(event.detail.value)
+    if (!param || !Number.isFinite(value)) return
+    const next = { ...this.data.customTone }
+    if (param === "brightness") next.brightness = value
+    else if (param === "contrastPct") next.contrast = value / 100
+    else if (param === "saturationPct") next.saturation = value / 100
+    else return
+    const customTone = normalizeCustomTone(next)
+    this.clearResult()
+    this.setData({
+      tone: "custom",
+      ...toneMeta("custom"),
+      customTone,
+      customToneView: customToneView(customTone),
+    })
+    if (this.data.previewMode) this.makePreview()
+  },
+
+  resetCustomTone() {
+    if (this.data.busy) return
+    const customTone = { ...DEFAULT_CUSTOM_TONE }
+    this.clearResult()
+    this.setData({
+      customTone,
+      customToneView: customToneView(customTone),
+    })
     if (this.data.previewMode) this.makePreview()
   },
 
@@ -288,7 +366,10 @@ Page({
 
   previewKey() {
     const crop = this.crop
-    return [this.data.picture, crop.width, crop.height, crop.scale, crop.ox, crop.oy, crop.angle].join("|")
+    const toneKey = this.data.tone === "custom"
+      ? `custom:${this.data.customTone.brightness},${this.data.customTone.contrast},${this.data.customTone.saturation}`
+      : this.data.tone
+    return [this.data.picture, crop.width, crop.height, crop.scale, crop.ox, crop.oy, crop.angle, toneKey].join("|")
   },
 
   async makePreview() {
@@ -311,7 +392,7 @@ Page({
       if (token !== this.token) return
       await yieldToPage()
       if (token !== this.token) return
-      const indices = dither.renderSync(pixels, PREVIEW_WIDTH, PREVIEW_HEIGHT, algorithm)
+      const indices = dither.renderSync(applyTone(pixels, this.data.tone, this.data.customTone), PREVIEW_WIDTH, PREVIEW_HEIGHT, algorithm)
       if (token !== this.token) return
       this.previewCache = { key, algorithm, indices }
       this.preview = this.previewCache
@@ -364,7 +445,7 @@ Page({
         }
         this.setData({ percent: 5, progress: "正在生成六色帧…" })
         await yieldToPage()
-        const indices = dither.renderSync(pixels, PANEL_WIDTH, PANEL_HEIGHT, this.data.algorithm)
+        const indices = dither.renderSync(applyTone(pixels, this.data.tone, this.data.customTone), PANEL_WIDTH, PANEL_HEIGHT, this.data.algorithm)
         if (signal.aborted || token !== this.token) {
           this.setData({ error: "", progress: "已取消上传", percent: -1 })
           return
