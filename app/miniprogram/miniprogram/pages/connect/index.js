@@ -118,21 +118,6 @@ Page({
     }
   },
 
-  /** 只在主动配对或输入地址后展示。按相框和恢复出厂次数去重，自动重连不打扰用户。 */
-  welcome(session) {
-    if (!session.identity || this.hidden || this.data.busy || this.data.wifiBusy || workspace.current() !== session) return false
-    const key = "lf-guide-v1-" + session.identity
-    const epoch = String(session.lastStatus?.factory_reset_epoch || 0)
-    try {
-      if (wx.getStorageSync(key) === epoch) return false
-      wx.setStorageSync(key, epoch)
-    } catch {
-      // 存储不可用时仍然允许查看教学。
-    }
-    this.openGuide()
-    return true
-  },
-
   openGuide() {
     if (this.data.busy || this.data.wifiBusy) return
     this.stopWatch()
@@ -208,10 +193,19 @@ Page({
     })
     // 回到连接页视为一次新的尝试：蓝牙关掉再打开后要能重新连上。
     this.connectFailures = 0
-    if (!current && wx.getStorageSync("lf-repair-guide")) {
-      try { wx.removeStorageSync("lf-repair-guide") } catch {}
-      this.setData({ step: "connect", afterReset: true, hasHistory: false, busy: false })
-      return
+    // 引导按本机首次使用触发，老用户沿用已有连接记录。
+    const afterReset = !!wx.getStorageSync("lf-repair-guide")
+    const firstOpen = !wx.getStorageSync("lf-guide-seen")
+    if (firstOpen || afterReset) {
+      try {
+        wx.setStorageSync("lf-guide-seen", true)
+        if (afterReset) wx.removeStorageSync("lf-repair-guide")
+      } catch {}
+      if (!current && (afterReset || !this.data.hasHistory)) {
+        this.setData({ afterReset, busy: false, wifiBusy: false })
+        this.openGuide()
+        return
+      }
     }
     if (currentKind === "bluetooth") this.loadDeviceWifi()
     if (!current && !this.attempt && wx.getStorageSync("lastFrame")) {
@@ -342,7 +336,7 @@ Page({
     this.stopWatch()
     // 用户主动打开连接面板视为重试意图，清掉上一次的失败计数。
     this.connectFailures = 0
-    this.setData({ hasHistory: !!wx.getStorageSync("lastFrame"), step: "connect", error: "", message: "", keyboardBottom: 0 })
+    this.setData({ hasHistory: !!wx.getStorageSync("lastFrame"), step: "connect", afterReset: false, error: "", message: "", keyboardBottom: 0 })
   },
 
   /** 蓝牙关掉再打开后，用户点重试要能立刻重新连上。 */
@@ -368,7 +362,7 @@ Page({
     if (this.data.busy || this.data.wifiBusy) return
     this.wifiToken = (this.wifiToken || 0) + 1
     this.stopWatch()
-    this.setData({ step: "", error: "", message: "", keyboardBottom: 0 })
+    this.setData({ step: "", afterReset: false, error: "", message: "", keyboardBottom: 0 })
   },
 
   noop() {},
@@ -397,7 +391,7 @@ Page({
       rememberAddress(session.identity, address)
       workspace.open(session)
       this.setData({ step: "", keyboardBottom: 0, busy: false, afterReset: false, hasHistory: true })
-      if (!this.welcome(session)) this.resumeCurrent()
+      this.resumeCurrent()
     } catch (error) {
       if (request === this.addressRequest && previous === workspace.current()) {
         this.setData({ error: userMessage(error, "没有连上相框，请检查网络后重试。") })
@@ -427,7 +421,7 @@ Page({
     this.brokenImages = null
     this.pick = (this.pick || 0) + 1
     this.addressRequest = null
-    this.setData({ busy: false, wifiBusy: false, step: "", wifiPassword: "", homeWifiMessage: "" })
+    this.setData({ busy: false, wifiBusy: false, step: "", afterReset: false, wifiPassword: "", homeWifiMessage: "" })
     this.wifiToken = (this.wifiToken || 0) + 1
     this.stopWatch()
     if (this.data.keyboardBottom) this.setData({ keyboardBottom: 0 })
@@ -626,10 +620,6 @@ Page({
       workspace.open(paired)
       session = null
       this.setData({ step: "", connected: true, busy: false, currentKind: "bluetooth", currentLabel: paired.label(), afterReset: false, hasHistory: true, keyboardBottom: 0 })
-      if (this.welcome(paired)) {
-        this.loadDeviceWifi()
-        return
-      }
       this.resumeCurrent()
     } catch (error) {
       if (session) session.close()

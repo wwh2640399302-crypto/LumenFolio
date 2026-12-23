@@ -117,25 +117,19 @@
   }
 }
 
-.scan-dot {
-  width: 18rpx;
-  height: 18rpx;
-  border-radius: 50%;
-  border: 3rpx solid #161616;
-  background: #FAE69B;
-  animation: scanPulse 1.9s ease-in-out infinite;
+.scan-status {
+  display: flex;
+  gap: 20rpx;
+  align-items: center;
 }
-
-@keyframes scanPulse {
-  0%, 100% {
-    transform: scale(0.9);
-    opacity: 0.7;
-  }
-  50% {
-    transform: scale(1.25);
-    opacity: 1;
-  }
+.scan-status .muted { white-space: nowrap; }
+.scan-status .loading-bar-shell {
+  flex: 1;
+  min-width: 0;
+  border-width: 3rpx;
+  padding: 6rpx 9rpx;
 }
+.scan-status .loading-bar-track { height: 12rpx; }
 
 .icon-link {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23161616' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2'/%3E%3C/svg%3E");
@@ -181,11 +175,6 @@
 
   .sheet-primary:not([disabled]):active {
     box-shadow: 0 2rpx 0 #F4EEE2;
-  }
-
-  .scan-dot {
-    border-color: #F4EEE2;
-    background: #6B5A22;
   }
 
   .icon-link {
