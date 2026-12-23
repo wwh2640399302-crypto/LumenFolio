@@ -1,9 +1,12 @@
+@import "./title-font.wxss";
+
 page {
   min-height: 100%;
   background: #F7F5EE;
   color: #161616;
   font-size: 30rpx;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: LFTitle, "Songti SC", SimSun, serif;
+  font-weight: 400;
 }
 
 .page {
@@ -115,7 +118,7 @@ page {
   font-size: 48rpx;
   font-weight: 800;
   line-height: 1.18;
-  letter-spacing: -0.5rpx;
+  letter-spacing: 1rpx;
   color: #161616;
 }
 
@@ -1143,4 +1146,12 @@ button.row-value-link::after {
   .row-between > view { min-width: 0; overflow-wrap: anywhere; }
   .row-between > switch, .row-between > button { flex: none; }
   .section-title { font-size: 30rpx; }
+}
+
+/* 展示标题与按钮使用思源宋体粗体，其余正文、标签、提示默认继承思源宋体常规体。 */
+button, .hero-title, .section-title, .heading, .bento-name,
+.task-title, .empty-title, .detail-heading,
+.tile-pill, .task-pill, .format-bar .song-tool {
+  font-family: LFTitle, "Songti SC", SimSun, serif;
+  font-weight: 700;
 }

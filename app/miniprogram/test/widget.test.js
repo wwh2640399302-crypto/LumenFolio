@@ -197,4 +197,32 @@ assert.throws(() => widget.paint(mockCtx(), { kind: "countdown", target: 20800, 
   assert.deepEqual(widget.restoreMemo(JSON.parse(legacy.toString("utf8", 960012 + 7684))), mixed)
 }
 
+// 宋体标记位往返不丢，且不破坏旧稿 sans-serif 默认行为。
+{
+  const draft = widget.memoDraft({ layout: "lined" })
+  const delta = { ops: [
+    { insert: "春风", attributes: { fontFamily: widget.SONG_FAMILY, fontSize: "24px", bold: true } },
+    { insert: "又绿", attributes: { fontFamily: "sans-serif", fontSize: "24px" } },
+    { insert: "\n" },
+  ] }
+  const content = widget.readDelta(delta, draft.style)
+  assert.equal(widget.hasSong(content.marks), true)
+  assert.equal(widget.hasSong("IAIA"), false)
+  assert.equal(widget.hasSong(""), false)
+  const model = { kind: "memo", layout: "lined", title: "诗句", ...content }
+  const back = widget.toDelta(model)
+  assert.equal(back.ops[0].attributes.fontFamily, widget.SONG_FAMILY)
+  assert.equal(back.ops[1].attributes.fontFamily, undefined)
+  assert.deepEqual(widget.readDelta(back, draft.style), content)
+  const ctx = mockCtx()
+  widget.paint(ctx, model)
+  assert.ok(ctx.fonts.includes(`bold 48px ${widget.SONG_FAMILY}, "Songti SC", SimSun, serif`))
+  assert.ok(ctx.fonts.includes("48px sans-serif"))
+  const frame = new Uint8Array(960012)
+  const encoded = Buffer.from(widget.memoFrame(frame.buffer, model))
+  const restored = widget.restoreMemo(JSON.parse(encoded.toString("utf8", 960020)))
+  assert.equal(restored.marks, content.marks)
+  assert.equal(widget.hasSong(restored.marks), true)
+}
+
 console.log("widget ok")

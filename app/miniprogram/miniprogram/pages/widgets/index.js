@@ -5,6 +5,7 @@ const workspace = require("../../frame/workspace")
 const widget = require("../../frame/widget")
 const location = require("../../frame/location")
 const cityLabels = require("../../frame/city-label")
+const { ensureMemoSong, isMemoSongReady } = require("../../frame/memo-font")
 const { readWidgets, saveWidgets } = require("../../frame/gallery-cache")
 const { userMessage } = require("../../frame/errors")
 const { createUploadProgress } = require("../../frame/progress")
@@ -48,7 +49,7 @@ function describeDate(dateText) {
 function initialData() {
   return {
     previewError: "", previewReady: false,
-    formats: {}, formatPanel: "", taskFocus: -1,
+    formats: {}, formatPanel: "", taskFocus: -1, fontLoading: false,
     alignments: [{ id: "left", name: "左对齐" }, { id: "center", name: "居中" }, { id: "right", name: "右对齐" }],
     memoLayouts: widget.MEMO_LAYOUTS, memoColors: widget.MEMO_COLORS, ...widget.memoDraft(), tasks: [],
     types, heading: "组件", kind: "", items: [], itemsLoading: false, busy: false, connected: false,
@@ -375,8 +376,27 @@ Page({
         location.isValidCoordinate(item.latitude, item.longitude)),
     }, () => {
       if (kind === "weather") this.syncPlaylist()
-      else this.preview()
+      else if (kind === "memo" && widget.hasSong(this.data.marks) && !isMemoSongReady()) {
+        this.ensureSongFont().then((ok) => {
+          if (ok && !this.pageHidden && this.data.kind === "memo" && this.data.editing === (item ? item.id : "")) {
+            this.preview()
+          }
+        })
+      } else this.preview()
     })
+  },
+
+  async ensureSongFont() {
+    if (isMemoSongReady()) return true
+    this.setData({ fontLoading: true, progress: "正在加载宋体字库…", error: "" })
+    try {
+      await ensureMemoSong()
+      this.setData({ fontLoading: false, progress: "" })
+      return true
+    } catch (error) {
+      this.setData({ fontLoading: false, progress: "", error: userMessage(error, "宋体字库加载失败，请重试") })
+      return false
+    }
   },
 
   memoFields(draft) {
@@ -441,12 +461,17 @@ Page({
   },
 
   editorReady() {
-    this.createSelectorQuery().select("#memo-editor").context(res => {
+    this.createSelectorQuery().select("#memo-editor").context(async res => {
       if (!res?.context || this.data.kind !== "memo" || this.data.memoStyle.id === "plan") return
       this.editor = res.context
       const editor = this.editor
+      const model = this.model()
+      if (widget.hasSong(model.marks) && !isMemoSongReady()) {
+        const ok = await this.ensureSongFont()
+        if (!ok || editor !== this.editor || this.pageHidden) return
+      }
       editor.setContents({
-        delta: widget.toDelta(this.model()),
+        delta: widget.toDelta(model),
         fail: () => {
           if (this.editor === editor) this.setData({ error: "正文加载失败，请重新打开备忘录" })
         },
@@ -485,12 +510,19 @@ Page({
     this.setData({ formatPanel: this.data.formatPanel === panel ? "" : panel })
   },
 
-  setMemoFont(event) {
+  async setMemoFont(event) {
     const editor = this.editor
-    if (!editor || this.data.busy) return
+    if (!editor || this.data.busy || this.data.fontLoading) return
     const { key, color, index } = event.currentTarget.dataset
     if (this.data.formatPanel) this.setData({ formatPanel: "" })
-    if (key === "size") editor.format("fontSize", Number(event.detail.value) / 2 + "px")
+    if (key === "song") {
+      const target = event.currentTarget.dataset.song
+      const nextSong = target === undefined ? !this.data.formats.song : target === "1"
+      if (nextSong && !(await this.ensureSongFont())) return
+      if (editor !== this.editor || this.data.busy || this.pageHidden) return
+      this.setData({ "formats.song": nextSong })
+      editor.format("fontFamily", nextSong ? widget.SONG_FAMILY : "sans-serif")
+    } else if (key === "size") editor.format("fontSize", Number(event.detail.value) / 2 + "px")
     else if (key === "color") editor.format("color", widget.MEMO_COLORS[color].ink)
     else if (key === "align") editor.format("align", this.data.alignments[index].id)
     else editor.format(key)
@@ -609,6 +641,8 @@ Page({
       this.setData({ error: "请填写备忘内容" })
       return
     }
+    if (model.kind === "memo" && widget.hasSong(model.marks) && !(await this.ensureSongFont())) return
+    if (session !== workspace.current() || session !== this.pageSession || this.pageHidden) return
     const previousEditing = this.data.editing
     const id = previousEditing || (model.kind === "calendar" ? "LF-calendar.bin" : `LF-${model.kind}-${Date.now()}.bin`)
     this.buffer = null

@@ -1,6 +1,7 @@
 :host {
   display: block;
   width: 100%;
+  font-family: LFTitle, "Songti SC", SimSun, serif;
 }
 
 .status-bar {

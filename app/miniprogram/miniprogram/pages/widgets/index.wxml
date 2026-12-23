@@ -206,8 +206,9 @@
         </block>
         <block wx:else>
           <view class="field-label">{{memoStyle.id === 'grid' ? '备忘内容 · 首段作为标题' : '备忘内容'}}</view>
-          <editor id="memo-editor" class="memo-editor" style="font-size: {{style.size / 2}}px" placeholder="输入文字，选中后调整格式" read-only="{{busy}}" bindready="editorReady" bindinput="editorInput" bindstatuschange="editorStatus"></editor>
+          <editor id="memo-editor" class="memo-editor" style="font-size: {{style.size / 2}}px" placeholder="输入正文，选中调格式" read-only="{{busy}}" bindready="editorReady" bindinput="editorInput" bindstatuschange="editorStatus"></editor>
           <view class="format-bar">
+            <button class="tool font-tool {{formatPanel === 'font' ? 'active' : ''}}" aria-label="文字字体" data-panel="font" bindtap="toggleFormatPanel">{{formats.song ? '宋' : '黑'}}</button>
             <button class="tool size-tool {{formatPanel === 'size' ? 'active' : ''}}" aria-label="字号" data-panel="size" bindtap="toggleFormatPanel">{{formats.size || style.size}}</button>
             <button class="tool bold-tool {{formats.bold ? 'active' : ''}}" aria-label="粗体" data-key="bold" bindtap="setMemoFont">B</button>
             <button class="tool italic-tool {{formats.italic ? 'active' : ''}}" aria-label="斜体" data-key="italic" bindtap="setMemoFont">I</button>
@@ -220,7 +221,11 @@
               <view class="align-line"></view><view class="align-line short"></view><view class="align-line"></view><view class="align-line short"></view>
             </button>
           </view>
-          <slider wx:if="{{formatPanel === 'size'}}" min="32" max="72" step="2" show-value activeColor="#249970" value="{{formats.size || style.size}}" data-key="size" bindchange="setMemoFont" disabled="{{busy}}" />
+          <view class="row memo-fonts" wx:if="{{formatPanel === 'font'}}">
+            <button class="chip {{!formats.song ? 'selected' : ''}}" data-key="song" data-song="0" bindtap="setMemoFont" disabled="{{busy || fontLoading}}">黑体</button>
+            <button class="chip {{formats.song ? 'selected' : ''}}" data-key="song" data-song="1" bindtap="setMemoFont" disabled="{{busy || fontLoading}}">思源宋体</button>
+          </view>
+          <slider wx:elif="{{formatPanel === 'size'}}" min="32" max="72" step="2" show-value activeColor="#249970" value="{{formats.size || style.size}}" data-key="size" bindchange="setMemoFont" disabled="{{busy}}" />
           <view class="row memo-colors" wx:elif="{{formatPanel === 'color'}}">
             <button wx:for="{{memoColors}}" wx:key="name" class="ink-choice" style="background: {{item.ink}} !important" aria-label="{{item.name}}" data-key="color" data-color="{{index}}" bindtap="setMemoFont" disabled="{{busy}}">{{(formats.color || 0) === index ? '✓' : ''}}</button>
           </view>

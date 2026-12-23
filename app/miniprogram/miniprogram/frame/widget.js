@@ -88,9 +88,20 @@ function memoDraft(item = {}) {
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 const alignment = ["left", "center", "right"]
 
+// 原字号和样式占低 11 位，最高位记录宋体，旧稿默认沿用系统字体。
+const SONG_BIT = 1 << 11
+const SONG_FAMILY = "LFMemo"
+
+function hasSong(marks = "") {
+  for (let i = 0; i < marks.length; i += 2) {
+    if (alphabet.indexOf(marks[i]) >= 32) return true
+  }
+  return false
+}
+
 function packStyle(style) {
   const flags = (style.bold ? 1 : 0) | (style.italic ? 2 : 0) | (style.underline ? 4 : 0)
-  const code = (style.size - 32) * 32 + style.color * 8 + flags
+  const code = (style.song ? SONG_BIT : 0) + (style.size - 32) * 32 + style.color * 8 + flags
   return alphabet[code >> 6] + alphabet[code & 63]
 }
 
@@ -135,7 +146,7 @@ function restoreMemo(data) {
     if (!/^[A-Za-z0-9_-]{2}[1-9a-z][0-9a-z]*$/.test(run)) throw invalid()
     const count = parseInt(run.slice(2), 36)
     const code = alphabet.indexOf(run[0]) * 64 + alphabet.indexOf(run[1])
-    if (count > remaining || code >= 41 * 32) throw invalid()
+    if (count > remaining || (code & (SONG_BIT - 1)) >= 41 * 32) throw invalid()
     marks.push(run.slice(0, 2).repeat(count))
     remaining -= count
   }
@@ -151,8 +162,8 @@ function styleAt(draft, index) {
   const high = alphabet.indexOf(pair[0])
   const low = alphabet.indexOf(pair[1])
   const code = high * 64 + low
-  if (high < 0 || low < 0 || code >= 41 * 32) return draft.style
-  return { size: 32 + (code >> 5), color: (code >> 3) & 3,
+  if (high < 0 || low < 0 || (code & (SONG_BIT - 1)) >= 41 * 32) return draft.style
+  return { song: !!(code & SONG_BIT), size: 32 + ((code & (SONG_BIT - 1)) >> 5), color: (code >> 3) & 3,
     bold: !!(code & 1), italic: !!(code & 2), underline: !!(code & 4) }
 }
 
@@ -164,6 +175,7 @@ function editorStyle(attributes, fallback) {
   return {
     size: Number.isFinite(size) ? Math.max(32, Math.min(72, size)) : fallback.size,
     color: Math.max(0, MEMO_COLORS.findIndex(item => item.ink.toLowerCase() === color)),
+    song: attributes.fontFamily === SONG_FAMILY,
     bold: !!attributes.bold, italic: !!attributes.italic, underline: !!attributes.underline,
   }
 }
@@ -195,6 +207,7 @@ function toDelta(model) {
       if (previous === mark) ops[ops.length - 1].insert += char
       else {
         const attributes = { fontSize: style.size / 2 + "px", color: MEMO_COLORS[style.color].ink }
+        if (style.song) attributes.fontFamily = SONG_FAMILY
         for (const key of ["bold", "italic", "underline"]) if (style[key]) attributes[key] = true
         ops.push({ insert: char, attributes })
       }
@@ -225,7 +238,8 @@ function gridTitle(body) {
 }
 
 function memoFont(style) {
-  return (style.italic ? "italic " : "") + (style.bold ? "bold " : "") + style.size + "px sans-serif"
+  return (style.italic ? "italic " : "") + (style.bold ? "bold " : "") + style.size + "px " +
+    (style.song ? SONG_FAMILY + ', "Songti SC", SimSun, serif' : "sans-serif")
 }
 
 function memoText(ctx, text, x, y, style) {
@@ -639,4 +653,4 @@ function encode(model, today = localDay(), legacyMemo = false) {
   throw new Error("不支持的组件类型")
 }
 
-module.exports = { localDay, paint, encode, memoFrame, restoreMemo, memoPage, memoDraft, openMemo, gridTitle, memoLayout, readDelta, toDelta, editorStyle, MEMO_LAYOUTS, MEMO_COLORS }
+module.exports = { SONG_FAMILY, hasSong, localDay, paint, encode, memoFrame, restoreMemo, memoPage, memoDraft, openMemo, gridTitle, memoLayout, readDelta, toDelta, editorStyle, MEMO_LAYOUTS, MEMO_COLORS }
