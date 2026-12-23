@@ -19,12 +19,12 @@ const COVER_COLORS = [
   { name: "纸白", tone: "tone-paper" },
 ]
 const COVER_PATTERNS = [
-  { name: "六色条", tone: "print-stripe" },
-  { name: "彩点", tone: "print-dots" },
-  { name: "晨山", tone: "print-ridge" },
-  { name: "拼布", tone: "print-quilt" },
-  { name: "落日", tone: "print-dusk" },
-  { name: "唱片", tone: "print-vinyl" },
+  { name: "流沙", tone: "print-stripe" },
+  { name: "纸屑", tone: "print-dots" },
+  { name: "青岚", tone: "print-ridge" },
+  { name: "织格", tone: "print-quilt" },
+  { name: "晚霞", tone: "print-dusk" },
+  { name: "涟漪", tone: "print-vinyl" },
 ]
 const COVER_OPTIONS = [...COVER_COLORS, ...COVER_PATTERNS]
 
@@ -64,7 +64,7 @@ Page({
     coverTone: "tone-mint",
     coverGroups: [
       { title: "纯色", choices: COVER_COLORS },
-      { title: "六色纹理", choices: COVER_PATTERNS },
+      { title: "纹理", choices: COVER_PATTERNS },
     ],
     draftTone: "",
     deviceSuffix: "",

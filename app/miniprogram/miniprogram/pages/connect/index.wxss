@@ -464,43 +464,50 @@
 .live-card.patterned .live-chevron {
   box-shadow: 3rpx -3rpx 0 #fffdf6, inset -3rpx 3rpx 0 #fffdf6;
 }
+/* 沿用原配色键，卡片与色样共享同一构图。 */
 .print-stripe {
-  background: repeating-linear-gradient(120deg,#f7edd3 0 27rpx,#e16a4f 27rpx 54rpx,#ffce48 54rpx 81rpx,#649275 81rpx 108rpx,#507fb0 108rpx 135rpx,#303849 135rpx 162rpx) !important;
-}
-.color-chip.print-stripe, .cover-swatch.print-stripe {
-  background: linear-gradient(120deg,#f7edd3 16.67%,#e16a4f 16.67% 33.33%,#ffce48 33.33% 50%,#649275 50% 66.67%,#507fb0 66.67% 83.33%,#303849 83.33%) !important;
+  background:
+    radial-gradient(ellipse 85% 110% at 8% 119%, #d79972 43%, #f9e5c7 44% 49%, transparent 50%),
+    radial-gradient(ellipse 85% 120% at 105% -15%, #e7b698 44%, #fbf0d9 45% 51%, #eccfa3 52% 66%, transparent 67%),
+    #f5dec2 !important;
 }
 .print-dots {
   background:
-    radial-gradient(circle at 18% 17%,#d95142 0 8%,transparent 9%),
-    radial-gradient(circle at 72% 20%,#4a77b3 0 13%,transparent 14%),
-    radial-gradient(circle at 40% 51%,#f9c632 0 17%,transparent 18%),
-    radial-gradient(circle at 82% 78%,#222b39 0 8%,transparent 9%),
-    radial-gradient(circle at 12% 81%,#649275 0 10%,transparent 11%) #fff6df !important;
-  background-size: 92rpx 92rpx !important;
+    radial-gradient(ellipse 6% 4% at 12% 19%, #cb7763 90%, transparent),
+    radial-gradient(ellipse 4% 6% at 68% 27%, #7096af 90%, transparent),
+    radial-gradient(ellipse 9% 7% at 37% 57%, #e7b55a 90%, transparent),
+    radial-gradient(ellipse 5% 5% at 85% 80%, #a6b69a 90%, transparent),
+    radial-gradient(ellipse 3% 3% at 55% 91%, #515365 85%, transparent),
+    radial-gradient(ellipse 3% 4% at 9% 74%, #75877f 85%, transparent),
+    #fcf4e4 !important;
+  background-size: 134rpx 112rpx !important;
 }
+.color-chip.print-dots, .cover-swatch.print-dots { background-size: 100% 100% !important; }
 .print-ridge {
   background:
-    linear-gradient(150deg,transparent 60%,#273749 60%),
-    linear-gradient(25deg,#588a6a 42%,transparent 42%),
-    linear-gradient(145deg,transparent 42%,#5083bd 42% 66%,#fff6e2 66%),
-    radial-gradient(circle at 26% 25%,#d94f37 0 10%,transparent 11%) #ffe29c !important;
+    radial-gradient(ellipse 80% 68% at 12% 117%, #628f89 60%, transparent 61%),
+    radial-gradient(ellipse 100% 90% at 92% 114%, #96bdb2 64%, transparent 65%),
+    radial-gradient(ellipse 79% 69% at 28% 94%, #c2d7cb 75%, transparent 76%),
+    radial-gradient(circle at 73% 25%, #ebaa84 0 6%, transparent 6.5%),
+    linear-gradient(#dcebe8,#fff4dc) !important;
 }
 .print-quilt {
   background:
-    linear-gradient(45deg,#263549 12%,transparent 12% 88%,#fff1d1 88%),
-    conic-gradient(from 45deg,#4e78ae 25%,#f6cf58 25% 50%,#da624c 50% 75%,#629773 75%) #629773 !important;
-  background-size: 88rpx 88rpx !important;
+    repeating-linear-gradient(90deg,rgba(141,121,172,.21) 0 18rpx,transparent 18rpx 40rpx),
+    repeating-linear-gradient(rgba(141,121,172,.21) 0 18rpx,transparent 18rpx 40rpx),
+    #faf3ec !important;
 }
 .print-dusk {
   background:
-    linear-gradient(170deg,transparent 74%,#242d46 74%),
-    linear-gradient(12deg,#598b78 28%,transparent 28%),
-    radial-gradient(ellipse at 68% 51%,#ffce54 0 24%,transparent 24.5%),
-    linear-gradient(#df6953 0 54%,#fff2cf 54% 60%,#5176a8 60%) !important;
+    radial-gradient(ellipse at 5% 95%,#f89f8f,transparent 55%),
+    radial-gradient(ellipse at 67% 105%,#ffe79e,transparent 61%),
+    radial-gradient(ellipse at 99% 2%,#afbcdf,transparent 58%),
+    linear-gradient(130deg,#ffdbad,#f4c1c7 53%,#e1cee6) !important;
 }
 .print-vinyl {
-  background: repeating-radial-gradient(circle at 76% 64%,#252e43 0 16rpx,#fdf2d9 16rpx 22rpx,#4376ad 22rpx 35rpx,#619173 35rpx 49rpx,#f9cc4a 49rpx 61rpx,#e66d51 61rpx 74rpx) !important;
+  background:
+    repeating-radial-gradient(ellipse 105% 98% at 12% 112%,transparent 0 7%,rgba(255,255,250,.69) 7.3% 8%,transparent 8.3% 10%),
+    linear-gradient(115deg,#86adc6,#bbdce2 54%,#9fbdd2) !important;
 }
 @media (prefers-color-scheme: dark) {
   .live-card.patterned .task-content { background: rgba(24,33,44,.95); }
