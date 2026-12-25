@@ -18,6 +18,9 @@ bool board_ble_active();
 /** 当前是否存在加密的 BLE 连接。 */
 bool board_ble_encrypted();
 
+/** @brief 当前是否存在物理/链路层 BLE 连接（不含超时僵尸连接）。 */
+bool board_ble_connected();
+
 /** @brief 深睡前停止 BLE 宿主与控制器，之后不再开启连接窗口。 */
 void board_ble_suspend();
 

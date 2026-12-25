@@ -19,6 +19,7 @@
 #include "freertos/task.h"
 #include "led_fsm.h"
 #include "nvs.h"
+#include "nvs_util.h"
 
 namespace {
 
@@ -47,6 +48,7 @@ bool initialized;
 std::atomic<bool> connected{false};
 std::atomic<bool> provisioned{false};
 std::atomic<bool> stopping{false};
+std::atomic<uint32_t> s_sta_gen{0};
 std::atomic<uint32_t> retry_gen{0};
 std::atomic<int> disconnect_reason{0};
 std::mutex state_mutex;
@@ -70,8 +72,8 @@ void load_config()
     usb_disk_mode.store(false);
     provisioned.store(false);
 
-    nvs_handle_t handle;
-    if (nvs_open(kNamespace, NVS_READONLY, &handle) != ESP_OK) {
+    lumenfolio::nvs::NvsHandle handle;
+    if (handle.open(kNamespace, NVS_READONLY) != ESP_OK) {
         return;
     }
     uint8_t value = 0;
@@ -96,13 +98,12 @@ void load_config()
         memset(current_ssid, 0, sizeof(current_ssid));
         memset(current_password, 0, sizeof(current_password));
     }
-    nvs_close(handle);
 }
 
 esp_err_t save_config(const char *ssid, const char *password)
 {
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
+    lumenfolio::nvs::NvsHandle handle;
+    esp_err_t err = handle.open(kNamespace, NVS_READWRITE);
     if (err != ESP_OK) {
         return err;
     }
@@ -113,7 +114,6 @@ esp_err_t save_config(const char *ssid, const char *password)
     if (err == ESP_OK) {
         err = nvs_commit(handle);
     }
-    nvs_close(handle);
     return err;
 }
 
@@ -214,11 +214,15 @@ void on_wifi_event(void *, esp_event_base_t base, int32_t id, void *data)
     if (stopping.load() || base != WIFI_EVENT || id != WIFI_EVENT_STA_DISCONNECTED) {
         return;
     }
+    const uint32_t gen = s_sta_gen.load();
     const auto *event = static_cast<const wifi_event_sta_disconnected_t *>(data);
-    connected.store(false);
-    disconnect_reason.store(event->reason);
     {
         std::lock_guard lock(state_mutex);
+        if (stopping.load() || gen != s_sta_gen.load()) {
+            return;
+        }
+        connected.store(false);
+        disconnect_reason.store(event->reason);
         current_ip[0] = '\0';
     }
     ESP_LOGW(kTag, "连接断开（reason %d），%u ms 后重试", event->reason,
@@ -233,14 +237,18 @@ void on_got_ip(void *, esp_event_base_t base, int32_t id, void *data)
     if (stopping.load() || base != IP_EVENT || id != IP_EVENT_STA_GOT_IP) {
         return;
     }
+    const uint32_t gen = s_sta_gen.load();
     const auto *event = static_cast<const ip_event_got_ip_t *>(data);
     char ip[16];
     char ssid[33];
     snprintf(ip, sizeof(ip), IPSTR, IP2STR(&event->ip_info.ip));
-    connected.store(true);
-    disconnect_reason.store(0);
     {
         std::lock_guard lock(state_mutex);
+        if (stopping.load() || gen != s_sta_gen.load()) {
+            return;
+        }
+        connected.store(true);
+        disconnect_reason.store(0);
         snprintf(current_ip, sizeof(current_ip), "%s", ip);
         snprintf(ssid, sizeof(ssid), "%s", current_ssid);
     }
@@ -337,6 +345,7 @@ esp_err_t board_wifi_start_sta(bool for_weather)
     if (!for_weather) board_wifi_touch();
     if (started.load()) return ESP_OK;
     ESP_RETURN_ON_ERROR(init_sta(), kTag, "初始化 STA");
+    s_sta_gen.fetch_add(1);
     retry_gen.fetch_add(1);
     stopping.store(false);
     disconnect_reason.store(0);
@@ -405,6 +414,7 @@ esp_err_t board_wifi_configure(const char *ssid, const char *password)
 
     wifi_config_t sta = {};
     make_sta_config(&sta, ssid, password);
+    s_sta_gen.fetch_add(1);
     retry_gen.fetch_add(1);
     esp_wifi_disconnect();
     err = esp_wifi_set_config(WIFI_IF_STA, &sta);
@@ -438,6 +448,7 @@ void board_wifi_get_status(lumenfolio::board_wifi::status_t *out)
 /** @brief 调用者持有 operation_mutex，检查归属和关停之间禁止重启 STA。 */
 static void stop_sta_locked()
 {
+    s_sta_gen.fetch_add(1);
     retry_gen.fetch_add(1);
     stopping.store(true);
     if (!started.load()) {
@@ -453,32 +464,34 @@ static void stop_sta_locked()
 
 esp_err_t board_wifi_forget()
 {
-    if (app_factory_reset_in_progress()) return ESP_ERR_INVALID_STATE;
-    std::lock_guard lock(operation_mutex);
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
-    if (err != ESP_OK) return err;
-    const esp_err_t e1 = nvs_erase_key(handle, kSsidKey);
-    const esp_err_t e2 = nvs_erase_key(handle, kPasswordKey);
-    if ((e1 == ESP_OK || e1 == ESP_ERR_NVS_NOT_FOUND) &&
-        (e2 == ESP_OK || e2 == ESP_ERR_NVS_NOT_FOUND)) {
-        err = nvs_commit(handle);
-    } else {
-        err = e1 != ESP_OK ? e1 : e2;
-    }
-    nvs_close(handle);
-    if (err != ESP_OK) return err;
-
-    weather_owned.store(false);
-    stop_sta_locked();
-    provisioned.store(false);
-    disconnect_reason.store(0);
     {
+        std::lock_guard lock(operation_mutex);
+        if (app_factory_reset_in_progress()) return ESP_ERR_INVALID_STATE;
+        lumenfolio::nvs::NvsHandle handle;
+        esp_err_t err = handle.open(kNamespace, NVS_READWRITE);
+        if (err != ESP_OK) return err;
+        const esp_err_t e1 = nvs_erase_key(handle, kSsidKey);
+        const esp_err_t e2 = nvs_erase_key(handle, kPasswordKey);
+        if ((e1 == ESP_OK || e1 == ESP_ERR_NVS_NOT_FOUND) &&
+            (e2 == ESP_OK || e2 == ESP_ERR_NVS_NOT_FOUND)) {
+            err = nvs_commit(handle);
+        } else {
+            err = e1 != ESP_OK ? e1 : e2;
+        }
+        handle.close();
+        if (err != ESP_OK) return err;
+
+        weather_owned.store(false);
+        stop_sta_locked();
         std::lock_guard state_lock(state_mutex);
+        provisioned.store(false);
+        connected.store(false);
+        disconnect_reason.store(0);
         current_ssid[0] = '\0';
         current_password[0] = '\0';
         current_ip[0] = '\0';
     }
+    app_status_changed();
     ESP_LOGI(kTag, "已断开并清除保存的 Wi-Fi 配置");
     return ESP_OK;
 }
@@ -511,12 +524,7 @@ esp_err_t board_wifi_set_standby_mode(uint8_t mode)
 {
     if (mode > 2) return ESP_ERR_INVALID_ARG;
     if (app_factory_reset_in_progress()) return ESP_ERR_INVALID_STATE;
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
-    if (err != ESP_OK) return err;
-    err = nvs_set_u8(handle, "standby", mode);
-    if (err == ESP_OK) err = nvs_commit(handle);
-    nvs_close(handle);
+    const esp_err_t err = lumenfolio::nvs::write_u8(kNamespace, "standby", mode);
     if (err == ESP_OK) {
         standby_mode.store(mode);
         board_ble_refresh_advertising();
@@ -543,12 +551,7 @@ bool board_wifi_usb_disk_mode()
 esp_err_t board_wifi_set_usb_disk_mode(bool enabled)
 {
     if (app_factory_reset_in_progress()) return ESP_ERR_INVALID_STATE;
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
-    if (err != ESP_OK) return err;
-    err = nvs_set_u8(handle, "usb_disk", enabled ? 1 : 0);
-    if (err == ESP_OK) err = nvs_commit(handle);
-    nvs_close(handle);
+    const esp_err_t err = lumenfolio::nvs::write_u8(kNamespace, "usb_disk", enabled ? 1 : 0);
     if (err == ESP_OK) {
         usb_disk_mode.store(enabled);
         app_wake_guard();

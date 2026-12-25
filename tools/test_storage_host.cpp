@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -14,6 +16,7 @@
 #include <windows.h>
 
 #include "board_sd.h"
+#include "board_sleep.h"
 #include "cJSON.h"
 #include "display_reference.h"
 #include "embedded_frame.h"
@@ -1794,6 +1797,508 @@ void test_sd_hotplug_state_machine()
     }
 }
 
+std::vector<uint8_t> make_valid_lth2(size_t payload_bytes, uint8_t fill)
+{
+    std::vector<uint8_t> lth2(kBoardSdThumbHeaderBytes + payload_bytes, fill);
+    std::memcpy(lth2.data(), "LTH2", 4);
+    const uint16_t width = static_cast<uint16_t>(EPD_FRAME_WIDTH / 2);
+    const uint16_t height = static_cast<uint16_t>(EPD_FRAME_HEIGHT / 2);
+    lth2[4] = static_cast<uint8_t>(width & 0xff);
+    lth2[5] = static_cast<uint8_t>(width >> 8);
+    lth2[6] = static_cast<uint8_t>(height & 0xff);
+    lth2[7] = static_cast<uint8_t>(height >> 8);
+    return lth2;
+}
+
+void write_u32_le_vec(uint8_t *dst, uint32_t value)
+{
+    dst[0] = static_cast<uint8_t>(value & 0xff);
+    dst[1] = static_cast<uint8_t>((value >> 8) & 0xff);
+    dst[2] = static_cast<uint8_t>((value >> 16) & 0xff);
+    dst[3] = static_cast<uint8_t>((value >> 24) & 0xff);
+}
+
+bool set_file_mtime_unix(const fs::path &path, int64_t epoch_seconds)
+{
+    HANDLE handle = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return false;
+    const uint64_t ticks = (static_cast<uint64_t>(epoch_seconds) + 11644473600ULL) * 10000000ULL;
+    FILETIME ft = {};
+    ft.dwLowDateTime = static_cast<DWORD>(ticks & 0xffffffffULL);
+    ft.dwHighDateTime = static_cast<DWORD>(ticks >> 32);
+    const BOOL ok = SetFileTime(handle, nullptr, nullptr, &ft);
+    CloseHandle(handle);
+    return ok != 0;
+}
+
+std::vector<uint8_t> photo_frame_pattern(size_t payload_bytes, uint8_t seed)
+{
+    auto frame = photo_frame(payload_bytes);
+    for (size_t index = EPD_FRAME_ZLIB_HEADER_BYTES; index < frame.size(); ++index) {
+        frame[index] = static_cast<uint8_t>(seed + index);
+    }
+    return frame;
+}
+
+void test_thumb_append_stamp_validation()
+{
+    const auto lth2_old = make_valid_lth2(64, 0x33);
+    const auto lth2_new = make_valid_lth2(80, 0x77);
+    uint8_t dummy_pixels[16] = {};
+    uint8_t dummy_comp[16] = {};
+    std::vector<uint8_t> read_buf(kBoardSdThumbMaxBytes);
+    constexpr int64_t kFixedMtime = 1766640000LL;
+
+    // A: 身份匹配时正常追加，重复追加保持幂等。
+    {
+        Fixture fixture;
+        hostResetEpdFrameProbe();
+        hostSetEpdFrameDecodeResult(ESP_OK);
+        const auto main_frame = photo_frame_pattern(64, 0x10);
+        const fs::path photo = test_path("image/photo.bin");
+        write_bytes(photo, main_frame);
+        check(set_file_mtime_unix(photo, kFixedMtime), "stamp A sets initial mtime");
+
+        board_sd_frame_stamp stamp = {};
+        check(board_sd_decode_frame("photo.bin", dummy_pixels, dummy_comp, &stamp) == ESP_OK,
+              "stamp A decode fills stamp");
+        check(stamp.card.serial == kCards.first.serial, "stamp A captures card serial");
+        check(stamp.frame_bytes == main_frame.size(), "stamp A captures frame_bytes");
+        check(stamp.modified == kFixedMtime, "stamp A captures mtime");
+        check(board_sd_append_thumb("photo.bin", lth2_old.data(), lth2_old.size(), &stamp) == ESP_OK,
+              "stamp A append succeeds with matching stamp");
+
+        size_t got = 0;
+        check(board_sd_read_thumb("photo.bin", read_buf.data(), read_buf.size(), &got) == ESP_OK &&
+                  got == lth2_old.size() &&
+                  std::memcmp(read_buf.data(), lth2_old.data(), lth2_old.size()) == 0,
+              "stamp A reads back appended LTH2");
+        // 追加写入会推进 OS/FAT 文件的 st_mtime；复用旧 stamp 会被保守拒绝且不覆盖原缩略图。
+        check(board_sd_append_thumb("photo.bin", lth2_new.data(), lth2_new.size(), &stamp) ==
+                  ESP_ERR_INVALID_STATE,
+              "stamp A rejects pre-append stamp after mtime changed by append");
+        board_sd_frame_stamp fresh_stamp = {};
+        check(board_sd_decode_frame("photo.bin", dummy_pixels, dummy_comp, &fresh_stamp) == ESP_OK,
+              "stamp A refreshes stamp after append");
+        check(board_sd_append_thumb("photo.bin", lth2_new.data(), lth2_new.size(), &fresh_stamp) == ESP_OK,
+              "stamp A second append with fresh stamp is idempotent");
+        check(board_sd_read_thumb("photo.bin", read_buf.data(), read_buf.size(), &got) == ESP_OK &&
+                  got == lth2_old.size() &&
+                  std::memcmp(read_buf.data(), lth2_old.data(), lth2_old.size()) == 0,
+              "stamp A idempotent append keeps original LTH2");
+    }
+
+    // B: 删除并替换为同尺寸、同 mtime、不同内容的新文件。
+    {
+        Fixture fixture;
+        hostResetEpdFrameProbe();
+        hostSetEpdFrameDecodeResult(ESP_OK);
+        const auto frame_a = photo_frame_pattern(64, 0x11);
+        const auto frame_b = photo_frame_pattern(64, 0x99);
+        const fs::path photo = test_path("image/photo.bin");
+        write_bytes(photo, frame_a);
+        check(set_file_mtime_unix(photo, kFixedMtime), "stamp B sets mtime for frame A");
+
+        board_sd_frame_stamp old_stamp = {};
+        check(board_sd_decode_frame("photo.bin", dummy_pixels, dummy_comp, &old_stamp) == ESP_OK,
+              "stamp B captures old stamp");
+        check(board_sd_delete_frame("photo.bin") == ESP_OK, "stamp B deletes old photo");
+        write_bytes(photo, frame_b);
+        check(set_file_mtime_unix(photo, kFixedMtime), "stamp B sets identical mtime for frame B");
+
+        check(board_sd_append_thumb("photo.bin", lth2_old.data(), lth2_old.size(), &old_stamp) ==
+                  ESP_ERR_INVALID_STATE,
+              "stamp B rejects stale stamp on same-size different-content replacement");
+        check(read_bytes(photo) == frame_b, "stamp B leaves replacement file untouched");
+        size_t got = 0;
+        check(board_sd_read_thumb("photo.bin", read_buf.data(), read_buf.size(), &got) ==
+                  ESP_ERR_NOT_FOUND,
+              "stamp B replacement has no stale thumbnail");
+    }
+
+    // C: 删除并替换为不同大小的新文件。
+    {
+        Fixture fixture;
+        hostResetEpdFrameProbe();
+        hostSetEpdFrameDecodeResult(ESP_OK);
+        const auto frame_a = photo_frame_pattern(32, 0x22);
+        const auto frame_b = photo_frame_pattern(96, 0x22);
+        const fs::path photo = test_path("image/photo.bin");
+        write_bytes(photo, frame_a);
+        check(set_file_mtime_unix(photo, kFixedMtime), "stamp C sets mtime for frame A");
+
+        board_sd_frame_stamp old_stamp = {};
+        check(board_sd_decode_frame("photo.bin", dummy_pixels, dummy_comp, &old_stamp) == ESP_OK,
+              "stamp C captures old stamp");
+        check(board_sd_delete_frame("photo.bin") == ESP_OK, "stamp C deletes old photo");
+        write_bytes(photo, frame_b);
+        check(set_file_mtime_unix(photo, kFixedMtime), "stamp C sets mtime for frame B");
+
+        check(board_sd_append_thumb("photo.bin", lth2_old.data(), lth2_old.size(), &old_stamp) ==
+                  ESP_ERR_INVALID_STATE,
+              "stamp C rejects stale stamp on different-size replacement");
+        check(read_bytes(photo) == frame_b, "stamp C leaves replacement file untouched");
+    }
+
+    // D: 内容与大小不变但 st_mtime 改变。
+    {
+        Fixture fixture;
+        hostResetEpdFrameProbe();
+        hostSetEpdFrameDecodeResult(ESP_OK);
+        const auto frame_a = photo_frame_pattern(48, 0x44);
+        const fs::path photo = test_path("image/photo.bin");
+        write_bytes(photo, frame_a);
+        check(set_file_mtime_unix(photo, kFixedMtime), "stamp D sets initial mtime");
+
+        board_sd_frame_stamp old_stamp = {};
+        check(board_sd_decode_frame("photo.bin", dummy_pixels, dummy_comp, &old_stamp) == ESP_OK,
+              "stamp D captures old stamp");
+        check(set_file_mtime_unix(photo, kFixedMtime + 10), "stamp D advances mtime");
+
+        check(board_sd_append_thumb("photo.bin", lth2_old.data(), lth2_old.size(), &old_stamp) ==
+                  ESP_ERR_INVALID_STATE,
+              "stamp D rejects stale stamp when mtime changed");
+        check(read_bytes(photo) == frame_a, "stamp D leaves file untouched");
+    }
+
+    // E: SD 卡 CID 变化后拒绝用旧卡 stamp 追加。
+    {
+        Fixture fixture;
+        hostResetEpdFrameProbe();
+        hostSetEpdFrameDecodeResult(ESP_OK);
+        const auto frame_a = photo_frame_pattern(48, 0x55);
+        const fs::path photo = test_path("image/photo.bin");
+        write_bytes(photo, frame_a);
+        check(set_file_mtime_unix(photo, kFixedMtime), "stamp E sets initial mtime");
+
+        board_sd_frame_stamp old_stamp = {};
+        check(board_sd_decode_frame("photo.bin", dummy_pixels, dummy_comp, &old_stamp) == ESP_OK,
+              "stamp E captures old stamp");
+        board_sd_test_set_card_identity(kCards.second);
+
+        check(board_sd_append_thumb("photo.bin", lth2_old.data(), lth2_old.size(), &old_stamp) ==
+                  ESP_ERR_INVALID_STATE,
+              "stamp E rejects stamp from a different SD card");
+        check(read_bytes(photo) == frame_a, "stamp E leaves file untouched");
+    }
+}
+
+void test_thumb_append_truncated_lth2_repair()
+{
+    const auto lth2_new = make_valid_lth2(96, 0x5a);
+    std::vector<uint8_t> read_buf(kBoardSdThumbMaxBytes);
+    uint8_t dummy_pixels[16] = {};
+    uint8_t dummy_comp[16] = {};
+
+    auto verify_repaired = [&](const fs::path &photo, const std::vector<uint8_t> &main_frame,
+                               const char *label) {
+        const auto after = read_bytes(photo);
+        const size_t expected_total = main_frame.size() + lth2_new.size() + kBoardSdThumbFooterBytes;
+        check(after.size() == expected_total, std::string(label) + " repaired size matches");
+        check(after.size() >= main_frame.size() &&
+                  std::memcmp(after.data(), main_frame.data(), main_frame.size()) == 0,
+              std::string(label) + " main frame bytes preserved");
+        size_t trailer_lth_bytes = 0;
+        check(after.size() > main_frame.size() &&
+                  board_sd_valid_thumb_trailer(after.data() + main_frame.size(),
+                                               after.size() - main_frame.size(),
+                                               &trailer_lth_bytes) &&
+                  trailer_lth_bytes == lth2_new.size(),
+              std::string(label) + " trailer validates");
+        size_t got = 0;
+        check(board_sd_read_thumb("photo.bin", read_buf.data(), read_buf.size(), &got) == ESP_OK &&
+                  got == lth2_new.size() &&
+                  std::memcmp(read_buf.data(), lth2_new.data(), lth2_new.size()) == 0,
+              std::string(label) + " reads back new LTH2");
+    };
+
+    // A0: 1–3 字节残缺 "LTH2" 魔数前缀（"L" / "LT" / "LTH"）也可自愈重写。
+    for (const std::string_view prefix : {"L", "LT", "LTH"}) {
+        Fixture fixture;
+        const auto main_frame = photo_frame_pattern(64, 0x15);
+        auto damaged = main_frame;
+        damaged.insert(damaged.end(), prefix.begin(), prefix.end());
+        const fs::path photo = test_path("image/photo.bin");
+        write_bytes(photo, damaged);
+
+        size_t got = 0;
+        const std::string label = "truncated-" + std::to_string(prefix.size()) + "B-" + std::string(prefix);
+        check(board_sd_read_thumb("photo.bin", read_buf.data(), read_buf.size(), &got) ==
+                  ESP_ERR_NOT_FOUND,
+              label + " is unreadable");
+        check(board_sd_append_thumb("photo.bin", lth2_new.data(), lth2_new.size()) == ESP_OK,
+              label + " is truncated and rewritten");
+        verify_repaired(photo, main_frame, label.c_str());
+    }
+
+    // A: 仅写入 4 字节 "LTH2" 魔数。
+    {
+        Fixture fixture;
+        const auto main_frame = photo_frame_pattern(64, 0x21);
+        auto damaged = main_frame;
+        const char magic[] = "LTH2";
+        damaged.insert(damaged.end(), magic, magic + 4);
+        const fs::path photo = test_path("image/photo.bin");
+        write_bytes(photo, damaged);
+
+        size_t got = 0;
+        check(board_sd_read_thumb("photo.bin", read_buf.data(), read_buf.size(), &got) ==
+                  ESP_ERR_NOT_FOUND,
+              "truncated 4-byte LTH2 is unreadable");
+        check(board_sd_append_thumb("photo.bin", lth2_new.data(), lth2_new.size()) == ESP_OK,
+              "truncated 4-byte LTH2 is truncated and rewritten");
+        verify_repaired(photo, main_frame, "truncated-4B");
+    }
+
+    // B: 完整 260 字节 LTH2 头 + 部分载荷，缺少 LTHF 尾标。
+    {
+        Fixture fixture;
+        const auto main_frame = photo_frame_pattern(80, 0x32);
+        auto damaged = main_frame;
+        const auto partial = make_valid_lth2(40, 0xee);
+        damaged.insert(damaged.end(), partial.begin(), partial.end());
+        const fs::path photo = test_path("image/photo.bin");
+        write_bytes(photo, damaged);
+
+        size_t got = 0;
+        check(board_sd_read_thumb("photo.bin", read_buf.data(), read_buf.size(), &got) ==
+                  ESP_ERR_NOT_FOUND,
+              "truncated partial LTH2 without LTHF is unreadable");
+        check(board_sd_append_thumb("photo.bin", lth2_new.data(), lth2_new.size()) == ESP_OK,
+              "truncated partial LTH2 is repaired");
+        verify_repaired(photo, main_frame, "truncated-partial");
+    }
+
+    // C: 含 LTHF 魔数但长度字段与实际尾部不匹配的残缺尾包。
+    {
+        Fixture fixture;
+        const auto main_frame = photo_frame_pattern(72, 0x43);
+        auto damaged = main_frame;
+        const auto old_lth2 = make_valid_lth2(32, 0xaa);
+        damaged.insert(damaged.end(), old_lth2.begin(), old_lth2.end());
+        uint8_t bad_footer[kBoardSdThumbFooterBytes] = {};
+        write_u32_le_vec(bad_footer, static_cast<uint32_t>(old_lth2.size() + 17));
+        std::memcpy(bad_footer + 4, "LTHF", 4);
+        damaged.insert(damaged.end(), bad_footer, bad_footer + sizeof(bad_footer));
+        const fs::path photo = test_path("image/photo.bin");
+        write_bytes(photo, damaged);
+
+        size_t got = 0;
+        check(board_sd_read_thumb("photo.bin", read_buf.data(), read_buf.size(), &got) ==
+                  ESP_ERR_NOT_FOUND,
+              "mismatched LTHF length trailer is unreadable");
+        check(board_sd_append_thumb("photo.bin", lth2_new.data(), lth2_new.size()) == ESP_OK,
+              "mismatched LTHF length trailer is repaired");
+        verify_repaired(photo, main_frame, "bad-footer-len");
+    }
+
+    // D: 残缺 LTH2 文件在匹配 stamp 下也允许自愈重写。
+    {
+        Fixture fixture;
+        hostResetEpdFrameProbe();
+        hostSetEpdFrameDecodeResult(ESP_OK);
+        const auto main_frame = photo_frame_pattern(64, 0x54);
+        auto damaged = main_frame;
+        const auto partial = make_valid_lth2(16, 0xcc);
+        damaged.insert(damaged.end(), partial.begin(), partial.end());
+        const fs::path photo = test_path("image/photo.bin");
+        write_bytes(photo, damaged);
+
+        board_sd_frame_stamp stamp = {};
+        check(board_sd_decode_frame("photo.bin", dummy_pixels, dummy_comp, &stamp) == ESP_OK,
+              "damaged LTH2 file still decodes and captures stamp");
+        check(board_sd_append_thumb("photo.bin", lth2_new.data(), lth2_new.size(), &stamp) == ESP_OK,
+              "damaged LTH2 file repairs with matching stamp");
+        verify_repaired(photo, main_frame, "damaged-with-stamp");
+    }
+}
+
+void test_thumb_append_unknown_tail_protection()
+{
+    const auto lth2 = make_valid_lth2(48, 0x66);
+
+    auto expect_rejected_intact = [&](const std::vector<uint8_t> &tail, const char *label) {
+        Fixture fixture;
+        auto file_bytes = photo_frame_pattern(64, 0x71);
+        file_bytes.insert(file_bytes.end(), tail.begin(), tail.end());
+        const fs::path photo = test_path("image/photo.bin");
+        write_bytes(photo, file_bytes);
+
+        check(board_sd_append_thumb("photo.bin", lth2.data(), lth2.size()) == ESP_ERR_NOT_ALLOWED,
+              std::string(label) + " returns ESP_ERR_NOT_ALLOWED");
+        check(read_bytes(photo) == file_bytes, std::string(label) + " leaves file byte-identical");
+    };
+
+    // A: 1–3 字节非 "LTH2" 前缀，不应误判为 LTH2 截断。
+    expect_rejected_intact({'L', 'T', 'X'}, "unknown-3B-LTX");
+    expect_rejected_intact({'A', 'B', 'C'}, "unknown-3B-ABC");
+    expect_rejected_intact({'X'}, "unknown-1B-X");
+
+    // B: 任意未知非 LTH2 附加数据。
+    {
+        const std::string text = "USERDATA_DO_NOT_TRUNCATE_123456";
+        expect_rejected_intact(std::vector<uint8_t>(text.begin(), text.end()), "unknown-text-tail");
+    }
+
+    // C: 含 "LTH2" 魔数但宽高不符合 600x800 的非法头。
+    {
+        std::vector<uint8_t> bad_dim(32, 0x11);
+        std::memcpy(bad_dim.data(), "LTH2", 4);
+        bad_dim[4] = 1;
+        bad_dim[6] = 1;
+        expect_rejected_intact(bad_dim, "lth2-bad-dimensions");
+    }
+
+    // D: 有效 LTH2 头但尾部总长超过 kBoardSdThumbMaxBytes + kBoardSdThumbFooterBytes。
+    {
+        const auto oversized =
+            make_valid_lth2(kBoardSdThumbMaxBytes - kBoardSdThumbHeaderBytes + kBoardSdThumbFooterBytes + 1,
+                            0x22);
+        expect_rejected_intact(oversized, "oversized-lth2-tail");
+    }
+}
+
+void test_playlist_sleep_seconds_boundaries()
+{
+    // A: 轮播与定时均关闭时返回常规维护唤醒周期（600s）。
+    {
+        Fixture fixture;
+        write_bytes(test_path("image/a.bin"), photo_frame());
+        write_playlist(R"({"enabled":false,"minutes":60,"photos":{}})");
+        load_playlist();
+        check(playlist_sleep_seconds() == lumenfolio::board_sleep::kTimerWakeSeconds,
+              "idle playlist sleeps for kTimerWakeSeconds");
+    }
+
+    // B: 最长 1440 分钟轮播与大跨度 RTC 快进（含 UINT32_MAX）不发生截断或溢出。
+    {
+        Fixture fixture;
+        write_bytes(test_path("image/a.bin"), photo_frame());
+        write_playlist(R"({"enabled":true,"minutes":1440,"photos":{}})");
+        load_playlist();
+        playlist_shown("a.bin", true);
+        check(playlist_sleep_seconds() == lumenfolio::board_sleep::kTimerWakeSeconds,
+              "1440m interval clamps sleep to kTimerWakeSeconds");
+        hostAdvanceSeconds(85799);
+        check(playlist_sleep_seconds() == lumenfolio::board_sleep::kTimerWakeSeconds,
+              "601s remaining clamps sleep to 600s");
+        hostAdvanceSeconds(1);
+        check(playlist_sleep_seconds() == 600, "600s remaining sleeps 600s");
+        hostAdvanceSeconds(1);
+        check(playlist_sleep_seconds() == 599, "599s remaining sleeps 599s");
+        hostAdvanceSeconds(598);
+        check(playlist_sleep_seconds() == 1, "1s remaining sleeps 1s");
+        hostAdvanceSeconds(1);
+        check(playlist_sleep_seconds() == 1 && playlist_due(), "0s remaining wakes immediately");
+        hostAdvanceSeconds(UINT32_MAX);
+        check(playlist_sleep_seconds() == 1 && playlist_due(),
+              "UINT32_MAX RTC jump returns 1s without wraparound");
+    }
+
+    // C: 每日插播时间窗口（+2 分钟 / +15 分钟 / 跨午夜约 +23 小时 / 同分钟）。
+    auto beijing_minute_offset = [](int delta_minutes) -> int {
+        const time_t now = std::time(nullptr);
+        const int cur = static_cast<int>(((now + 28800) % 86400) / 60);
+        return (cur + delta_minutes + 1440) % 1440;
+    };
+    {
+        Fixture fixture;
+        write_bytes(test_path("image/a.bin"), photo_frame());
+        const int target = beijing_minute_offset(2);
+        write_playlist(R"({"enabled":false,"minutes":60,"photos":{"a.bin":{"enabled":false,"minutes":0,"daily_minute":)" +
+                       std::to_string(target) + R"(}}})");
+        load_playlist();
+        const uint32_t sleep_s = playlist_sleep_seconds();
+        check(sleep_s >= 55 && sleep_s <= 180,
+              "daily schedule +2m returns accurate bounded wake time");
+    }
+    {
+        Fixture fixture;
+        write_bytes(test_path("image/a.bin"), photo_frame());
+        const int target = beijing_minute_offset(15);
+        write_playlist(R"({"enabled":false,"minutes":60,"photos":{"a.bin":{"enabled":false,"minutes":0,"daily_minute":)" +
+                       std::to_string(target) + R"(}}})");
+        load_playlist();
+        check(playlist_sleep_seconds() == lumenfolio::board_sleep::kTimerWakeSeconds,
+              "daily schedule +15m clamps to kTimerWakeSeconds");
+    }
+    {
+        Fixture fixture;
+        write_bytes(test_path("image/a.bin"), photo_frame());
+        const int target = beijing_minute_offset(-60);
+        write_playlist(R"({"enabled":false,"minutes":60,"photos":{"a.bin":{"enabled":false,"minutes":0,"daily_minute":)" +
+                       std::to_string(target) + R"(}}})");
+        load_playlist();
+        check(playlist_sleep_seconds() == lumenfolio::board_sleep::kTimerWakeSeconds,
+              "daily schedule wrapping to next day (+23h) clamps to kTimerWakeSeconds");
+        hostAdvanceSeconds(3600);
+        check(playlist_sleep_seconds() == lumenfolio::board_sleep::kTimerWakeSeconds,
+              "daily schedule +23h remains clamped after RTC advance");
+    }
+    {
+        Fixture fixture;
+        write_bytes(test_path("image/a.bin"), photo_frame());
+        const int target = beijing_minute_offset(0);
+        write_playlist(R"({"enabled":false,"minutes":60,"photos":{"a.bin":{"enabled":false,"minutes":0,"daily_minute":)" +
+                       std::to_string(target) + R"(}}})");
+        load_playlist();
+        check(playlist_sleep_seconds() == 1 && playlist_due(),
+              "daily schedule in current minute wakes immediately");
+    }
+}
+
+void test_save_weather_no_stale_backup_resurrection()
+{
+    // A: 目标 weather.bin 不存在且磁盘残留旧 weather.bak 时，校验失败不得复活旧备份。
+    {
+        Fixture fixture;
+        const auto stale_backup = photo_frame_pattern(64, 0x33);
+        const fs::path target = test_path("LumenFolio/weather.bin");
+        const fs::path temp = test_path("LumenFolio/weather.tmp");
+        const fs::path backup = test_path("LumenFolio/weather.bak");
+        write_bytes(backup, stale_backup);
+        check(!fs::exists(target), "weather target initially absent");
+
+        const std::vector<uint8_t> invalid_bytes = {'B', 'A', 'D', '!'};
+        check(board_sd_save_weather(invalid_bytes.data(), invalid_bytes.size()) ==
+                  ESP_ERR_INVALID_CRC,
+              "invalid weather payload fails validation");
+        check(!fs::exists(target), "stale weather.bak is not resurrected on validation failure");
+        check(!fs::exists(temp), "weather.tmp is cleaned up on validation failure");
+        check(fs::exists(backup) && read_bytes(backup) == stale_backup,
+              "existing stale weather.bak remains untouched on failure");
+
+        const auto valid_frame = photo_frame_pattern(96, 0x77);
+        check(board_sd_save_weather(valid_frame.data(), valid_frame.size()) == ESP_OK,
+              "valid weather save succeeds");
+        check(read_bytes(target) == valid_frame, "valid weather.bin is written");
+        check(!fs::exists(temp) && !fs::exists(backup),
+              "weather temp and backup cleaned up after success");
+    }
+
+    // B: board_sd_save_system 目标缺失且残留旧 .bak 时，替换前故障不得复活旧备份且须清理 .tmp。
+    {
+        Fixture fixture;
+        const std::string stale_text = R"({"enabled":true,"minutes":5,"photos":{}})";
+        const fs::path target = test_path("LumenFolio/playlist.json");
+        const fs::path temp = test_path("LumenFolio/playlist.json.tmp");
+        const fs::path backup = test_path("LumenFolio/playlist.json.bak");
+        write_text(backup, stale_text);
+        check(!fs::exists(target), "system target initially absent");
+
+        hostArmFailure("sd.save_system_before_replace", 1);
+        const std::string next_text = R"({"enabled":false,"minutes":60,"photos":{}})";
+        check(board_sd_save_system("playlist.json", next_text.data(), next_text.size()) == ESP_FAIL,
+              "system save fails at before_replace fault point");
+        check(!fs::exists(target), "stale playlist.json.bak is not resurrected");
+        check(!fs::exists(temp), "playlist.json.tmp is cleaned up on before_replace failure");
+        check(fs::exists(backup) && read_text(backup) == stale_text,
+              "stale playlist.json.bak remains untouched");
+    }
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
@@ -1847,6 +2352,11 @@ int main(int argc, char **argv)
         {"weather_interval", test_weather_interval},
         {"failed_rotation", test_failed_rotation},
         {"sd_hotplug_state_machine", test_sd_hotplug_state_machine},
+        {"thumb_append_stamp_validation", test_thumb_append_stamp_validation},
+        {"thumb_append_truncated_lth2_repair", test_thumb_append_truncated_lth2_repair},
+        {"thumb_append_unknown_tail_protection", test_thumb_append_unknown_tail_protection},
+        {"playlist_sleep_seconds_boundaries", test_playlist_sleep_seconds_boundaries},
+        {"save_weather_no_stale_backup_resurrection", test_save_weather_no_stale_backup_resurrection},
     };
     for (const auto &test : tests) {
         if (!filter.empty() && std::string_view(test.name).find(filter) == std::string_view::npos) continue;

@@ -10,6 +10,7 @@
 #include <cctype>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <mutex>
 #include <stdio.h>
 #include <string.h>
@@ -37,6 +38,7 @@
 #include <io.h>
 #endif
 #if defined(_WIN32) && defined(LUMEN_STORAGE_HOST_TEST)
+#include <windows.h>
 #include "host_fs.h"
 #define fopen(path, mode) host_utf8_fopen((path), (mode))
 #define stat(path, info) host_utf8_stat((path), (info))
@@ -3992,7 +3994,34 @@ static esp_err_t read_frame_memory(void *context, size_t offset, uint8_t *data, 
     return ESP_OK;
 }
 
-esp_err_t board_sd_decode_frame(const char *name, uint8_t *pixels, uint8_t *compressed)
+template <typename ReadChunkFn>
+bool compute_frame_head_crc(size_t frame_bytes, uint32_t &crc_out, ReadChunkFn read_chunk)
+{
+    const size_t sample = std::min<size_t>(frame_bytes, 4096);
+    uint8_t buf[512];
+    uint32_t crc = 0xffffffffU;
+    size_t remain = sample;
+    while (remain > 0) {
+        const size_t want = std::min(sizeof(buf), remain);
+        if (!read_chunk(buf, want)) return false;
+        crc = crc32_update(crc, buf, want);
+        remain -= want;
+    }
+    crc_out = crc ^ 0xffffffffU;
+    return true;
+}
+
+static bool compute_frame_head_crc_file(FILE *file, size_t frame_bytes, uint32_t &crc_out)
+{
+    return fseek(file, 0, SEEK_SET) == 0 &&
+           compute_frame_head_crc(frame_bytes, crc_out, [file](uint8_t *buf, size_t want) {
+               return fread(buf, 1, want, file) == want;
+           }) &&
+           fseek(file, 0, SEEK_SET) == 0;
+}
+
+esp_err_t board_sd_decode_frame(const char *name, uint8_t *pixels, uint8_t *compressed,
+                                board_sd_frame_stamp *stamp)
 {
     if (!is_frame_name(name)) {
         return ESP_ERR_INVALID_ARG;
@@ -4002,9 +4031,20 @@ esp_err_t board_sd_decode_frame(const char *name, uint8_t *pixels, uint8_t *comp
         return ESP_ERR_NOT_FOUND;
     }
     size_t size = 0;
-    FILE *file = open_browse_frame(name, size);
+    board_sd_frame_revision revision = {};
+    FILE *file = open_browse_frame(name, size, stamp != nullptr ? &revision : nullptr);
     if (file == nullptr) {
         return ESP_ERR_NOT_FOUND;
+    }
+    if (stamp != nullptr) {
+        memset(stamp, 0, sizeof(*stamp));
+        if (!capture_card_identity_locked(s_card.load(), stamp->card) ||
+            !compute_frame_head_crc_file(file, size, stamp->head_crc)) {
+            fclose(file);
+            return ESP_FAIL;
+        }
+        stamp->frame_bytes = size;
+        stamp->modified = revision.modified;
     }
     if (!widget_dynamic(name) && size > 0 && size <= kBoardSdThumbMaxBytes + EPD_FRAME_PIXEL_BYTES + 4096) {
         auto *raw = static_cast<uint8_t *>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -4113,7 +4153,110 @@ esp_err_t board_sd_read_thumb(const char *name, uint8_t *out, size_t max_bytes, 
     return err;
 }
 
-esp_err_t board_sd_append_thumb(const char *name, const uint8_t *lth2, size_t lth2_bytes)
+namespace {
+
+int open_rw_binary_fd(const char *path)
+{
+#if defined(_WIN32) && defined(LUMEN_STORAGE_HOST_TEST)
+    const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, nullptr, 0);
+    if (length <= 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    std::wstring wide_path(static_cast<size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide_path.data(), length);
+    return _wopen(wide_path.c_str(), _O_RDWR | _O_BINARY);
+#elif defined(_WIN32)
+    return _open(path, _O_RDWR | _O_BINARY);
+#else
+    return open(path, O_RDWR);
+#endif
+}
+
+int fsync_raw_fd(int fd)
+{
+#ifdef _WIN32
+    return _commit(fd);
+#else
+    return fsync(fd);
+#endif
+}
+
+int truncate_raw_fd(int fd, off_t length)
+{
+#ifdef _WIN32
+    return _chsize_s(fd, static_cast<long long>(length)) == 0 ? 0 : -1;
+#else
+    return ftruncate(fd, length);
+#endif
+}
+
+bool read_exact_fd(int fd, uint8_t *buf, size_t size)
+{
+    size_t done = 0;
+    while (done < size) {
+        const ssize_t n = read(fd, buf + done, size - done);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) return false;
+        done += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+bool read_at_fd(int fd, off_t offset, uint8_t *buf, size_t size)
+{
+    return lseek(fd, offset, SEEK_SET) == offset && read_exact_fd(fd, buf, size);
+}
+
+bool write_all_fd(int fd, const uint8_t *data, size_t size)
+{
+    size_t done = 0;
+    while (done < size) {
+        const ssize_t n = write(fd, data + done, size - done);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) {
+            errno = EIO;
+            return false;
+        }
+        done += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+bool compute_frame_head_crc_fd(int fd, size_t frame_bytes, uint32_t &crc_out)
+{
+    return lseek(fd, 0, SEEK_SET) == 0 &&
+           compute_frame_head_crc(frame_bytes, crc_out, [fd](uint8_t *buf, size_t want) {
+               return read_exact_fd(fd, buf, want);
+           });
+}
+
+bool is_truncated_lth2_trailer_fd(int fd, size_t frame_bytes, size_t total_bytes)
+{
+    if (total_bytes <= frame_bytes) return false;
+    const size_t extra_bytes = total_bytes - frame_bytes;
+    if (extra_bytes > kBoardSdThumbMaxBytes + kBoardSdThumbFooterBytes) {
+        return false;
+    }
+    uint8_t thumb_header[8] = {};
+    const size_t read_len = std::min<size_t>(extra_bytes, sizeof(thumb_header));
+    if (!read_at_fd(fd, static_cast<off_t>(frame_bytes), thumb_header, read_len)) {
+        return false;
+    }
+    if (read_len >= sizeof(thumb_header)) return valid_lth2_header(thumb_header);
+    return memcmp(thumb_header, "LTH2", std::min<size_t>(read_len, 4)) == 0;
+}
+
+}  // namespace
+
+esp_err_t board_sd_append_thumb(const char *name, const uint8_t *lth2, size_t lth2_bytes,
+                                const board_sd_frame_stamp *expected)
 {
     if (!is_frame_name(name) || !board_sd_can_embed_thumb(name) || lth2 == nullptr ||
         lth2_bytes < kBoardSdThumbHeaderBytes + 6 || lth2_bytes > kBoardSdThumbMaxBytes || !valid_lth2_header(lth2)) {
@@ -4121,6 +4264,9 @@ esp_err_t board_sd_append_thumb(const char *name, const uint8_t *lth2, size_t lt
     }
     std::lock_guard lock(s_sd_mutex);
     if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
+    if (expected != nullptr && !card_matches_locked(expected->card)) {
+        return ESP_ERR_INVALID_STATE;
+    }
 
     char path[kFramePathBytes];
     bool found = false;
@@ -4129,52 +4275,75 @@ esp_err_t board_sd_append_thumb(const char *name, const uint8_t *lth2, size_t lt
     struct stat stat_info = {};
     if (stat(path, &stat_info) != 0 || !S_ISREG(stat_info.st_mode)) return ESP_ERR_NOT_FOUND;
 
-    FILE *file = fopen(path, "r+b");
-    if (file == nullptr) return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
+    // 使用无缓冲 POSIX 文件描述符写入，避免 stdio fclose() 缓冲回写抵消 ftruncate 回滚。
+    const int fd = open_rw_binary_fd(path);
+    if (fd < 0) return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
 
     uint8_t header[EPD_FRAME_ZLIB_HEADER_BYTES] = {};
     epd_frame_info_t info = {};
     esp_err_t err = ESP_OK;
-    if (fread(header, 1, sizeof(header), file) != sizeof(header) ||
+    if (!read_at_fd(fd, 0, header, sizeof(header)) ||
         epd_frame_parse_header(header, sizeof(header), &info) != ESP_OK ||
         static_cast<size_t>(stat_info.st_size) < info.frame_bytes) {
-        fclose(file);
+        close(fd);
         return ESP_ERR_INVALID_RESPONSE;
     }
-    const size_t total_bytes = static_cast<size_t>(stat_info.st_size);
+    if (expected != nullptr) {
+        uint32_t head_crc = 0;
+        if (info.frame_bytes != expected->frame_bytes ||
+            stat_info.st_mtime != expected->modified ||
+            !compute_frame_head_crc_fd(fd, info.frame_bytes, head_crc) ||
+            head_crc != expected->head_crc) {
+            close(fd);
+            return ESP_ERR_INVALID_STATE;
+        }
+    }
+    size_t total_bytes = static_cast<size_t>(stat_info.st_size);
     if (total_bytes > info.frame_bytes) {
         uint8_t footer[kBoardSdThumbFooterBytes] = {};
         uint8_t thumb_header[8] = {};
         if (total_bytes >= info.frame_bytes + kBoardSdThumbHeaderBytes + 6 + kBoardSdThumbFooterBytes &&
-            fseek(file, static_cast<long>(info.frame_bytes), SEEK_SET) == 0 &&
-            fread(thumb_header, 1, sizeof(thumb_header), file) == sizeof(thumb_header) &&
-            fseek(file, static_cast<long>(total_bytes - kBoardSdThumbFooterBytes), SEEK_SET) == 0 &&
-            fread(footer, 1, sizeof(footer), file) == sizeof(footer) &&
+            read_at_fd(fd, static_cast<off_t>(info.frame_bytes), thumb_header, sizeof(thumb_header)) &&
+            read_at_fd(fd, static_cast<off_t>(total_bytes - kBoardSdThumbFooterBytes), footer, sizeof(footer)) &&
             valid_lth2_header(thumb_header) &&
             memcmp(footer + 4, "LTHF", 4) == 0 &&
             read_u32_le(footer) <= kBoardSdThumbMaxBytes &&
             info.frame_bytes + read_u32_le(footer) + kBoardSdThumbFooterBytes == total_bytes) {
-            fclose(file);
+            close(fd);
             return ESP_OK;
         }
-        fclose(file);
-        return ESP_ERR_NOT_ALLOWED;
+        if (is_truncated_lth2_trailer_fd(fd, info.frame_bytes, total_bytes)) {
+            ESP_LOGW(kTag, "%s 检测到残缺 LTH2 尾包 (%zu B)，先截断回主帧长度",
+                     name, total_bytes - info.frame_bytes);
+            if (truncate_raw_fd(fd, static_cast<off_t>(info.frame_bytes)) != 0 ||
+                fsync_raw_fd(fd) != 0) {
+                close(fd);
+                return ESP_FAIL;
+            }
+            total_bytes = info.frame_bytes;
+        } else {
+            close(fd);
+            return ESP_ERR_NOT_ALLOWED;
+        }
     }
     uint8_t footer[kBoardSdThumbFooterBytes] = {};
     write_u32_le(footer, static_cast<uint32_t>(lth2_bytes));
     memcpy(footer + 4, "LTHF", 4);
-    if (fseek(file, static_cast<long>(info.frame_bytes), SEEK_SET) != 0 ||
-        fwrite(lth2, 1, lth2_bytes, file) != lth2_bytes ||
-        fwrite(footer, 1, sizeof(footer), file) != sizeof(footer) ||
-        !sync_file(file)) {
-        err = errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
-        if (ftruncate(fileno(file), static_cast<off_t>(info.frame_bytes)) != 0) {
+    if (lseek(fd, static_cast<off_t>(info.frame_bytes), SEEK_SET) != static_cast<off_t>(info.frame_bytes) ||
+        !write_all_fd(fd, lth2, lth2_bytes) ||
+        !write_all_fd(fd, footer, sizeof(footer)) ||
+        fsync_raw_fd(fd) != 0) {
+        const int saved_errno = errno;
+        err = saved_errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
+        if (truncate_raw_fd(fd, static_cast<off_t>(info.frame_bytes)) != 0) {
             ESP_LOGW(kTag, "%s 缩略图回滚截断失败：%d", name, errno);
+        } else if (fsync_raw_fd(fd) != 0) {
+            ESP_LOGW(kTag, "%s 缩略图回滚同步失败：%d", name, errno);
         }
     } else {
         ESP_LOGI(kTag, "%s 尾部写入 LTH2 缩略图 (%zu B)", name, lth2_bytes);
     }
-    fclose(file);
+    close(fd);
     return err;
 }
 
@@ -4339,6 +4508,72 @@ esp_err_t board_sd_load_frame(const char *path)
     return result;
 }
 
+namespace {
+
+/**
+ * @brief 同目录原子替换：写临时文件并同步 -> 仅当原目标存在时备份 -> 替换 -> 校验。
+ * @note 显式记录 had_backup，避免目标缺失但残留旧 .bak 时在失败路径误复活陈旧备份。
+ */
+template <typename VerifyFn>
+esp_err_t atomic_replace_file_locked(const char *path, const char *temp, const char *backup,
+                                     const void *bytes, size_t size,
+                                     const char *before_replace_fault,
+                                     const char *after_replace_fault,
+                                     bool enospc_as_nomem, VerifyFn verify)
+{
+    FILE *out = fopen(temp, "wb");
+    if (!out) {
+        return enospc_as_nomem && errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
+    }
+    const bool written = size == 0 || fwrite(bytes, 1, size, out) == size;
+    const bool synced = written && sync_file(out);
+    const bool closed = fclose(out) == 0;
+    if (!written || !synced || !closed) {
+        const int saved_errno = errno;
+        unlink(temp);
+        return enospc_as_nomem && saved_errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
+    }
+
+    bool had_backup = false;
+    struct stat info = {};
+    if (stat(path, &info) == 0) {
+        unlink(backup);
+        if (rename(path, backup) != 0) {
+            unlink(temp);
+            return ESP_FAIL;
+        }
+        had_backup = true;
+    } else if (errno != ENOENT) {
+        unlink(temp);
+        return ESP_FAIL;
+    }
+
+    if (before_replace_fault != nullptr && LUMEN_STORAGE_FAIL_POINT(before_replace_fault)) {
+        if (had_backup) rename(backup, path);
+        unlink(temp);
+        return ESP_FAIL;
+    }
+    if (rename(temp, path) != 0) {
+        unlink(temp);
+        if (had_backup) rename(backup, path);
+        return ESP_FAIL;
+    }
+    if (after_replace_fault != nullptr && LUMEN_STORAGE_FAIL_POINT(after_replace_fault)) {
+        return ESP_FAIL;
+    }
+
+    const esp_err_t verify_err = verify(path);
+    if (verify_err != ESP_OK) {
+        unlink(path);
+        if (had_backup) rename(backup, path);
+        return verify_err;
+    }
+    unlink(backup);
+    return ESP_OK;
+}
+
+}  // namespace
+
 esp_err_t board_sd_save_system(const char *name, const void *bytes, size_t size)
 {
     std::lock_guard lock(s_sd_mutex);
@@ -4349,44 +4584,16 @@ esp_err_t board_sd_save_system(const char *name, const void *bytes, size_t size)
     snprintf(path, sizeof(path), "%s/%s", folder, name);
     snprintf(temp, sizeof(temp), "%s.tmp", path);
     snprintf(backup, sizeof(backup), "%s.bak", path);
-    FILE *out = fopen(temp, "wb");
-    if (!out) return ESP_FAIL;
-    const bool written = size == 0 || fwrite(bytes, 1, size, out) == size;
-    const bool synced = written && sync_file(out);
-    if (fclose(out) || !written || !synced) {
-        unlink(temp);
-        return ESP_FAIL;
-    }
-    struct stat info;
-    if (stat(path, &info) == 0) {
-        unlink(backup);
-        if (rename(path, backup)) return ESP_FAIL;
-    }
-    if (LUMEN_STORAGE_FAIL_POINT("sd.save_system_before_replace")) {
-        if (stat(backup, &info) == 0) rename(backup, path);
-        unlink(temp);
-        return ESP_FAIL;
-    }
-    if (rename(temp, path)) {
-        unlink(temp);
-        rename(backup, path);
-        return ESP_FAIL;
-    }
-    if (LUMEN_STORAGE_FAIL_POINT("sd.save_system_after_replace")) return ESP_FAIL;
-    bool matches = false;
-    const esp_err_t verify = root_file_matches(
-        path, static_cast<const uint8_t *>(bytes), size, matches);
-    if (verify != ESP_OK || !matches) {
-        if (stat(backup, &info) == 0) {
-            unlink(path);
-            rename(backup, path);
-        } else {
-            unlink(path);
-        }
-        return verify != ESP_OK ? verify : ESP_ERR_INVALID_CRC;
-    }
-    unlink(backup);
-    return ESP_OK;
+    return atomic_replace_file_locked(
+        path, temp, backup, bytes, size,
+        "sd.save_system_before_replace", "sd.save_system_after_replace", false,
+        [bytes, size](const char *target) -> esp_err_t {
+            bool matches = false;
+            const esp_err_t verify = root_file_matches(
+                target, static_cast<const uint8_t *>(bytes), size, matches);
+            if (verify != ESP_OK) return verify;
+            return matches ? ESP_OK : ESP_ERR_INVALID_CRC;
+        });
 }
 
 size_t board_sd_read_system(const char *name, void *bytes, size_t limit)
@@ -4500,36 +4707,11 @@ esp_err_t board_sd_save_weather(const void *bytes, size_t size)
                                                                      : BOARD_SD_MOUNT_POINT;
     snprintf(temp, sizeof(temp), "%s/weather.tmp", folder);
     snprintf(backup, sizeof(backup), "%s/weather.bak", folder);
-    FILE *out = fopen(temp, "wb");
-    if (!out) return errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
-    const bool written = fwrite(bytes, 1, size, out) == size && sync_file(out);
-    if (fclose(out) || !written) {
-        unlink(temp);
-        return errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
-    }
-    struct stat info = {};
-    if (stat(path, &info) == 0) {
-        unlink(backup);
-        if (rename(path, backup) != 0) {
-            unlink(temp);
-            return ESP_FAIL;
-        }
-    } else if (errno != ENOENT) {
-        unlink(temp);
-        return ESP_FAIL;
-    }
-    if (rename(temp, path) != 0) {
-        rename(backup, path);
-        unlink(temp);
-        return ESP_FAIL;
-    }
-    if (!valid_frame_file_locked(path, kWeatherName)) {
-        unlink(path);
-        rename(backup, path);
-        return ESP_ERR_INVALID_CRC;
-    }
-    unlink(backup);
-    return ESP_OK;
+    return atomic_replace_file_locked(
+        path, temp, backup, bytes, size, nullptr, nullptr, true,
+        [](const char *target) -> esp_err_t {
+            return valid_frame_file_locked(target, kWeatherName) ? ESP_OK : ESP_ERR_INVALID_CRC;
+        });
 }
 
 size_t board_sd_read_root(const char *name, void *bytes, size_t limit)

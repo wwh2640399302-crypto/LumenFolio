@@ -82,12 +82,12 @@ esp_err_t board_led_set(uint8_t red, uint8_t green, uint8_t blue)
     if (result == ESP_OK) {
         result = rmt_tx_wait_all_done(s_channel, 1000);
     }
-    if (red == 0 && green == 0 && blue == 0 && result == ESP_OK && s_enabled) {
+    if (red == 0 && green == 0 && blue == 0 && s_enabled) {
         const esp_err_t disabled = rmt_disable(s_channel);
         if (disabled == ESP_OK) {
             s_enabled = false;
         }
-        return disabled;
+        return result == ESP_OK ? disabled : result;
     }
     return result;
 }

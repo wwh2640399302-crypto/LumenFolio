@@ -4,6 +4,13 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "ota_update.h"
+
+/** @brief OTA 是否处于真正互斥/忙碌阶段（接收、待重启、待验证）；不含 otaRollbackFailed。 */
+inline bool ota_phase_busy(otaPhase_t phase)
+{
+    return phase == otaReceiving || phase == otaRebootPending || phase == otaPendingVerify;
+}
 
 /**
  * @file app.h
@@ -35,6 +42,9 @@ bool app_display_transfer_status(uint32_t id, const char *&stage, const char *&m
 
 /** @brief 该存储来源仍有待送屏的上传帧。HTTP 修改原件前查询以保护关联 ID。 */
 bool app_storage_transfer_pending();
+
+/** @brief 显示任务是否正在初始化、刷屏或仍有待执行的显示请求。 */
+bool app_display_busy(void);
 
 /**
  * @brief 请求立即进入深度睡眠。

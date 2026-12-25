@@ -30,6 +30,12 @@ static otaTransferLight_t transferLight;
 /** 存储维护互斥检查，未注册时为 NULL。 */
 static bool (*maintenanceCheck)(void);
 
+/** @brief 确认接口专用的轻量互斥检查（默认不拦截，可由应用层覆盖）。 */
+__attribute__((weak)) bool otaConfirmBlocked(void)
+{
+    return false;
+}
+
 /**
  * @brief 返回 OTA 阶段名，用于 JSON 状态输出。
  *
@@ -217,7 +223,7 @@ static esp_err_t confirm(httpd_req_t *request)
     char partition[17], version[33], imageId[65];
     if (request->content_len || httpd_req_get_hdr_value_len(request, "Transfer-Encoding"))
         return failRequest(request, "400 Bad Request", "Confirmation has no request body.");
-    if (maintenanceCheck != NULL && maintenanceCheck())
+    if (otaConfirmBlocked())
         return failRequest(request, "409 Conflict", "Storage maintenance is in progress.");
     if (httpd_req_get_hdr_value_str(request, "X-OTA-Partition", partition, sizeof(partition)) != ESP_OK ||
         httpd_req_get_hdr_value_str(request, "X-OTA-Version", version, sizeof(version)) != ESP_OK ||

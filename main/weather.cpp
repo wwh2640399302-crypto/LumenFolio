@@ -26,6 +26,7 @@
 #include "led_fsm.h"
 #include "miniz.h"
 #include "nvs.h"
+#include "nvs_util.h"
 #include "sodium.h"
 #include "template_payload.h"
 #include "transfer_light.h"
@@ -137,12 +138,7 @@ Buffer buffer(size_t length)
 
 bool load(Credentials &c)
 {
-    nvs_handle_t h;
-    if (nvs_open("qweather", NVS_READONLY, &h) != ESP_OK) return false;
-    size_t n = sizeof(c);
-    auto err = nvs_get_blob(h, "jwt", &c, &n);
-    nvs_close(h);
-    return err == ESP_OK && n == sizeof(c);
+    return lumenfolio::nvs::read_blob_exact("qweather", "jwt", &c, sizeof(c)) == ESP_OK;
 }
 
 /** @brief 按和风天气要求使用 EdDSA 和无填充 Base64URL，预留 30 秒时钟偏差。 */
@@ -434,11 +430,7 @@ bool weather_provision(const char *line)
                                        nullptr, sodium_base64_VARIANT_ORIGINAL);
     sodium_memzero(seed, sizeof(seed));
     if (err || length != sizeof(c.seed)) return false;
-    nvs_handle_t h;
-    if (nvs_open("qweather", NVS_READWRITE, &h) != ESP_OK) return false;
-    const bool saved = nvs_set_blob(h, "jwt", &c, sizeof(c)) == ESP_OK && nvs_commit(h) == ESP_OK;
-    nvs_close(h);
-    return saved;
+    return lumenfolio::nvs::write_blob("qweather", "jwt", &c, sizeof(c)) == ESP_OK;
 }
 
 bool weather_configured()

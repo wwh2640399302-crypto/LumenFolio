@@ -275,11 +275,21 @@ esp_err_t board_sd_browse_read(uint8_t *data, size_t size);
 /** @brief 释放浏览文件，已由卸载方关闭时可安全调用。 */
 void board_sd_browse_close();
 
+/** @brief 帧文件快照身份，用于校验异步缩略图回写是否仍对应同一份文件。 */
+struct board_sd_frame_stamp {
+    board_sd_card_id card;
+    size_t frame_bytes;
+    int64_t modified;
+    uint32_t head_crc;
+};
+
 /**
  * @brief 独立打开帧并解码到调用方工作区，避免与浏览文件共享读位置。
  * @note 两块工作区均至少为 EPD_FRAME_PIXEL_BYTES 字节；读取期间持有 SD 锁。
+ *       stamp 非空时回填当前文件身份，供异步缩略图回写前复核。
  */
-esp_err_t board_sd_decode_frame(const char *name, uint8_t *pixels, uint8_t *compressed);
+esp_err_t board_sd_decode_frame(const char *name, uint8_t *pixels, uint8_t *compressed,
+                                board_sd_frame_stamp *stamp = nullptr);
 
 /**
  * @brief 读取 EPD1 原始帧或 EPD2 压缩帧，完整验证后画进 back buffer。
@@ -362,8 +372,13 @@ bool board_sd_valid_thumb_trailer(const uint8_t *trailer, size_t trailer_bytes, 
 /** @brief 从 .bin 尾部读取已内嵌的 LTH2 缩略图，不存在或不匹配返回 ESP_ERR_NOT_FOUND。 */
 esp_err_t board_sd_read_thumb(const char *name, uint8_t *out, size_t max_bytes, size_t *out_bytes);
 
-/** @brief 将生成好的 LTH2 缩略图安全追加写入静态画面 .bin 尾部，断电不破坏主帧。 */
-esp_err_t board_sd_append_thumb(const char *name, const uint8_t *lth2, size_t lth2_bytes);
+/**
+ * @brief 将生成好的 LTH2 缩略图以无缓冲 POSIX I/O 追加写入静态画面 .bin 尾部。
+ * @note 写入失败时先 ftruncate 再 fsync/close；遇到残缺 LTH2 尾包会先截断回主帧长度再重写。
+ *       expected 非空时在 SD 锁内复核文件身份，不一致返回 ESP_ERR_INVALID_STATE。
+ */
+esp_err_t board_sd_append_thumb(const char *name, const uint8_t *lth2, size_t lth2_bytes,
+                                const board_sd_frame_stamp *expected = nullptr);
 
 /** @brief 恢复出厂设置扫描、暂存与删除计数，用于接口报告和日志。 */
 struct board_sd_reset_counts {

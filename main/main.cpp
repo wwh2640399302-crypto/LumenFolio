@@ -47,6 +47,7 @@
 #include "shtc3.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "nvs_util.h"
 
 #if !CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC
 #error "Select external memory for mbedTLS in sdkconfig (CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y)"
@@ -162,6 +163,7 @@ volatile bool s_sleep_requested;   // 控制台要求立刻睡
 volatile bool s_sleep_hold;        // 本次开机不自动睡（台面调试用）
 std::atomic<int> s_frame_transfer_count{0}; // 正在处理的画面请求计数（HTTP 任务与缩略图后台任务共用）
 std::atomic<int> s_display_submit_count{0}; // post_display 从维护检查到入队的窗口
+std::atomic<bool> s_display_activating{false}; // display_task 已取出命令、尚未进入 busy 的窗口
 std::atomic<bool> s_interactive_wake{true}; // 发生按键/HTTP/BLE 交互时按完整空闲窗等待，否则定时任务完成即速睡
 std::atomic<bool> s_going_to_sleep{false};
 std::atomic<bool> s_factory_reset_active{false};
@@ -205,6 +207,11 @@ TaskHandle_t s_serial_task = nullptr;
 SemaphoreHandle_t s_serial_console_stopped = nullptr;
 std::atomic<bool> s_serial_console_stop_requested{false};
 std::atomic<bool> s_serial_console_resume_pending{false};
+
+extern "C" bool otaConfirmBlocked(void)
+{
+    return s_going_to_sleep.load() || app_storage_maintenance_active() || app_factory_reset_in_progress();
+}
 
 extern "C" bool storage_write_locked_for_ota()
 {
@@ -272,27 +279,13 @@ constexpr int kFullVoltageMv = 4200;
 int32_t power_nvs_read(const char *key, int32_t fallback)
 {
     if (!s_nvs_ready) return fallback;
-    nvs_handle_t handle = 0;
-    if (nvs_open("power", NVS_READONLY, &handle) != ESP_OK) return fallback;
-    int32_t value = fallback;
-    (void)nvs_get_i32(handle, key, &value);
-    nvs_close(handle);
-    return value;
+    return lumenfolio::nvs::read_i32("power", key, fallback);
 }
 
 bool power_nvs_write(const char *key, int32_t value)
 {
     if (!s_nvs_ready) return false;
-    nvs_handle_t handle = 0;
-    esp_err_t err = nvs_open("power", NVS_READWRITE, &handle);
-    if (err == ESP_OK) {
-        int32_t current = 0;
-        if (nvs_get_i32(handle, key, &current) != ESP_OK || current != value) {
-            err = nvs_set_i32(handle, key, value);
-            if (err == ESP_OK) err = nvs_commit(handle);
-        }
-        nvs_close(handle);
-    }
+    const esp_err_t err = lumenfolio::nvs::write_i32_if_changed("power", key, value);
     if (err != ESP_OK) ESP_LOGE(kTag, "保存 %s 失败: %s", key, esp_err_to_name(err));
     return err == ESP_OK;
 }
@@ -316,13 +309,7 @@ void remember_frame(const char *name, int index)
                    static_cast<uint32_t>(std::max(index, 0)), {}};
     strlcpy(next.name, name, sizeof(next.name));
     if (memcmp(&s_last_frame, &next, sizeof(next))) {
-        nvs_handle_t handle = 0;
-        esp_err_t err = nvs_open("power", NVS_READWRITE, &handle);
-        if (err == ESP_OK) {
-            err = nvs_set_blob(handle, "frame_v1", &next, sizeof(next));
-            if (err == ESP_OK) err = nvs_commit(handle);
-            nvs_close(handle);
-        }
+        const esp_err_t err = lumenfolio::nvs::write_blob("power", "frame_v1", &next, sizeof(next));
         if (err != ESP_OK) {
             ESP_LOGE(kTag, "保存画面位置失败，保留待恢复标记: %s", esp_err_to_name(err));
             return;
@@ -336,13 +323,10 @@ void remember_frame(const char *name, int index)
 LastFrame read_frame_reference(const char *key)
 {
     LastFrame loaded{};
-    nvs_handle_t handle = 0;
-    size_t size = sizeof(loaded);
-    if (nvs_open("power", NVS_READONLY, &handle) == ESP_OK) {
-        const auto err = nvs_get_blob(handle, key, &loaded, &size);
-        nvs_close(handle);
-        if (err != ESP_OK || size != sizeof(loaded) || loaded.name[sizeof(loaded.name) - 1] ||
-            loaded.index > INT32_MAX || strpbrk(loaded.name, "/\\:")) loaded = {};
+    const auto err = lumenfolio::nvs::read_blob_exact("power", key, &loaded, sizeof(loaded));
+    if (err != ESP_OK || loaded.name[sizeof(loaded.name) - 1] ||
+        loaded.index > INT32_MAX || strpbrk(loaded.name, "/\\:")) {
+        loaded = {};
     }
     return loaded;
 }
@@ -352,13 +336,7 @@ void begin_frame_refresh(const char *name)
 {
     LastFrame pending{board_sd_serial(), 0, 0, {}};
     strlcpy(pending.name, name, sizeof(pending.name));
-    nvs_handle_t handle = 0;
-    esp_err_t err = nvs_open("power", NVS_READWRITE, &handle);
-    if (err == ESP_OK) {
-        err = nvs_set_blob(handle, "pending_frame", &pending, sizeof(pending));
-        if (err == ESP_OK) err = nvs_commit(handle);
-        nvs_close(handle);
-    }
+    const esp_err_t err = lumenfolio::nvs::write_blob("power", "pending_frame", &pending, sizeof(pending));
     if (err != ESP_OK) ESP_LOGW(kTag, "无法保存待刷目标：%s", esp_err_to_name(err));
     mark_screen(err == ESP_OK ? RefreshingFrame : Refreshing);
 }
@@ -478,7 +456,7 @@ bool quiet_for_power()
     if (display != display_state::idle && display != display_state::dead) return false;
     otaStatus_t ota = {};
     otaUpdateGetStatus(&ota);
-    return ota.phase == otaIdle &&
+    return !ota_phase_busy(ota.phase) &&
            !weather_busy() &&
            !s_factory_reset_active.load() && !s_storage_maintenance_active.load() &&
            !app_frame_worker_busy() &&
@@ -569,7 +547,7 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet, power_e
             sample.charge = BOARD_CHARGE_FULL;
             sample.percent = 100;
             s_charging_floor_percent = 100;
-            s_last_charging_mv = sample.millivolts;
+            if (quiet) s_last_charging_mv = sample.millivolts;
             return;
         }
         if (s_full_latched && sample.millivolts < kFullHoldMv) {
@@ -577,7 +555,7 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet, power_e
         }
         if (s_last_charge == BOARD_CHARGE_IDLE && s_pre_charge_mv > 0) {
             s_charging_floor_percent = s_pre_charge_percent;
-            if (s_pre_charge_mv < kCcLearnCeilingMv &&
+            if (quiet && s_pre_charge_mv < kCcLearnCeilingMv &&
                 now_us - s_pre_charge_us < 10LL * 60 * 1000000 &&
                 sample.millivolts > s_pre_charge_mv + 40) {
                 const int delta = std::clamp(sample.millivolts - s_pre_charge_mv, kMinChargeDropMv, kMaxChargeDropMv);
@@ -603,12 +581,12 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet, power_e
         if (est >= 100) est = 99;
         s_charging_floor_percent = est;
         sample.percent = est;
-        s_last_charging_mv = sample.millivolts;
+        if (quiet) s_last_charging_mv = sample.millivolts;
         return;
     }
     if (sample.charge == BOARD_CHARGE_IDLE) {
         s_full_latched = false;
-        if (s_last_charge == BOARD_CHARGE_CHARGING && s_last_charging_mv > 0 &&
+        if (quiet && s_last_charge == BOARD_CHARGE_CHARGING && s_last_charging_mv > 0 &&
             sample.millivolts < kCcLearnCeilingMv && s_last_charging_mv > sample.millivolts + 40) {
             const int delta = std::clamp(s_last_charging_mv - sample.millivolts, kMinChargeDropMv, kMaxChargeDropMv);
             s_charge_drop_mv = (s_charge_drop_mv * 2 + delta) / 3;
@@ -1059,6 +1037,8 @@ uint32_t active_idle_timeout_ms()
     return s_interactive_wake.load() ? kIdleSleepMs : kTimerAutoSleepMs;
 }
 
+QueueHandle_t s_cmds;
+
 /**
  * @brief 电源守护任务：决定什么时候睡。
  *
@@ -1084,12 +1064,15 @@ void power_guard_task(void *)
 
         otaStatus_t status = {};
         otaUpdateGetStatus(&status);
+        const bool ota_busy = ota_phase_busy(status.phase);
         const auto display = s_display_state.load();
         const bool busy = weather_busy() || s_frame_transfer_count.load() > 0 ||
                           display == display_state::starting || display == display_state::busy ||
-                          status.phase != otaIdle || app_storage_transfer_pending() ||
+                          ota_busy || app_storage_transfer_pending() ||
                           s_factory_reset_active.load() || s_storage_maintenance_active.load() ||
-                          app_frame_worker_busy() || usb_disk_busy();
+                          app_frame_worker_busy() || usb_disk_busy() ||
+                          (s_cmds && uxQueueMessagesWaiting(s_cmds) > 0) ||
+                          board_keys_has_pending();
         // 浅睡中可能错过充电边沿，守护任务醒来时用实际电平兜底。
         const bool charging = board_power_charge() != BOARD_CHARGE_IDLE;
         if (charging != s_plugged && s_power_task) xTaskNotify(s_power_task, kPowerNotifyEdge, eSetBits);
@@ -1129,7 +1112,7 @@ void power_guard_task(void *)
 #if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
         // 波形期只释放满频锁，另持禁浅睡锁，避免自动浅睡改变面板控制脚。
         const bool can_slow = awake && !powered && !s_sleep_hold && !board_wifi_active() &&
-                              !board_ble_needs_full_speed() && status.phase == otaIdle &&
+                              !board_ble_needs_full_speed() && !ota_busy &&
                               s_frame_transfer_count.load() == 0;
         const bool standby = can_slow && !busy && keep_ble && standby_mode == 1 &&
                              !board_keys_interacting();
@@ -1158,7 +1141,7 @@ void power_guard_task(void *)
             s_interactive_wake.store(true);
         }
         if (s_sleep_hold || powered || busy || keep_ble || board_keys_interacting() ||
-            board_ble_active() ||
+            board_ble_active() || board_ble_connected() ||
             !gpio_get_level(lumenfolio::board::kKey1) ||
             !gpio_get_level(lumenfolio::board::kKey2) ||
             !gpio_get_level(lumenfolio::board::kKey3)) {
@@ -1190,7 +1173,6 @@ display_cmd cmd_for_key(board_key_t key)
     }
 }
 
-QueueHandle_t s_cmds;
 // 信号可以合并，实际命令始终由两条队列保存，显示任务初始化前投递也有效。
 StaticSemaphore_t s_display_signal_storage;
 SemaphoreHandle_t s_display_signal;
@@ -1250,8 +1232,25 @@ void serial_cmd_task(void *)
             if (strncmp(line, "!weather ", 9) == 0) {
                 const bool saved = weather_provision(line + 9);
                 explicit_bzero(line, sizeof(line));
-                if (saved) weather_ensure_file(playlist_weather());
-                snprintf(out, sizeof(out), "weather provision %s", saved ? "ok" : "failed");
+                bool ensured = false;
+                bool deferred = false;
+                if (saved) {
+                    std::unique_lock<std::mutex> lock(s_storage_mutex, std::try_to_lock);
+                    if (!lock.owns_lock() || s_going_to_sleep.load() ||
+                        app_storage_maintenance_active() || app_factory_reset_in_progress() ||
+                        weather_busy()) {
+                        deferred = true;
+                    } else {
+                        ensured = weather_ensure_file(playlist_weather());
+                    }
+                }
+                if (!saved) {
+                    snprintf(out, sizeof(out), "weather provision failed");
+                } else if (deferred) {
+                    snprintf(out, sizeof(out), "weather provision ok (deferred: busy, will apply on next refresh)");
+                } else {
+                    snprintf(out, sizeof(out), "weather provision ok%s", ensured ? "" : " (snapshot pending)");
+                }
             } else {
                 console_execute(line, out, sizeof(out));
             }
@@ -1578,7 +1577,9 @@ void display_task(void *)
             if (!playlist_due() || s_frame_transfer_count.load() > 0 || weather_busy()) continue;
             otaStatus_t ota = {};
             otaUpdateGetStatus(&ota);
-            if (ota.phase != otaIdle) continue;
+            if (ota_phase_busy(ota.phase)) continue;
+        } else {
+            s_display_activating.store(true);
         }
         if (!external_power()) (void)sample_power_sync();
         // 手动指令和上传优先，只有空闲的显示任务可以启动自动刷新。
@@ -1592,6 +1593,7 @@ void display_task(void *)
             if (woke && !s_going_to_sleep) {
                 led_event_post(LED_EV_TIMEOUT, 0);
             }
+            s_display_activating.store(false);
             app_wake_guard();
             continue;
         }
@@ -1607,6 +1609,7 @@ void display_task(void *)
         s_idle_since_us = esp_timer_get_time();
 
         s_display_state = display_state::busy;
+        s_display_activating.store(false);
         const DisplayKeyLock key_lock;
         // 丢弃从本轮取键到锁定之间到达的翻页边沿，仅保留 KEY3 供下一轮重刷。
         bool keep_aux = false;
@@ -1614,6 +1617,7 @@ void display_task(void *)
             if (key.key == BOARD_KEY_AUX) keep_aux = true;
         }
         if (keep_aux && keys) {
+            s_interactive_wake.store(true);
             const board_key_event_t aux = {BOARD_KEY_AUX};
             xQueueSendToFront(keys, &aux, 0);
             app_wake_display();
@@ -1623,7 +1627,9 @@ void display_task(void *)
             const bool is_weather =
                 lumenfolio::storage::same_name(picked.sd_name, kWeatherFile);
             const esp_err_t err = show_picked_frame(picked, &storage_lock);
-            if (automatic && s_wake.timer && s_frame_transfer_count.load() == 0) {
+            if (automatic && s_wake.timer && !s_interactive_wake.load() && !keep_aux &&
+                (!s_cmds || uxQueueMessagesWaiting(s_cmds) == 0) &&
+                s_frame_transfer_count.load() == 0) {
                 s_idle_since_us = esp_timer_get_time() - int64_t(kTimerAutoSleepMs) * 1000;
             }
             if (err == ESP_OK) {
@@ -1679,6 +1685,9 @@ static esp_err_t post_display(display_cmd cmd, const char *sd_name, uint32_t tra
     if (xQueueSend(s_cmds, &request, 0) != pdTRUE) {
         s_display_submit_count.fetch_sub(1);
         return ESP_ERR_NO_MEM;
+    }
+    if (cmd != display_cmd::refresh || !s_wake.timer) {
+        s_interactive_wake.store(true);
     }
     s_display_submit_count.fetch_sub(1);
     app_wake_display();
@@ -1736,6 +1745,15 @@ bool app_storage_transfer_pending()
     return false;
 }
 
+bool app_display_busy(void)
+{
+    const auto state = s_display_state.load();
+    return state == display_state::starting || state == display_state::busy ||
+           s_display_activating.load() ||
+           s_display_submit_count.load() > 0 || app_storage_transfer_pending() ||
+           (s_cmds != nullptr && uxQueueMessagesWaiting(s_cmds) > 0);
+}
+
 namespace {
 
 bool low_power_screen(int value)
@@ -1781,7 +1799,7 @@ bool storage_idle_locked()
            !s_going_to_sleep.load() && !s_shutdown_latched &&
            power::current() != power::Level::shutdown &&
            display != display_state::starting && display != display_state::busy &&
-           ota.phase == otaIdle && !otaServicePendingVerification() &&
+           !ota_phase_busy(ota.phase) && !otaServicePendingVerification() &&
            !weather_busy() && !app_frame_worker_busy() &&
            s_frame_transfer_count.load() == 0 && s_display_submit_count.load() == 0 &&
            !app_storage_transfer_pending() &&
@@ -1829,7 +1847,7 @@ bool app_frame_precache_allowed()
     if (weather_busy() || usb_disk_busy()) return false;
     otaStatus_t ota = {};
     otaUpdateGetStatus(&ota);
-    if (ota.phase != otaIdle || otaServicePendingVerification()) return false;
+    if (ota_phase_busy(ota.phase) || otaServicePendingVerification()) return false;
     const auto display = s_display_state.load();
     if (display == display_state::starting || display == display_state::busy) return false;
     if (s_factory_reset_active.load() || s_boot_reset_pending.load() ||
@@ -1906,6 +1924,12 @@ namespace {
 bool same_card_id(const board_sd_card_id &left, const board_sd_card_id &right)
 {
     return memcmp(&left, &right, sizeof(left)) == 0;
+}
+
+bool has_valid_card_id(const board_sd_card_id &card)
+{
+    const board_sd_card_id empty = {};
+    return memcmp(&card, &empty, sizeof(card)) != 0;
 }
 
 // 两条重挂路径在同一存储锁下共享上次成功挂载的卡身份。
@@ -1998,8 +2022,10 @@ void storage_hotplug_task(void *)
         wait = pdMS_TO_TICKS(delay_ms + portTICK_PERIOD_MS - 1);
         if (result.event == board_sd_hotplug_event::removed) {
             device_name_on_usb_disk_enter();
-            mounted_card = result.card;
-            has_mounted_card = true;
+            if (has_valid_card_id(result.card)) {
+                mounted_card = result.card;
+                has_mounted_card = true;
+            }
             app_gallery_changed();
             ESP_LOGW(kTag, "SD 卡已意外拔出：%s", esp_err_to_name(result.error));
             (void)led_event_post(LED_EV_ANOMALY, 0);
@@ -2165,7 +2191,7 @@ void app_weather_network_done()
 {
     otaStatus_t ota = {};
     otaUpdateGetStatus(&ota);
-    if (!external_power() && ota.phase == otaIdle && s_frame_transfer_count.load() == 0) {
+    if (!external_power() && !ota_phase_busy(ota.phase) && s_frame_transfer_count.load() == 0) {
         board_wifi_release_weather();
     }
 }

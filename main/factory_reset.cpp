@@ -14,6 +14,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs.h"
+#include "nvs_util.h"
 #include "ota_service.h"
 #include "ota_update.h"
 #include "playlist.h"
@@ -214,8 +215,8 @@ esp_err_t read_entry_value(nvs_handle_t handle, const nvs_entry_info_t &info, Ba
 
 esp_err_t capture_namespace(Backup &backup, const char *namespace_name, bool preserve_power_screen)
 {
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(namespace_name, NVS_READONLY, &handle);
+    lumenfolio::nvs::NvsHandle handle;
+    esp_err_t err = handle.open(namespace_name, NVS_READONLY);
     if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
     if (err != ESP_OK) return err;
 
@@ -238,7 +239,6 @@ esp_err_t capture_namespace(Backup &backup, const char *namespace_name, bool pre
     }
     if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
     nvs_release_iterator(iterator);
-    nvs_close(handle);
     return err;
 }
 
@@ -324,22 +324,21 @@ esp_err_t erase_key_if_present(nvs_handle_t handle, const char *key)
 
 esp_err_t erase_known_keys(const char *namespace_name, const char *const *keys, size_t count)
 {
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(namespace_name, NVS_READWRITE, &handle);
+    lumenfolio::nvs::NvsHandle handle;
+    esp_err_t err = handle.open(namespace_name, NVS_READWRITE);
     if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
     if (err != ESP_OK) return err;
     for (size_t index = 0; err == ESP_OK && index < count; ++index) {
         err = erase_key_if_present(handle, keys[index]);
     }
     if (err == ESP_OK) err = nvs_commit(handle);
-    nvs_close(handle);
     return err;
 }
 
 esp_err_t erase_power_restore_state(bool preserve_power_screen)
 {
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(kPowerNamespace, NVS_READWRITE, &handle);
+    lumenfolio::nvs::NvsHandle handle;
+    esp_err_t err = handle.open(kPowerNamespace, NVS_READWRITE);
     if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
     if (err != ESP_OK) return err;
     err = erase_key_if_present(handle, "frame_v1");
@@ -347,14 +346,13 @@ esp_err_t erase_power_restore_state(bool preserve_power_screen)
     if (err == ESP_OK) err = erase_key_if_present(handle, "charge_hint");
     if (err == ESP_OK && !preserve_power_screen) err = erase_key_if_present(handle, "shut_scr");
     if (err == ESP_OK) err = nvs_commit(handle);
-    nvs_close(handle);
     return err;
 }
 
 esp_err_t erase_matching_namespace(const char *namespace_name, bool preserve_power_screen)
 {
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(namespace_name, NVS_READWRITE, &handle);
+    lumenfolio::nvs::NvsHandle handle;
+    esp_err_t err = handle.open(namespace_name, NVS_READWRITE);
     if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
     if (err != ESP_OK) return err;
 
@@ -381,7 +379,6 @@ esp_err_t erase_matching_namespace(const char *namespace_name, bool preserve_pow
         err = erase_key_if_present(handle, keys[index]);
     }
     if (err == ESP_OK) err = nvs_commit(handle);
-    nvs_close(handle);
     return err;
 }
 
@@ -398,8 +395,8 @@ esp_err_t erase_user_settings(bool preserve_power_screen)
 
 esp_err_t restore_entries(const Backup &backup, const char *namespace_name)
 {
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(namespace_name, NVS_READWRITE, &handle);
+    lumenfolio::nvs::NvsHandle handle;
+    esp_err_t err = handle.open(namespace_name, NVS_READWRITE);
     if (err != ESP_OK) return err;
     for (size_t index = 0; err == ESP_OK && index < backup.count; ++index) {
         const auto &entry = backup.entries[index];
@@ -408,7 +405,6 @@ esp_err_t restore_entries(const Backup &backup, const char *namespace_name)
         }
     }
     if (err == ESP_OK) err = nvs_commit(handle);
-    nvs_close(handle);
     return err;
 }
 
@@ -426,14 +422,9 @@ esp_err_t read_pending_marker(bool &pending, MarkerState &state, board_sd_card_i
 
 esp_err_t write_pending_marker(const board_sd_card_id &card)
 {
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(kMarkerNamespace, NVS_READWRITE, &handle);
-    if (err != ESP_OK) return err;
     uint8_t bytes[kResetMarkerBytes] = {};
     reset_marker_encode(card, bytes);
-    err = nvs_set_blob(handle, kMarkerKey, bytes, sizeof(bytes));
-    if (err == ESP_OK) err = nvs_commit(handle);
-    nvs_close(handle);
+    esp_err_t err = lumenfolio::nvs::write_blob(kMarkerNamespace, kMarkerKey, bytes, sizeof(bytes));
     if (err == ESP_OK) {
         bool pending = false;
         MarkerState state = MarkerState::none;
@@ -449,13 +440,12 @@ esp_err_t write_pending_marker(const board_sd_card_id &card)
 
 esp_err_t clear_failed_pending_marker()
 {
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(kMarkerNamespace, NVS_READWRITE, &handle);
+    lumenfolio::nvs::NvsHandle handle;
+    esp_err_t err = handle.open(kMarkerNamespace, NVS_READWRITE);
     if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
     if (err != ESP_OK) return err;
     err = erase_key_if_present(handle, kMarkerKey);
     if (err == ESP_OK) err = nvs_commit(handle);
-    nvs_close(handle);
     return err;
 }
 
@@ -464,8 +454,8 @@ esp_err_t read_pending_marker(bool &pending, MarkerState &state, board_sd_card_i
     pending = false;
     state = MarkerState::none;
     memset(&card, 0, sizeof(card));
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(kMarkerNamespace, NVS_READONLY, &handle);
+    lumenfolio::nvs::NvsHandle handle;
+    esp_err_t err = handle.open(kMarkerNamespace, NVS_READONLY);
     if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
     if (err != ESP_OK) return err;
 
@@ -484,19 +474,16 @@ esp_err_t read_pending_marker(bool &pending, MarkerState &state, board_sd_card_i
         } else {
             state = MarkerState::invalid;
         }
-        nvs_close(handle);
         return err == ESP_OK ? ESP_OK : err;
     }
     if (err != ESP_ERR_NVS_NOT_FOUND) {
         pending = true;
         state = MarkerState::invalid;
-        nvs_close(handle);
         return err == ESP_ERR_NVS_TYPE_MISMATCH ? ESP_OK : err;
     }
 
     uint8_t legacy = 0;
     err = nvs_get_u8(handle, kLegacyMarkerKey, &legacy);
-    nvs_close(handle);
     if (err == ESP_OK && legacy != 0) {
         pending = true;
         state = MarkerState::legacy;
@@ -518,13 +505,12 @@ esp_err_t clear_pending_marker(const board_sd_card_id &card)
         return ESP_ERR_NOT_ALLOWED;
     }
 
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(kMarkerNamespace, NVS_READWRITE, &handle);
+    lumenfolio::nvs::NvsHandle handle;
+    esp_err_t err = handle.open(kMarkerNamespace, NVS_READWRITE);
     if (err != ESP_OK) return err;
     err = erase_key_if_present(handle, kMarkerKey);
     if (err == ESP_OK) err = erase_key_if_present(handle, kLegacyMarkerKey);
     if (err == ESP_OK) err = nvs_commit(handle);
-    nvs_close(handle);
     return err;
 }
 
@@ -593,34 +579,25 @@ esp_err_t read_screen_marker(uint8_t &attempts, ScreenMarkerState &state)
 {
     attempts = 0;
     state = ScreenMarkerState::absent;
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(kMarkerNamespace, NVS_READONLY, &handle);
+    lumenfolio::nvs::NvsHandle handle;
+    esp_err_t err = handle.open(kMarkerNamespace, NVS_READONLY);
     if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
     if (err != ESP_OK) return err;
 
     size_t size = 0;
     err = nvs_get_blob(handle, kScreenMarkerKey, nullptr, &size);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        nvs_close(handle);
-        return ESP_OK;
-    }
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
     if (err == ESP_ERR_NVS_TYPE_MISMATCH) {
         state = ScreenMarkerState::invalid;
-        nvs_close(handle);
         return ESP_OK;
     }
-    if (err != ESP_OK) {
-        nvs_close(handle);
-        return err;
-    }
+    if (err != ESP_OK) return err;
     if (size != kScreenMarkerBytes) {
         state = ScreenMarkerState::invalid;
-        nvs_close(handle);
         return ESP_OK;
     }
     uint8_t bytes[kScreenMarkerBytes] = {};
     err = nvs_get_blob(handle, kScreenMarkerKey, bytes, &size);
-    nvs_close(handle);
     if (err != ESP_OK) return err;
     if (size != sizeof(bytes) || !decode_screen_marker(bytes, size, attempts)) {
         state = ScreenMarkerState::invalid;
@@ -632,26 +609,20 @@ esp_err_t read_screen_marker(uint8_t &attempts, ScreenMarkerState &state)
 
 esp_err_t clear_screen_marker()
 {
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(kMarkerNamespace, NVS_READWRITE, &handle);
+    lumenfolio::nvs::NvsHandle handle;
+    esp_err_t err = handle.open(kMarkerNamespace, NVS_READWRITE);
     if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
     if (err != ESP_OK) return err;
     err = erase_key_if_present(handle, kScreenMarkerKey);
     if (err == ESP_OK) err = nvs_commit(handle);
-    nvs_close(handle);
     return err;
 }
 
 esp_err_t write_screen_marker(uint8_t attempts)
 {
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(kMarkerNamespace, NVS_READWRITE, &handle);
-    if (err != ESP_OK) return err;
     uint8_t bytes[kScreenMarkerBytes] = {};
     encode_screen_marker(attempts, bytes);
-    err = nvs_set_blob(handle, kScreenMarkerKey, bytes, sizeof(bytes));
-    if (err == ESP_OK) err = nvs_commit(handle);
-    nvs_close(handle);
+    esp_err_t err = lumenfolio::nvs::write_blob(kMarkerNamespace, kScreenMarkerKey, bytes, sizeof(bytes));
     if (err != ESP_OK) return err;
 
     uint8_t stored_attempts = 0;
@@ -846,7 +817,7 @@ esp_err_t handle_factory_reset(httpd_req_t *request)
 
     otaStatus_t ota = {};
     otaUpdateGetStatus(&ota);
-    if (ota.phase != otaIdle || otaServicePendingVerification()) {
+    if (ota_phase_busy(ota.phase) || otaServicePendingVerification()) {
         return send_json(request, "409 Conflict", "busy", "固件升级期间不能恢复出厂设置");
     }
     if (app_frame_worker_busy()) {
@@ -900,25 +871,23 @@ esp_err_t handle_factory_reset(httpd_req_t *request)
 
 uint32_t factory_reset_epoch()
 {
-    nvs_handle_t handle;
+    lumenfolio::nvs::NvsHandle handle;
     uint32_t epoch = 0;
-    if (nvs_open(kPowerNamespace, NVS_READONLY, &handle) == ESP_OK) {
+    if (handle.open(kPowerNamespace, NVS_READONLY) == ESP_OK) {
         (void)nvs_get_u32(handle, "reset_epoch", &epoch);
-        nvs_close(handle);
     }
     return epoch;
 }
 
 void factory_reset_bump_epoch()
 {
-    nvs_handle_t handle;
-    if (nvs_open(kPowerNamespace, NVS_READWRITE, &handle) != ESP_OK) return;
+    lumenfolio::nvs::NvsHandle handle;
+    if (handle.open(kPowerNamespace, NVS_READWRITE) != ESP_OK) return;
     uint32_t epoch = 0;
     (void)nvs_get_u32(handle, "reset_epoch", &epoch);
     if (nvs_set_u32(handle, "reset_epoch", epoch + 1) == ESP_OK) {
         (void)nvs_commit(handle);
     }
-    nvs_close(handle);
 }
 
 bool factory_reset_resume_pending(bool preserve_power_screen)

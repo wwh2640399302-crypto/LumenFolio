@@ -15,9 +15,22 @@
 static const char *TAG = "epd709_comm";
 
 #define SPI_MAX_BUFFER_SIZE  EPD_SPI_CHUNK_SIZE
+#define EPD_SPI_TX_TIMEOUT_MS  5000
 
 static spi_device_handle_t spi;
 static uint8_t *s_chunk;
+static spi_transaction_ext_t s_dma_trans;
+static bool s_spi_faulted;
+
+static void fault_and_reset_spi(void)
+{
+    /* 超时后 DMA 描述符可能仍被驱动引用；先置故障态避免后续覆盖或复入，仅在移除成功时释放总线。 */
+    s_spi_faulted = true;
+    if (spi != NULL && spi_bus_remove_device(spi) == ESP_OK) {
+        spi = NULL;
+        (void)spi_bus_free(EPD_SPI_HOST);
+    }
+}
 
 static void gpio_float(uint64_t pin_mask)
 {
@@ -130,6 +143,17 @@ void diagnoseBusyPin(void)
 
 uint8_t initialSpi(void)
 {
+    if (s_spi_faulted) {
+        if (spi != NULL) {
+            if (spi_bus_remove_device(spi) != ESP_OK) {
+                ESP_LOGE(TAG, "SPI previous DMA still pending; cannot reinitialize");
+                return ERROR;
+            }
+            spi = NULL;
+            (void)spi_bus_free(EPD_SPI_HOST);
+        }
+        s_spi_faulted = false;
+    }
     if (s_chunk == NULL) {
         s_chunk = heap_caps_aligned_alloc(32, SPI_MAX_BUFFER_SIZE, MALLOC_CAP_DMA);
         if (s_chunk == NULL) {
@@ -166,6 +190,7 @@ uint8_t initialSpi(void)
     err = spi_bus_add_device(EPD_SPI_HOST, &dev, &spi);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "spi_bus_add_device: %s", esp_err_to_name(err));
+        (void)spi_bus_free(EPD_SPI_HOST);
         return ERROR;
     }
 
@@ -178,19 +203,40 @@ static uint8_t spi_tx(const uint8_t *data, unsigned int length)
     if (length == 0) {
         return DONE;
     }
+    if (s_spi_faulted || spi == NULL) {
+        ESP_LOGE(TAG, "SPI tx aborted: bus faulted or uninitialized");
+        return ERROR;
+    }
     gpio_set_level(PIN_EPD_DC, GPIO_HIGH);
-    spi_transaction_ext_t trans = {
-        .base = {
-            .length = length * 8,
-            .tx_buffer = data,
-            .flags = SPI_TRANS_VARIABLE_CMD,
-        },
-        .command_bits = 0,
-    };
-    /* 小包寄存器参数继续轮询以省去任务切换；大块像素数据走中断式 DMA，刷屏期间释放 CPU 给灯语与网络。 */
-    esp_err_t err = (length > 64)
-        ? spi_device_transmit(spi, &trans.base)
-        : spi_device_polling_transmit(spi, &trans.base);
+    /* 小包寄存器参数继续轮询以省去任务切换；大块像素数据走静态描述符 + 带超时的中断式 DMA，刷屏期间释放 CPU 给灯语与网络。 */
+    esp_err_t err;
+    if (length > 64) {
+        memset(&s_dma_trans, 0, sizeof(s_dma_trans));
+        s_dma_trans.base.length = length * 8;
+        s_dma_trans.base.tx_buffer = data;
+        s_dma_trans.base.flags = SPI_TRANS_VARIABLE_CMD;
+        s_dma_trans.command_bits = 0;
+        err = spi_device_queue_trans(spi, &s_dma_trans.base, pdMS_TO_TICKS(EPD_SPI_TX_TIMEOUT_MS));
+        if (err == ESP_OK) {
+            spi_transaction_t *done = NULL;
+            err = spi_device_get_trans_result(spi, &done, pdMS_TO_TICKS(EPD_SPI_TX_TIMEOUT_MS));
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "SPI dma wait failed: %s; resetting bus", esp_err_to_name(err));
+                fault_and_reset_spi();
+                return ERROR;
+            }
+        }
+    } else {
+        spi_transaction_ext_t trans = {
+            .base = {
+                .length = length * 8,
+                .tx_buffer = data,
+                .flags = SPI_TRANS_VARIABLE_CMD,
+            },
+            .command_bits = 0,
+        };
+        err = spi_device_polling_transmit(spi, &trans.base);
+    }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "SPI tx: %s", esp_err_to_name(err));
         return ERROR;
@@ -200,6 +246,10 @@ static uint8_t spi_tx(const uint8_t *data, unsigned int length)
 
 uint8_t spiTransmitCommand(uint8_t commandBuf)
 {
+    if (s_spi_faulted || spi == NULL) {
+        ESP_LOGE(TAG, "SPI cmd aborted: bus faulted or uninitialized");
+        return ERROR;
+    }
     gpio_set_level(PIN_EPD_DC, GPIO_LOW);
     spi_transaction_t trans = {
         .cmd = commandBuf,
@@ -256,6 +306,10 @@ uint8_t spiReceiveData(uint8_t *dataBuffer, unsigned int dataLength)
 {
     if (dataBuffer == NULL || dataLength == 0) {
         return DONE;
+    }
+    if (s_spi_faulted || spi == NULL) {
+        ESP_LOGE(TAG, "SPI rx aborted: bus faulted or uninitialized");
+        return ERROR;
     }
     gpio_set_level(PIN_EPD_DC, GPIO_HIGH);
     spi_transaction_ext_t trans = {

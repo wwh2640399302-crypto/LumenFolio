@@ -12,6 +12,7 @@
 
 #include "esp_attr.h"
 #include "nvs.h"
+#include "nvs_util.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -37,6 +38,8 @@ constexpr uint32_t kWindowMs = 60000;
 constexpr uint32_t kResumeMarker = 0x4c46424c;
 constexpr uint16_t kPreferredMtu = 517;
 constexpr size_t kAttributeMax = 512;
+constexpr size_t kWriteBufMax = std::max<size_t>(kAttributeMax, kPreferredMtu - 3);
+constexpr int64_t kIdleConnTimeoutUs = 10LL * 60 * 1000000;
 constexpr long kSocketTimeoutUs = 200000;
 constexpr int64_t kMaxSendWindowUs = 1500000;
 constexpr char kOtaUpload[] = "POST /ota ";
@@ -75,6 +78,7 @@ RTC_NOINIT_ATTR uint32_t s_resume_marker;
 // 除初始化外，以下状态由 NimBLE 任务独占。每条 GATT 链路同一时刻只拥有一个本地连接。
 ble_npl_event s_open_event;
 ble_npl_event s_refresh_event;
+ble_npl_event s_disconnect_idle_event;
 ble_npl_callout s_window_timer;
 ble_npl_callout s_adv_timer;
 unsigned s_adv_failures = 0;
@@ -82,6 +86,8 @@ int64_t s_window_until_us;
 bool s_synced;
 uint8_t s_addr_type;
 uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
+std::atomic<bool> s_connected{false};
+std::atomic<int64_t> s_last_att_us{0};
 std::atomic<bool> s_encrypted{false};
 bool s_announced = false;
 int s_socket = -1;
@@ -111,10 +117,10 @@ uint8_t *ensure_burst_buf()
 void keep_awake()
 {
     const int64_t now = esp_timer_get_time();
+    s_last_att_us.store(now);
     s_awake_until_s.store(static_cast<uint32_t>(now / 1000000) + kWindowMs / 1000 + 1);
     const uint32_t ms = static_cast<uint32_t>(now / 1000);
-    const bool protect = lumenfolio::power::current() == lumenfolio::power::Level::protect;
-    const uint32_t previous = s_fast_until_ms.exchange(ms + (protect ? 4000 : 4000));
+    const uint32_t previous = s_fast_until_ms.exchange(ms + 4000);
     if (static_cast<int32_t>(previous - ms) <= 0) {
         app_wake_guard();
     }
@@ -214,9 +220,10 @@ int write_request(uint16_t conn, uint16_t, ble_gatt_access_ctxt *context, void *
     if (s_stopping || conn != s_conn || context->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
         return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
     }
-    uint8_t data[kAttributeMax];
+    uint8_t data[kWriteBufMax];
     uint16_t size = 0;
     if (ble_hs_mbuf_to_flat(context->om, data, sizeof(data), &size) != 0 || size == 0) {
+        if (s_burst_bytes > 0 || s_burst_seq > 0) s_burst_tainted = true;
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     }
     keep_awake();
@@ -242,7 +249,8 @@ int write_request(uint16_t conn, uint16_t, ble_gatt_access_ctxt *context, void *
         }
         const uint8_t seq = data[1];
         const size_t chunk_len = size - 2;
-        if (!s_burst_tainted && seq == s_burst_seq && s_burst_bytes + chunk_len <= kBurstCap) {
+        if (!s_burst_tainted && seq == s_burst_seq && s_burst_seq < UINT8_MAX &&
+            s_burst_bytes + chunk_len <= kBurstCap) {
             memcpy(buf + s_burst_bytes, data + 2, chunk_len);
             s_burst_bytes += chunk_len;
             ++s_burst_seq;
@@ -426,6 +434,7 @@ int on_gap_event(ble_gap_event *event, void *)
             s_announced = false;
             s_encrypted.store(false);
             s_conn = event->connect.conn_handle;
+            s_connected.store(true);
             keep_awake();
             app_sample_power_now();
             // 手机端会自行发起连接参数更新。这里再请求一次会让两条 update
@@ -469,6 +478,7 @@ int on_gap_event(ble_gap_event *event, void *)
     case BLE_GAP_EVENT_DISCONNECT: {
         ESP_LOGI(kTag, "BLE 断开，reason=%d", event->disconnect.reason);
         close_socket();
+        s_connected.store(false);
         s_encrypted.store(false);
         s_conn = BLE_HS_CONN_HANDLE_NONE;
         s_adv_failures = 0;
@@ -489,6 +499,7 @@ void on_reset(int reason)
     s_subscribed = false;
     s_announced = false;
     s_adv_failures = 0;
+    s_connected.store(false);
     s_encrypted.store(false);
     s_conn = BLE_HS_CONN_HANDLE_NONE;
     close_socket();
@@ -499,14 +510,13 @@ void on_reset(int reason)
 void update_service_schema()
 {
     constexpr uint8_t schema = 2;
-    nvs_handle_t handle;
-    if (nvs_open("ble_schema", NVS_READWRITE, &handle) != ESP_OK) return;
+    lumenfolio::nvs::NvsHandle handle;
+    if (handle.open("ble_schema", NVS_READWRITE) != ESP_OK) return;
     uint8_t saved = 0;
     if (nvs_get_u8(handle, "version", &saved) != ESP_OK || saved != schema) {
         ble_svc_gatt_changed(1, UINT16_MAX);
         if (nvs_set_u8(handle, "version", schema) == ESP_OK) (void)nvs_commit(handle);
     }
-    nvs_close(handle);
 }
 
 void on_sync()
@@ -544,6 +554,15 @@ void open_window(ble_npl_event *)
     keep_awake();
     ble_npl_callout_reset(&s_window_timer, ble_npl_time_ms_to_ticks32(kWindowMs));
     update_advertising();
+}
+
+void disconnect_idle(ble_npl_event *)
+{
+    if (s_stopping || s_conn == BLE_HS_CONN_HANDLE_NONE) return;
+    if (esp_timer_get_time() - s_last_att_us.load() >= kIdleConnTimeoutUs) {
+        ESP_LOGW(kTag, "BLE 连接空闲超时，主动断开以允许深睡");
+        (void)ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
+    }
 }
 
 void refresh_advertising(ble_npl_event *)
@@ -596,6 +615,7 @@ bool start_host()
     ble_npl_event_init(&s_open_event, open_window, nullptr);
     ble_npl_event_init(&s_status_event, notify_status, nullptr);
     ble_npl_event_init(&s_refresh_event, refresh_advertising, nullptr);
+    ble_npl_event_init(&s_disconnect_idle_event, disconnect_idle, nullptr);
     ble_npl_callout_init(&s_adv_timer, nimble_port_get_dflt_eventq(), refresh_advertising, nullptr);
     ble_npl_callout_init(&s_window_timer, nimble_port_get_dflt_eventq(), expire_window, nullptr);
     nimble_port_freertos_init(run_host);
@@ -635,6 +655,21 @@ bool board_ble_encrypted()
     return s_encrypted.load();
 }
 
+bool board_ble_connected()
+{
+    if (!s_connected.load()) return false;
+    if (esp_timer_get_time() - s_last_att_us.load() >= kIdleConnTimeoutUs) {
+        std::unique_lock lock(s_init_mutex, std::try_to_lock);
+        if (lock && s_started && !s_stopping) {
+            if (auto *queue = nimble_port_get_dflt_eventq()) {
+                ble_npl_eventq_put(queue, &s_disconnect_idle_event);
+            }
+        }
+        return false;
+    }
+    return true;
+}
+
 bool board_ble_active()
 {
     const uint32_t until = s_awake_until_s.load();
@@ -645,6 +680,7 @@ void board_ble_suspend()
 {
     std::lock_guard lock(s_init_mutex);
     s_stopping = true;
+    s_connected.store(false);
     if (!s_started) return;
 
     if (nimble_port_stop() == 0) {

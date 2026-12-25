@@ -19,6 +19,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "miniz.h"
 #include "ota_service.h"
@@ -41,6 +42,40 @@ struct BrowseBuffers {
 };
 BrowseBuffers *s_browse = nullptr;
 std::atomic<int> s_thumb_outstanding{0};
+StaticSemaphore_t s_frame_work_storage;
+SemaphoreHandle_t s_frame_work_sem = nullptr;
+std::mutex s_frame_work_init_lock;
+
+/** @brief 串行化上传、在线缩略图与后台预缓存的大块 PSRAM 工作区，避免叠加超 8 MB。 */
+class FrameWorkGuard {
+public:
+    bool acquire(TickType_t timeout_ticks)
+    {
+        if (s_frame_work_sem == nullptr) {
+            std::lock_guard lock(s_frame_work_init_lock);
+            if (s_frame_work_sem == nullptr) {
+                s_frame_work_sem = xSemaphoreCreateMutexStatic(&s_frame_work_storage);
+            }
+        }
+        if (s_frame_work_sem != nullptr &&
+            xSemaphoreTake(s_frame_work_sem, timeout_ticks) == pdTRUE) {
+            held_ = true;
+            return true;
+        }
+        return false;
+    }
+    void release()
+    {
+        if (held_) {
+            xSemaphoreGive(s_frame_work_sem);
+            held_ = false;
+        }
+    }
+    ~FrameWorkGuard() { release(); }
+
+private:
+    bool held_ = false;
+};
 
 /** @brief 在一次有效的画面浏览请求中暂停自动深睡，所有返回路径都会恢复空闲计时。 */
 class FrameTransfer {
@@ -517,17 +552,27 @@ esp_err_t read_uploaded_frame(void *context, size_t offset, uint8_t *data, size_
 esp_err_t save_sd_upload(httpd_req_t *request, const char *name, const uint8_t *prefetched, size_t prefetched_bytes,
                          const epd_frame_info_t &info, size_t bytes)
 {
-    const size_t scratch = info.compressed ? 2 * EPD_FRAME_PIXEL_BYTES : 0;
-    auto *frame = static_cast<uint8_t *>(heap_caps_malloc(bytes + scratch,
-                                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    // 收包阶段仅分配原始帧负载，避免低速 BLE/Wi-Fi 收包期间长期独占 FrameWorkGuard。
+    auto *frame = static_cast<uint8_t *>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (frame == nullptr) return ESP_ERR_NO_MEM;
     memcpy(frame, prefetched, prefetched_bytes);
     esp_err_t err = receive_exact(request, frame + prefetched_bytes, bytes - prefetched_bytes, true);
     if (err == ESP_OK) {
         uint8_t *pixels = frame + info.header_bytes;
-        err = ESP_OK;
+        uint8_t *decode_buf = nullptr;
+        FrameWorkGuard work;
         if (info.compressed) {
-            pixels = frame + bytes;
+            if (!work.acquire(pdMS_TO_TICKS(5000))) {
+                free(frame);
+                return ESP_ERR_NO_MEM;
+            }
+            decode_buf = static_cast<uint8_t *>(
+                heap_caps_malloc(2 * EPD_FRAME_PIXEL_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            if (decode_buf == nullptr) {
+                free(frame);
+                return ESP_ERR_NO_MEM;
+            }
+            pixels = decode_buf;
             err = epd_frame_decode(read_uploaded_frame, frame, info.frame_bytes, pixels,
                                    pixels + EPD_FRAME_PIXEL_BYTES);
         }
@@ -540,6 +585,11 @@ esp_err_t save_sd_upload(httpd_req_t *request, const char *name, const uint8_t *
                 }
             }
         }
+        if (decode_buf != nullptr) {
+            heap_caps_free(decode_buf);
+            decode_buf = nullptr;
+        }
+        work.release();
         if (err == ESP_OK) {
             const bool widget = bytes > info.frame_bytes && !board_sd_can_embed_thumb(name);
             if (widget) {
@@ -1198,6 +1248,9 @@ esp_err_t handle_frame_download(httpd_req_t *request)
     }
     const FrameTransfer transfer;
     if (app_storage_maintenance_active()) return send_maintenance_busy(request);
+    if (app_display_busy()) {
+        return send_text(request, "409 Conflict", "相框正在刷新画面，请稍后重试\n");
+    }
     if (!playlist_frame_manageable(id)) {
         return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在或仍是空模板");
     }
@@ -1284,6 +1337,12 @@ void send_thumbnail(const thumbnail_request &job)
         }
     }
 
+    FrameWorkGuard work;
+    if (!work.acquire(pdMS_TO_TICKS(1500))) {
+        httpd_resp_set_status(job.http, "503 Service Unavailable");
+        httpd_resp_sendstr(job.http, "缩略图工作区正忙，请稍后重试\n");
+        return;
+    }
     auto *pixels = static_cast<uint8_t *>(heap_caps_malloc(2 * EPD_FRAME_PIXEL_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (pixels == nullptr) {
         httpd_resp_set_status(job.http, "503 Service Unavailable");
@@ -1291,7 +1350,8 @@ void send_thumbnail(const thumbnail_request &job)
         return;
     }
     uint8_t *scratch = pixels + EPD_FRAME_PIXEL_BYTES;
-    const esp_err_t err = board_sd_decode_frame(job.id, pixels, scratch);
+    board_sd_frame_stamp stamp = {};
+    const esp_err_t err = board_sd_decode_frame(job.id, pixels, scratch, &stamp);
     const int64_t t1 = esp_timer_get_time();
 
     size_t bytes = (EPD_FRAME_WIDTH / job.scale) * (EPD_FRAME_HEIGHT / job.scale) * 2;
@@ -1307,33 +1367,46 @@ void send_thumbnail(const thumbnail_request &job)
         }
     }
     const int64_t t2 = esp_timer_get_time();
-    // 解压完成后压缩输入已用完，将工作区复用为缩略图响应。
-    if (err == ESP_ERR_NO_MEM) {
-        httpd_resp_set_status(job.http, "503 Service Unavailable");
-        httpd_resp_sendstr(job.http, "缩略图工作区不足\n");
-    } else if (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_ARG) {
-        httpd_resp_send_err(job.http, HTTPD_404_NOT_FOUND, "画面不存在");
-    } else if (!built) {
-        httpd_resp_send_err(job.http, HTTPD_500_INTERNAL_SERVER_ERROR, "无法生成缩略图");
-    } else {
-        httpd_resp_set_type(job.http, "application/octet-stream");
-        httpd_resp_set_hdr(job.http, "Cache-Control", "no-store");
-        const esp_err_t send_err = httpd_resp_send(job.http, reinterpret_cast<const char *>(scratch), bytes);
-        const int64_t t3 = esp_timer_get_time();
-        if (send_err != ESP_OK) {
-            ESP_LOGW("thumb", "%s 发送失败(%s) bytes=%zu heap=%u", job.id, esp_err_to_name(send_err), bytes,
-                     static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
-            httpd_sess_trigger_close(job.http->handle, httpd_req_to_sockfd(job.http));
+    // 解压完成后压缩输入已用完，将工作区复用为缩略图响应并在网络发送前缩容释放锁。
+    if (err != ESP_OK || !built) {
+        heap_caps_free(pixels);
+        work.release();
+        if (err == ESP_ERR_NO_MEM) {
+            httpd_resp_set_status(job.http, "503 Service Unavailable");
+            httpd_resp_sendstr(job.http, "缩略图工作区不足\n");
+        } else if (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_ARG) {
+            httpd_resp_send_err(job.http, HTTPD_404_NOT_FOUND, "画面不存在");
         } else {
-            ESP_LOGI("thumb", "%s fmt=%u hit=0 bytes=%zu decode=%lldms pack=%lldms send=%lldms heap=%u",
-                     job.id, static_cast<unsigned>(job.format), bytes, static_cast<long long>((t1 - t0) / 1000),
-                     static_cast<long long>((t2 - t1) / 1000), static_cast<long long>((t3 - t2) / 1000),
-                     static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
-            if (job.scale == 2 && job.format == thumb_format::lth2 &&
-                bytes >= kBoardSdThumbHeaderBytes + 6 && memcmp(scratch, "LTH2", 4) == 0 &&
-                board_sd_can_embed_thumb(job.id)) {
-                board_sd_append_thumb(job.id, scratch, bytes);
-            }
+            httpd_resp_send_err(job.http, HTTPD_500_INTERNAL_SERVER_ERROR, "无法生成缩略图");
+        }
+        return;
+    }
+
+    memmove(pixels, scratch, bytes);
+    if (bytes > 0) {
+        auto *shrunk = static_cast<uint8_t *>(
+            heap_caps_realloc(pixels, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (shrunk != nullptr) pixels = shrunk;
+    }
+    work.release();
+
+    httpd_resp_set_type(job.http, "application/octet-stream");
+    httpd_resp_set_hdr(job.http, "Cache-Control", "no-store");
+    const esp_err_t send_err = httpd_resp_send(job.http, reinterpret_cast<const char *>(pixels), bytes);
+    const int64_t t3 = esp_timer_get_time();
+    if (send_err != ESP_OK) {
+        ESP_LOGW("thumb", "%s 发送失败(%s) bytes=%zu heap=%u", job.id, esp_err_to_name(send_err), bytes,
+                 static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+        httpd_sess_trigger_close(job.http->handle, httpd_req_to_sockfd(job.http));
+    } else {
+        ESP_LOGI("thumb", "%s fmt=%u hit=0 bytes=%zu decode=%lldms pack=%lldms send=%lldms heap=%u",
+                 job.id, static_cast<unsigned>(job.format), bytes, static_cast<long long>((t1 - t0) / 1000),
+                 static_cast<long long>((t2 - t1) / 1000), static_cast<long long>((t3 - t2) / 1000),
+                 static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+        if (job.scale == 2 && job.format == thumb_format::lth2 &&
+            bytes >= kBoardSdThumbHeaderBytes + 6 && memcmp(pixels, "LTH2", 4) == 0 &&
+            board_sd_can_embed_thumb(job.id)) {
+            (void)board_sd_append_thumb(job.id, pixels, bytes, &stamp);
         }
     }
     heap_caps_free(pixels);
@@ -1343,6 +1416,10 @@ void send_thumbnail(const thumbnail_request &job)
 bool build_and_store_thumbnail(const char *name)
 {
     if (!board_sd_can_embed_thumb(name) || !playlist_frame_manageable(name)) return false;
+    if (!app_frame_precache_allowed() || s_thumb_outstanding.load() > 0) return false;
+    FrameWorkGuard work;
+    if (!work.acquire(0)) return false;
+
     auto *cached = static_cast<uint8_t *>(
         heap_caps_malloc(kBoardSdThumbMaxBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (cached == nullptr) return false;
@@ -1351,20 +1428,18 @@ bool build_and_store_thumbnail(const char *name)
     heap_caps_free(cached);
     if (hit) return true;
 
+    if (!app_frame_precache_allowed() || s_thumb_outstanding.load() > 0) return false;
     auto *pixels = static_cast<uint8_t *>(
         heap_caps_malloc(2 * EPD_FRAME_PIXEL_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (pixels == nullptr) return false;
-    if (!app_frame_precache_allowed() || s_thumb_outstanding.load() > 0) {
-        heap_caps_free(pixels);
-        return false;
-    }
     uint8_t *scratch = pixels + EPD_FRAME_PIXEL_BYTES;
-    const esp_err_t err = board_sd_decode_frame(name, pixels, scratch);
+    board_sd_frame_stamp stamp = {};
+    const esp_err_t err = board_sd_decode_frame(name, pixels, scratch, &stamp);
     size_t bytes = (EPD_FRAME_WIDTH / 2) * (EPD_FRAME_HEIGHT / 2) * 2;
     const bool built = err == ESP_OK && app_frame_precache_allowed() &&
                        s_thumb_outstanding.load() == 0 && make_thumbnail_lth2(pixels, scratch, &bytes);
     if (built && app_frame_precache_allowed() && s_thumb_outstanding.load() == 0) {
-        (void)board_sd_append_thumb(name, scratch, bytes);
+        (void)board_sd_append_thumb(name, scratch, bytes, &stamp);
     }
     heap_caps_free(pixels);
     return built;
@@ -1372,21 +1447,27 @@ bool build_and_store_thumbnail(const char *name)
 
 void thumbnail_precache_task(void *)
 {
+    struct PrecacheActiveGuard {
+        PrecacheActiveGuard() { s_thumb_precache_active.store(true); }
+        ~PrecacheActiveGuard() { s_thumb_precache_active.store(false); }
+    };
     static board_sd_frame_names names;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        if (app_frame_precache_allowed()) {
-            int count = 0;
-            if (playlist_browse_frames(names, count) == ESP_OK) {
-                for (int index = 0; index < count; ++index) {
-                    if (!app_frame_precache_allowed() || s_thumb_outstanding.load() > 0) break;
-                    if (!board_sd_can_embed_thumb(names[index])) continue;
-                    s_thumb_precache_active.store(true);
-                    (void)build_and_store_thumbnail(names[index]);
-                    s_thumb_precache_active.store(false);
-                    vTaskDelay(pdMS_TO_TICKS(80));
-                }
+        if (!app_frame_precache_allowed()) continue;
+        int count = 0;
+        {
+            const PrecacheActiveGuard active_guard;
+            if (playlist_browse_frames(names, count) != ESP_OK) continue;
+        }
+        for (int index = 0; index < count; ++index) {
+            if (!app_frame_precache_allowed() || s_thumb_outstanding.load() > 0) break;
+            if (!board_sd_can_embed_thumb(names[index])) continue;
+            {
+                const PrecacheActiveGuard active_guard;
+                (void)build_and_store_thumbnail(names[index]);
             }
+            vTaskDelay(pdMS_TO_TICKS(80));
         }
     }
 }
@@ -1404,22 +1485,13 @@ void request_thumb_precache(void)
     xTaskNotifyGive(s_thumb_precache_task);
 }
 
-/** @brief 串行处理缩略图；响应成功或失败都必须归还 HTTP 连接。 */
+/** @brief 常驻串行处理缩略图，避免反复销毁/重建导致内部栈回收滞后 503。 */
 void thumbnail_task(void *arg)
 {
     auto queue = static_cast<QueueHandle_t>(arg);
     for (;;) {
         thumbnail_request job;
-        if (xQueueReceive(queue, &job, pdMS_TO_TICKS(10000)) != pdTRUE) {
-            // 与生产者在同一把锁下复查，确保退出后没有无人处理的异步请求。
-            {
-                std::lock_guard lock(s_thumb_lock);
-                if (uxQueueMessagesWaiting(queue)) continue;
-                s_thumb_running = false;
-            }
-            vTaskDelete(nullptr);
-            return;
-        }
+        if (xQueueReceive(queue, &job, portMAX_DELAY) != pdTRUE) continue;
         send_thumbnail(job);
         httpd_req_async_handler_complete(job.http);
         s_thumb_outstanding.fetch_sub(1);

@@ -12,6 +12,7 @@
 #include "esp_rom_crc.h"
 #include "ff.h"
 #include "nvs.h"
+#include "nvs_util.h"
 #include "storage_name.h"
 
 namespace {
@@ -71,12 +72,7 @@ esp_err_t persist_locked(const Persisted &state)
     copy.magic = kMagic;
     copy.version = kVersion;
     copy.crc = state_checksum(copy);
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
-    if (err != ESP_OK) return err;
-    err = nvs_set_blob(handle, kStateKey, &copy, sizeof(copy));
-    if (err == ESP_OK) err = nvs_commit(handle);
-    nvs_close(handle);
+    const esp_err_t err = lumenfolio::nvs::write_blob(kNamespace, kStateKey, &copy, sizeof(copy));
     if (err == ESP_OK) s_state = copy;
     return err;
 }
@@ -85,15 +81,9 @@ esp_err_t load_locked()
 {
     Persisted loaded = {};
     bool valid = false;
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(kNamespace, NVS_READONLY, &handle);
-    if (err == ESP_OK) {
-        size_t size = sizeof(loaded);
-        err = nvs_get_blob(handle, kStateKey, &loaded, &size);
-        nvs_close(handle);
-        valid = err == ESP_OK && size == sizeof(loaded) && loaded.magic == kMagic &&
-                loaded.version == kVersion && loaded.crc == state_checksum(loaded);
-    }
+    esp_err_t err = lumenfolio::nvs::read_blob_exact(kNamespace, kStateKey, &loaded, sizeof(loaded));
+    valid = err == ESP_OK && loaded.magic == kMagic &&
+            loaded.version == kVersion && loaded.crc == state_checksum(loaded);
 
     if (valid) {
         char normalized[kDeviceNameTextBytes] = {};

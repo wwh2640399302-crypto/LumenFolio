@@ -60,13 +60,30 @@ struct Canvas {
     // 字库为计数加定长记录，每条为四字节 UTF-8 键、字宽、64×64 单色位图。
     int text(int x, int y, const char *str, int size, Ink ink, bool paint = true)
     {
+        if (!str || !font || size <= 0) return 0;
         const int start = x;
         while (*str) {
             const auto lead = static_cast<uint8_t>(*str);
-            int n = lead < 128 ? 1 : lead < 224 ? 2 : 3;
+            int n = 0;
+            if (lead < 0x80) n = 1;
+            else if (lead >= 0xC2 && lead <= 0xDF) n = 2;
+            else if (lead >= 0xE0 && lead <= 0xEF) n = 3;
+            else if (lead >= 0xF0 && lead <= 0xF4) n = 4;
+            else {
+                ++str;
+                continue;
+            }
+            bool truncated = false;
+            for (int b = 1; b < n; ++b) {
+                if (str[b] == '\0' || (static_cast<uint8_t>(str[b]) & 0xC0) != 0x80) {
+                    truncated = true;
+                    break;
+                }
+            }
+            if (truncated) break;
             const uint8_t *g = font + 1;
             for (int i = 0; i < font[0]; ++i, g += 517) {
-                if (memcmp(g, str, n)) continue;
+                if (memcmp(g, str, n) != 0 || (n < 4 && g[n] != '\0')) continue;
                 const int width = g[4] * size / 64;
                 if (paint) for (int j = 0; j < size; ++j) {
                     const auto *row = g + 5 + j * 64 / size * 8;

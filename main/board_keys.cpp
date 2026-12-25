@@ -156,6 +156,7 @@ void key_task(void *)
     TickType_t changed_at[kKeyCount] = {};
     TickType_t pressed_at[kKeyCount] = {};
     TickType_t release_at[kKeyCount] = {};
+    bool release_at_valid[kKeyCount] = {};
     bool long_fired[kKeyCount] = {};
 
     const TickType_t now0 = xTaskGetTickCount();
@@ -200,7 +201,10 @@ void key_task(void *)
             tracking |= raw || stable[i] || irq_hit;
             if (raw != candidate[i]) {
                 if (raw && i == kAuxIndex) standby_press = s_standby.load() && !board_ble_encrypted();
-                if (!raw && i == kAuxIndex) release_at[i] = now;
+                if (!raw && i == kAuxIndex && !release_at_valid[i]) {
+                    release_at[i] = now;
+                    release_at_valid[i] = true;
+                }
                 candidate[i] = raw;
                 changed_at[i] = now;
             }
@@ -214,9 +218,10 @@ void key_task(void *)
                 }
             }
 
-            // 松手恰好落在阈值时，用首次松开沿补判长按，不能把后续消抖时间算进按压时长。
+            // 松手恰好落在阈值时，用首次松开沿补判长按，不能把后续消抖时间或回弹算进按压时长。
             if (kRoutes[i].key == BOARD_KEY_AUX && was_stable && !long_fired[i] && !aux_waiting_second) {
-                const TickType_t held = (raw ? now : (release_at[i] ? release_at[i] : changed_at[i])) - pressed_at[i];
+                const TickType_t end_tick = release_at_valid[i] ? release_at[i] : (raw ? now : changed_at[i]);
+                const TickType_t held = end_tick - pressed_at[i];
                 if (held >= long_ticks) {
                     aux_waiting_release = false;
                     aux_skip_window = false;
@@ -231,6 +236,7 @@ void key_task(void *)
                 if (stable[i]) {
                     pressed_at[i] = changed_at[i];
                     release_at[i] = 0;
+                    release_at_valid[i] = false;
                     long_fired[i] = false;
                     if (kRoutes[i].key != BOARD_KEY_AUX) {
                         if (aux_pending) {
@@ -257,6 +263,7 @@ void key_task(void *)
                         ESP_LOGI(kTag, "%s 窗口内第二次按下", kRoutes[i].name);
                     }
                 } else if (kRoutes[i].key == BOARD_KEY_AUX && aux_waiting_release) {
+                    release_at_valid[i] = false;
                     aux_waiting_release = false;
                     aux_second_candidate = false;
                     if (aux_skip_window) {
@@ -268,13 +275,16 @@ void key_task(void *)
                                  kRoutes[i].name, static_cast<unsigned>(kAuxWakeWindowMs));
                     }
                 } else if (kRoutes[i].key == BOARD_KEY_AUX && !long_fired[i]) {
+                    release_at_valid[i] = false;
                     ESP_LOGI(kTag, "%s 短按", kRoutes[i].name);
                     if (s_locked) {
-                        ESP_LOGI(kTag, "正在刷新，合并重刷请求");
+                        ESP_LOGI(kTag, "正在刷新，忽略重复重刷请求");
                         led_event_post(LED_EV_REFRESH, 0);
                     } else {
                         post_event(BOARD_KEY_AUX);
                     }
+                } else if (kRoutes[i].key == BOARD_KEY_AUX) {
+                    release_at_valid[i] = false;
                 }
             }
 
@@ -309,6 +319,11 @@ void board_keys_set_standby(bool standby)
 bool board_keys_interacting()
 {
     return s_interacting.load();
+}
+
+bool board_keys_has_pending()
+{
+    return s_queue != nullptr && uxQueueMessagesWaiting(s_queue) > 0;
 }
 
 esp_err_t board_keys_init(bool aux_wake, bool released)

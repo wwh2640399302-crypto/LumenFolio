@@ -144,9 +144,9 @@ esp_err_t otaUpdateBegin(size_t size)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
     esp_err_t error = ESP_ERR_INVALID_STATE;
-    // 上传入口本身已证明网络服务可用；允许替换卡在初始化阶段的旧镜像。
+    // 上传入口本身已证明网络服务可用；允许替换卡在初始化阶段或回滚失败的旧镜像。
     // ready 仅约束新镜像的确认，不能把无线维修依赖在硬件初始化完成上。
-    if (phase != otaIdle || pendingVerify || (blockedCheck && blockedCheck())) goto done;
+    if ((phase != otaIdle && phase != otaRollbackFailed) || pendingVerify || (blockedCheck && blockedCheck())) goto done;
     target = esp_ota_get_next_update_partition(NULL);
     if (!target) { error = ESP_ERR_NOT_FOUND; goto done; }
     if (!size || size > target->size) { error = ESP_ERR_INVALID_SIZE; goto done; }

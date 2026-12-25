@@ -49,6 +49,9 @@ void board_keys_set_standby(bool standby);
 /** @brief 判断按键操作与二次判定窗口是否仍需保持唤醒。 */
 bool board_keys_interacting();
 
+/** @brief 按键事件队列中是否仍有待显示任务消费的事件。 */
+bool board_keys_has_pending();
+
 /**
  * @brief 查询 KEY3 深睡唤醒后的 10 秒二次判定窗口是否已过期。
  *

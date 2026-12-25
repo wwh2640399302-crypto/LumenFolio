@@ -54,7 +54,7 @@ RTC_DATA_ATTR uint64_t deadline;
 // 深睡早期尚未挂卡，保留墙钟时间以决定是否需要完整启动。
 RTC_DATA_ATTR time_t daily_due;
 RTC_DATA_ATTR time_t daily_consumed;
-FrameName daily_name{};
+RTC_DATA_ATTR char daily_name[BOARD_SD_FRAME_NAME_BYTES];
 bool daily_playing;
 bool awaiting_clock;
 RTC_DATA_ATTR int displayed_day;
@@ -2059,7 +2059,7 @@ uint32_t playlist_sleep_seconds()
     if (daily_due) {
         const auto remaining = daily_due - time(nullptr);
         if (remaining <= 0) return 1;
-        check = std::min<uint32_t>(check, remaining);
+        if (remaining < static_cast<time_t>(check)) check = static_cast<uint32_t>(remaining);
     }
     if (!deadline) return check;
     if (now >= deadline) return 1;

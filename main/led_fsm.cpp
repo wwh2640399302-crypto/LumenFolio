@@ -63,17 +63,17 @@ struct event_item {
     uint8_t percent;
 };
 
-// 出队顺序：异常 → 电量 → 其余。同档内按入队先后。
+// 出队顺序：唤醒 → 异常/刷新/占用/超时 → 电量 → 其余。同档内按入队先后。
 int event_rank(led_event_t event)
 {
     switch (event) {
-    case LED_EV_WAKE:
+    case LED_EV_WAKE:     return 0;
     case LED_EV_REFRESH:
     case LED_EV_OCCUPIED:
-    case LED_EV_ANOMALY: return 0;
-    case LED_EV_TIMEOUT: return 0;
-    case LED_EV_BATTERY: return 1;
-    default:             return 2;
+    case LED_EV_ANOMALY:
+    case LED_EV_TIMEOUT:  return 1;
+    case LED_EV_BATTERY:  return 2;
+    default:              return 3;
     }
 }
 
@@ -221,9 +221,10 @@ void show(color c)
     if (s_led_written && same_color(s_current, c)) {
         return;
     }
-    board_led_set(c.r, c.g, c.b);
-    s_current = c;
-    s_led_written = true;
+    if (board_led_set(c.r, c.g, c.b) == ESP_OK) {
+        s_current = c;
+        s_led_written = true;
+    }
 }
 
 void check_suspend()
@@ -317,14 +318,14 @@ void play(const event_item &item)
         }
         break;
     case LED_EV_OCCUPIED:
-        pulse(kWhite, 100, kShortHoldMs, 1, ev_rank);
-        pulse(kWhite, 100, kShortHoldMs, 1, ev_rank);
+        pulse(kWhite, 100, kShortHoldMs, kStateYieldNone, ev_rank);
+        pulse(kWhite, 100, kShortHoldMs, kStateYieldNone, ev_rank);
         break;
     case LED_EV_WAKE:
         pulse(kWakeWhite, kWakeFadeMs, kWakeHoldMs, kStateYieldNone, ev_rank);
         break;
     case LED_EV_REFRESH:
-        pulse(kYellow, 100, kShortHoldMs, 1, ev_rank);
+        pulse(kYellow, 100, kShortHoldMs, kStateYieldNone, ev_rank);
         break;
     case LED_EV_BATTERY: {
         s_battery_percent = item.percent;
