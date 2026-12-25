@@ -9,8 +9,10 @@ const { FrameLink, textBytes } = require("./link")
 const weatherService = require("./weather")
 const { updateInfo } = require("./firmware")
 const localCache = require("./local-cache")
+const { readStorage, writeStorage, removeStorage } = require("./storage")
 
 const STORAGE = "lumenfolio-frame"
+let uploadFileSeq = 0
 
 function json(body) {
   const text = decodeText(body)
@@ -44,8 +46,10 @@ class FrameSession {
     this.link = link
     this.lanSession = null
     this.lastLanOkAt = 0
+    this.lanGeneration = 0
     this.borrowingWifi = 0
     this.previewBusy = 0
+    this.resetting = false
     /**
      * 只读状态的共享表。
      *
@@ -58,6 +62,7 @@ class FrameSession {
     this.lastStatusAt = 0
     this.statusError = false
     this.statusPending = null
+    this.displayPending = false
     this.onRequestOutcome = null
     this.wifiOrigin = link.kind === "wifi" ? "manual" : ""
     this.wifiWarmState = link.kind === "wifi" ? "ready" : "idle"
@@ -211,8 +216,9 @@ class FrameSession {
         : Boolean(this.lastStatus && this.lastStatus.display_result !== "factory-reset-ok")
     )
     if (resetDetected) {
-      localCache.clearMiniProgramCaches({ preserveResetEpochs: true })
+      localCache.clearMiniProgramCaches({ preserveResetEpochs: true, targetIdentity: this.identity })
       if (resetEpoch > 0) localCache.rememberResetEpoch(this.identity, resetEpoch)
+      writeStorage("lf-repair-guide", true)
       this.invalidateReads()
     }
     this.lastStatus = status
@@ -303,6 +309,10 @@ class FrameSession {
 
   close() {
     this.closed = true
+    this.resetting = false
+    this.displayPending = false
+    this.lanGeneration += 1
+    this.preparing = null
     this.onStatusHint = null
     this.lanSession = null
     this.statusPending = null
@@ -314,6 +324,18 @@ class FrameSession {
   reportRequestOutcome(ok, error) {
     if (this.closed || typeof this.onRequestOutcome !== "function") return
     try { this.onRequestOutcome(Boolean(ok), error || null) } catch {}
+  }
+
+  async requestWithOutcome(method, path, options) {
+    let response
+    try {
+      response = await this.link.request(method, path, options)
+    } catch (error) {
+      this.reportRequestOutcome(false, error)
+      throw error
+    }
+    this.reportRequestOutcome(true)
+    return response
   }
 
   async status(timeout) {
@@ -391,49 +413,51 @@ class FrameSession {
 
   /** 同一时刻的预取、点图和上传共用一次探活；只有确认同一台设备后才能交付通道。 */
   async probeOrWake() {
+    const generation = this.lanGeneration
     const lan = this.lanSession
     if (lan) {
       const status = await lan.status(1000).catch(() => null)
-      if (this.closed || this.link.closed) throw new Error("连接已关闭")
+      if (this.closed || this.link.closed || generation !== this.lanGeneration) throw new Error("连接已关闭")
       if (status && this.identity && status.identity === this.identity) {
-        return this.acceptLan(lan, status)
+        return this.acceptLan(lan, status, generation)
       }
       this.lanSession = null
       this.lastLanOkAt = 0
     }
-    return this.prepareWifi()
+    return this.prepareWifi(generation)
   }
 
   /** 蓝牙暂时失联时只探测已记住的地址，设备标识校验通过才可继续。 */
-  async prepareWifi() {
+  async prepareWifi(generation = this.lanGeneration) {
     this.setWifiWarmState("warming", this.lanAddress)
     try {
       let wifi
       try {
         wifi = await this.wireless("action=wake", 3500)
       } catch (error) {
-        if (this.closed || this.link.closed || !this.identity || error.status) throw error
+        if (this.closed || this.link.closed || generation !== this.lanGeneration || !this.identity || error.status) throw error
         const address = rememberedAddress(this.identity)
         if (!address) throw error
         const candidate = FrameSession.wifi(address)
         const status = await candidate.status(1200).catch(() => null)
         if (!status) throw error
-        return this.acceptLan(candidate, status)
+        return this.acceptLan(candidate, status, generation)
       }
+      if (this.closed || this.link.closed || generation !== this.lanGeneration) throw new Error("连接已关闭")
       if (wifi.configured === false && !wifi.connected) throw new Error("相框尚未配网")
       if (!wifi.connected || !wifi.ip) {
         // ESP32-S3 启动 STA + 关联 + DHCP 通常需要 1.5–2.5 s，先等过握手前期再低频轮询蓝牙。
         const { TERMINAL_REASONS } = require("./wifi")
         await new Promise((resolve) => setTimeout(resolve, 900))
         for (let i = 0; (!wifi.connected || !wifi.ip) && i < 12; i++) {
-          if (this.closed || this.link.closed) break
+          if (this.closed || this.link.closed || generation !== this.lanGeneration) break
           wifi = await this.wifiStatus(3000)
           if (wifi.connected && wifi.ip) break
           if (wifi.configured === false || TERMINAL_REASONS.has(Number(wifi.reason) || 0)) break
           await new Promise((resolve) => setTimeout(resolve, 700))
         }
       }
-      if (this.closed || this.link.closed) throw new Error("连接已关闭")
+      if (this.closed || this.link.closed || generation !== this.lanGeneration) throw new Error("连接已关闭")
       if (!wifi.connected || !wifi.ip) {
         throw new Error(wifi.configured === false ? "相框尚未配网，请先配置 Wi-Fi" : "相框 Wi-Fi 未就绪")
       }
@@ -443,20 +467,20 @@ class FrameSession {
       try {
         status = await next.status(2500)
       } catch {
-        if (this.closed || this.link.closed) throw new Error("连接已关闭")
+        if (this.closed || this.link.closed || generation !== this.lanGeneration) throw new Error("连接已关闭")
         status = await next.status(2500)
       }
-      const lan = this.acceptLan(next, status)
+      const lan = this.acceptLan(next, status, generation)
       rememberAddress(this.identity, wifi.ip)
       return lan
     } catch (error) {
-      if (!this.closed && !this.link.closed) this.setWifiWarmState("unavailable")
+      if (!this.closed && !this.link.closed && generation === this.lanGeneration) this.setWifiWarmState("unavailable")
       throw error
     }
   }
 
-  acceptLan(lan, status) {
-    if (this.closed || this.link.closed) throw new Error("连接已关闭")
+  acceptLan(lan, status, generation = this.lanGeneration) {
+    if (this.closed || this.link.closed || generation !== this.lanGeneration) throw new Error("连接已关闭")
     if (!this.identity || this.identity !== status.identity) throw new Error("局域网设备与蓝牙相框不一致")
     // 身份已经核对过：局域网会话与蓝牙会话指向同一台相框，
     // 共用同一份只读状态：缓存、在途请求与失效世代一起共享，
@@ -503,7 +527,12 @@ class FrameSession {
     }
     if (preview && this.lanSession && Date.now() - this.lastLanOkAt < reuseWindow) return this.lanSession
     if (!wake) return this
-    if (!this.preparing) this.preparing = this.probeOrWake().finally(() => { this.preparing = null })
+    if (!this.preparing) {
+      const task = this.probeOrWake().finally(() => {
+        if (this.preparing === task) this.preparing = null
+      })
+      this.preparing = task
+    }
     try {
       return await this.preparing
     } catch (error) {
@@ -550,6 +579,8 @@ class FrameSession {
     if (response.status === 403) throw new Error("只能通过蓝牙断开相框 Wi-Fi")
     if (response.status === 409) throw fail(response.status, response.body, "正在恢复出厂，请稍后重试")
     if (response.status !== 200) throw fail(response.status, response.body, "断开相框 Wi-Fi 失败")
+    this.lanGeneration += 1
+    this.preparing = null
     this.lanSession = null
     this.lastLanOkAt = 0
     this.setWifiWarmState("idle")
@@ -567,7 +598,7 @@ class FrameSession {
       headers: { "Content-Type": "application/json" },
       body: textBytes(JSON.stringify(rule)),
     } : {}
-    const response = await this.link.request(rule ? "POST" : "GET", "/playlist", options)
+    const response = await this.requestWithOutcome(rule ? "POST" : "GET", "/playlist", options)
     if (response.status === 404) throw new Error("请升级相框固件以使用轮播")
     if (response.status !== 200) throw fail(response.status, response.body, "轮播设置不可用")
     // 改过播放顺序或规则后，列表要重新取。
@@ -578,7 +609,7 @@ class FrameSession {
   /** 主动刷新由相框联网完成。202 仅确认排队，稍后通过 playlist 获取状态。 */
   async refreshWeather() {
     this.requireStorage()
-    const response = await this.link.request("POST", "/weather")
+    const response = await this.requestWithOutcome("POST", "/weather")
     if (response.status !== 202) throw fail(response.status, response.body, "天气更新请求失败")
   }
 
@@ -739,14 +770,32 @@ class FrameSession {
 
   async display(source, id) {
     this.requireStorage()
-    const response = await this.link.request("POST", "/frame/display", { query: { source, id } })
-    if (response.status !== 202) throw fail(response.status, response.body, "相框没有安排这张图片")
-    if (this.onStatusHint) this.onStatusHint()
+    if (this.displayPending || this.lastStatus?.display_state === "busy") {
+      throw new Error("相框正在刷新画面，请稍候")
+    }
+    this.displayPending = true
+    try {
+      const response = await this.requestWithOutcome("POST", "/frame/display", { query: { source, id } })
+      if (response.status !== 202) throw fail(response.status, response.body, "相框没有安排这张图片")
+      if (!this.closed) {
+        this.lastStatus = {
+          ...(this.lastStatus || {}),
+          display_state: "busy",
+          pending_frame: id,
+          refresh_left: -1,
+        }
+        this.lastStatusAt = Date.now()
+        this.notifyState()
+      }
+      if (this.onStatusHint) this.onStatusHint()
+    } finally {
+      this.displayPending = false
+    }
   }
 
   async remove(source, id) {
     this.requireStorage()
-    const response = await this.link.request("DELETE", "/frame", { query: { source, id } })
+    const response = await this.requestWithOutcome("DELETE", "/frame", { query: { source, id } })
     if (response.status === 405) throw new Error("相框固件暂不支持删除图片，请更新固件")
     if (response.status !== 204) throw fail(response.status, response.body, "没有删除这张图片")
     // 删掉一张图后，列表与容量都变了。
@@ -763,7 +812,7 @@ class FrameSession {
     if (isProtectedFrameName(nextName)) throw new Error("不能使用天气和小组件保留名称")
     const oldName = normalizeFrameName(id)
     if (!oldName) throw new Error("原画面名称无效")
-    const response = await this.link.request("POST", "/frames/rename", {
+    const response = await this.requestWithOutcome("POST", "/frames/rename", {
       query: { source },
       headers: { "Content-Type": "application/json" },
       body: textBytes(JSON.stringify({ id: oldName, name: nextName })),
@@ -815,11 +864,15 @@ class FrameSession {
     }
   }
 
-  async allFrameIds(source) {
+  async allFrameIds(source, options = {}) {
+    const useFresh = options.fresh !== false
+    const readPage = useFresh && typeof this.refreshPictures === "function"
+      ? (src, cursor) => this.refreshPictures(src, cursor)
+      : (src, cursor) => this.pictures(src, cursor)
     const ids = []
     let after = ""
     do {
-      const page = await this.pictures(source, after)
+      const page = await readPage(source, after)
       for (const picture of page.pictures) {
         if (picture && picture.id) ids.push(picture.id)
       }
@@ -852,10 +905,14 @@ class FrameSession {
       let targetName = name
       let exactName = Boolean(options.exactName)
       if (source === "sd" && options.film) {
-        const ids = await channel.allFrameIds("sd").catch(() => null)
+        const ids = await channel.allFrameIds("sd", { fresh: true }).catch(() => null)
         if (ids) {
           targetName = nextFilmName(ids)
           exactName = true
+        } else {
+          // 拉取列表失败时不硬写 Film 1.bin，退回带时间戳的文件名避免 409 撞号。
+          targetName = "Film"
+          exactName = false
         }
       }
       return channel.sendFrame(frame, source, targetName, progress, false, { ...options, exactName })
@@ -889,13 +946,13 @@ class FrameSession {
   }
 
   async widget(id) {
-    const response = await this.link.request("GET", "/widget", { query: { source: "sd", id } })
+    const response = await this.requestWithOutcome("GET", "/widget", { query: { source: "sd", id } })
     if (response.status !== 200) throw fail(response.status, response.body, "组件读取失败")
     return require("./widget").restoreMemo(json(response.body))
   }
 
   async widgets() {
-    const response = await this.link.request("GET", "/widgets")
+    const response = await this.requestWithOutcome("GET", "/widgets")
     if (response.status !== 200) throw fail(response.status, response.body, "组件列表读取失败")
     const result = json(response.body)
     return result && Array.isArray(result.widgets) ? result : { available: false, widgets: [] }
@@ -904,7 +961,7 @@ class FrameSession {
   async registerWidget(id) {
     this.invalidateReads()
     try {
-      const response = await this.link.request("POST", "/widget/register", { query: { source: "sd", id } })
+      const response = await this.requestWithOutcome("POST", "/widget/register", { query: { source: "sd", id } })
       if (response.status !== 200) throw fail(response.status, response.body, "组件登记失败")
       return json(response.body)
     } finally {
@@ -915,7 +972,7 @@ class FrameSession {
   async removeWidget(id) {
     this.invalidateReads()
     try {
-      const response = await this.link.request("DELETE", "/widget", { query: { source: "sd", id } })
+      const response = await this.requestWithOutcome("DELETE", "/widget", { query: { source: "sd", id } })
       if (response.status !== 204) throw fail(response.status, response.body, "没有移除组件")
     } finally {
       this.invalidateReads()
@@ -924,7 +981,7 @@ class FrameSession {
 
   async syncClock() {
     const body = textBytes(String(Math.floor(Date.now() / 1000)))
-    const response = await this.link.request("POST", "/clock", { body })
+    const response = await this.requestWithOutcome("POST", "/clock", { body })
     if (response.status !== 200) throw new Error("请升级相框固件以使用组件")
   }
 
@@ -953,7 +1010,7 @@ class FrameSession {
     let response
     if (this.link.kind === "wifi") {
       const thumb = require("./thumb")
-      const path = `${wx.env.USER_DATA_PATH}/lumen-upload-0-0.bin`
+      const path = `${wx.env.USER_DATA_PATH}/lumen-upload-${Date.now()}-${++uploadFileSeq}.bin`
       thumb.retainFile(path)
       try {
         await writeUploadFile(path, frame)
@@ -1139,11 +1196,8 @@ class FrameSession {
 const ADDRESSES = "lumenfolio-frame-addresses"
 
 function readAddressMap() {
-  try {
-    const saved = wx.getStorageSync(ADDRESSES)
-    if (saved && typeof saved === "object" && !Array.isArray(saved)) return saved
-  } catch {}
-  return {}
+  const saved = readStorage(ADDRESSES, null)
+  return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {}
 }
 
 function rememberedAddress(identity = "") {
@@ -1154,26 +1208,26 @@ function rememberedAddress(identity = "") {
     // 旧版本只存过一个地址，无法归属到具体设备；已有按设备记录时不再借用。
     if (Object.keys(map).length) return ""
   }
-  const legacy = wx.getStorageSync(STORAGE)
+  const legacy = readStorage(STORAGE, "")
   return typeof legacy === "string" ? legacy : ""
 }
 
 function rememberAddress(identity, address) {
   if (address === undefined) {
-    try { wx.setStorageSync(STORAGE, String(identity || "")) } catch {}
+    writeStorage(STORAGE, String(identity || ""))
     return
   }
   const key = String(identity || "")
   const value = String(address || "").trim()
   if (!value) return
   if (!key) {
-    try { wx.setStorageSync(STORAGE, value) } catch {}
+    writeStorage(STORAGE, value)
     return
   }
   const map = readAddressMap()
   map[key] = value
-  try { wx.setStorageSync(ADDRESSES, map) } catch {}
-  try { wx.setStorageSync(STORAGE, value) } catch {}
+  writeStorage(ADDRESSES, map)
+  writeStorage(STORAGE, value)
 }
 
 function forgetAddress(identity) {
@@ -1183,10 +1237,8 @@ function forgetAddress(identity) {
   const previous = map[key]
   if (previous === undefined) return
   delete map[key]
-  try { wx.setStorageSync(ADDRESSES, map) } catch {}
-  try {
-    if (wx.getStorageSync(STORAGE) === previous) wx.removeStorageSync(STORAGE)
-  } catch {}
+  writeStorage(ADDRESSES, map)
+  if (readStorage(STORAGE, "") === previous) removeStorage(STORAGE)
 }
 
 function writeUploadFile(path, data) {

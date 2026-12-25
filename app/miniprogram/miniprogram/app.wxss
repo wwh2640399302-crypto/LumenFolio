@@ -110,7 +110,7 @@ page {
   justify-content: space-between;
   gap: 20rpx;
   padding: 4rpx 0 6rpx;
-  animation: cardRise 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: fadeOnly 0.24s ease;
 }
 
 .hero-title {
@@ -196,25 +196,12 @@ page {
   justify-content: space-between;
   min-height: 256rpx;
   padding: 28rpx;
-  border-radius: 40rpx;
+  border-radius: 36rpx;
   border: 4rpx solid #161616;
   background: #FFFDF8;
   color: #161616;
   text-align: left;
-  transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.2s ease, background-color 0.24s ease;
-  animation: cardRise 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.bento-grid .bento-tile:nth-child(2) {
-  animation-delay: 0.06s;
-}
-
-.bento-grid .bento-tile:nth-child(3) {
-  animation-delay: 0.12s;
-}
-
-.bento-grid .bento-tile:nth-child(4) {
-  animation-delay: 0.18s;
+  transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.18s ease, background-color 0.2s ease;
 }
 
 .bento-tile.compact {
@@ -242,7 +229,7 @@ page {
 .bento-tag {
   padding: 4rpx 16rpx;
   border-radius: 999rpx;
-  border: 3rpx solid #161616;
+  border: 2rpx solid #161616;
   background: rgba(255, 253, 248, 0.88);
   font-size: 21rpx;
   font-weight: 800;
@@ -301,32 +288,11 @@ page {
   color: #161616;
   text-align: left;
   line-height: 1.35;
-  transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.2s ease, background-color 0.24s ease;
-  animation: cardRise 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.18s ease, background-color 0.2s ease;
 }
 
 button.task-bar {
   border-radius: 999rpx;
-}
-
-.task-list .task-bar:nth-child(2) {
-  animation-delay: 0.06s;
-}
-
-.task-list .task-bar:nth-child(3) {
-  animation-delay: 0.12s;
-}
-
-.task-list .task-bar:nth-child(4) {
-  animation-delay: 0.18s;
-}
-
-.task-list .task-bar:nth-child(5) {
-  animation-delay: 0.24s;
-}
-
-.task-list .task-bar:nth-child(n+6) {
-  animation-delay: 0.3s;
 }
 
 .task-bar.selected-bar {
@@ -383,7 +349,7 @@ button.task-bar {
   justify-content: center;
   padding: 6rpx 18rpx;
   border-radius: 999rpx;
-  border: 3rpx solid #161616;
+  border: 2rpx solid #161616;
   background: rgba(255, 253, 248, 0.9);
   font-size: 22rpx;
   font-weight: 800;
@@ -402,10 +368,9 @@ button.task-bar {
 .panel-card {
   box-sizing: border-box;
   padding: 30rpx;
-  border-radius: 40rpx;
+  border-radius: 36rpx;
   background: #FFFDF8;
   border: 4rpx solid #161616;
-  animation: cardRise 0.42s cubic-bezier(0.22, 1, 0.36, 1) 0.12s both;
 }
 
 .heading {
@@ -426,9 +391,10 @@ button.task-bar {
   width: 100%;
   height: 96rpx;
   padding: 0 30rpx;
-  border-radius: 30rpx;
+  border-radius: 24rpx;
   background: #F7F5EE;
-  border: 4rpx solid #161616;
+  border: 2rpx solid #161616;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   font-size: 30rpx;
   font-weight: 700;
   color: #161616;
@@ -450,7 +416,7 @@ button.task-bar {
 .capsule-field {
   height: 96rpx;
   padding: 0 32rpx;
-  border-radius: 30rpx;
+  border-radius: 24rpx;
 }
 
 .capsule-value {
@@ -476,7 +442,7 @@ button.task-bar {
   max-width: 100%;
   padding: 10rpx 12rpx;
   border-radius: 999rpx;
-  border: 4rpx solid #161616;
+  border: 2rpx solid #161616;
   background: #FFFDF8;
 }
 
@@ -522,6 +488,12 @@ button {
   transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.18s ease, opacity 0.18s ease, background-color 0.24s ease;
 }
 
+button:not([size='mini']) {
+  width: 100%;
+  margin-left: 0;
+  margin-right: 0;
+}
+
 button:not([disabled]):active,
 .tap-pressed {
   transform: translateY(3rpx) scale(0.985) !important;
@@ -533,8 +505,12 @@ button:not([disabled]):active,
   transform: translateY(2rpx) scale(0.985) !important;
 }
 
-button, input, textarea {
+button {
   font-family: inherit;
+}
+
+input, textarea {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
 button::after {
@@ -603,7 +579,7 @@ button[disabled] {
   gap: 8rpx;
   padding: 6rpx 20rpx;
   border-radius: 999rpx;
-  border: 3rpx solid #161616;
+  border: 2rpx solid #161616;
   background: #FAE69B;
   color: #161616;
   font-size: 23rpx;
@@ -618,38 +594,27 @@ button[disabled] {
 .error {
   box-sizing: border-box;
   padding: 20rpx 24rpx;
-  border-radius: 30rpx;
-  border: 4rpx solid #161616;
+  border-radius: 24rpx;
+  border: 2rpx solid #161616;
   background: #F8BDBD;
   color: #161616;
   font-size: 26rpx;
   font-weight: 700;
   line-height: 1.45;
-  animation: bannerPop 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: fadeOnly 0.2s ease;
 }
 
 .notice-banner {
   box-sizing: border-box;
   padding: 20rpx 24rpx;
-  border-radius: 30rpx;
-  border: 4rpx solid #161616;
+  border-radius: 24rpx;
+  border: 2rpx solid #161616;
   background: #FAE69B;
   color: #161616;
   font-size: 26rpx;
   font-weight: 700;
   line-height: 1.45;
-  animation: bannerPop 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-@keyframes cardRise {
-  from {
-    opacity: 0;
-    transform: translateY(16rpx);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  animation: fadeOnly 0.2s ease;
 }
 
 @keyframes fadeOnly {
@@ -661,14 +626,23 @@ button[disabled] {
   }
 }
 
-@keyframes bannerPop {
+@keyframes maskFade {
   from {
     opacity: 0;
-    transform: translateY(8rpx) scale(0.98);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes sheetUp {
+  from {
+    transform: translateY(100%);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
   }
 }
 
@@ -1042,8 +1016,8 @@ button[disabled] {
   gap: 18rpx;
   width: 100%;
   padding: 20rpx 24rpx;
-  border-radius: 30rpx;
-  border: 3rpx solid #161616;
+  border-radius: 24rpx;
+  border: 2rpx solid #161616;
   background: #FFFDF8;
   color: #161616;
 }
@@ -1059,12 +1033,15 @@ button[disabled] {
   justify-content: space-between;
   gap: 16rpx;
   width: 100% !important;
-  min-height: 82rpx;
+  min-height: 96rpx;
   margin: 0 !important;
-  padding: 16rpx 24rpx !important;
-  border-radius: 26rpx;
-  border: 3rpx solid #161616;
+  padding: 0 32rpx !important;
+  border-radius: 24rpx;
+  border: 2rpx solid #161616;
   background: #F7F5EE;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 30rpx;
+  font-weight: 700;
   color: #161616;
   text-align: left;
   line-height: 1.35;
@@ -1081,9 +1058,9 @@ button.row-value-link::after {
 
 .row-value-action {
   flex: none;
-  font-size: 25rpx;
-  font-weight: 700;
-  color: #514E48;
+  font-size: 26rpx;
+  font-weight: 500;
+  color: #383633;
   white-space: nowrap;
 }
 
@@ -1092,7 +1069,7 @@ button.row-value-link::after {
   margin: 0 !important;
   padding: 0 28rpx !important;
   border-radius: 999rpx;
-  border: 3rpx solid #B45353 !important;
+  border: 2rpx solid #B45353 !important;
   background: transparent !important;
   color: #9A3412 !important;
   font-size: 28rpx;
@@ -1119,8 +1096,8 @@ button.row-value-link::after {
   }
 
   .row-value-link {
-    background: #141B23;
-    border-color: #55606C;
+    background: #131921;
+    border-color: #F4EEE2;
     color: #F4EEE2;
   }
 
@@ -1151,7 +1128,7 @@ button.row-value-link::after {
 /* 展示标题与按钮使用思源宋体粗体，其余正文、标签、提示默认继承思源宋体常规体。 */
 button, .hero-title, .section-title, .heading, .bento-name,
 .task-title, .empty-title, .detail-heading,
-.tile-pill, .task-pill, .format-bar .song-tool {
+.tile-pill, .task-pill, .format-bar .font-tool {
   font-family: LFTitle, "Songti SC", SimSun, serif;
   font-weight: 700;
 }

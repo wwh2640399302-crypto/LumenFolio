@@ -13,7 +13,7 @@
   flex-direction: column;
   justify-content: flex-end;
   background: rgba(22, 22, 22, 0.45);
-  animation: maskFade 0.3s ease-out both;
+  animation: maskFade 0.22s ease-out both;
 }
 
 .sheet-panel {
@@ -21,13 +21,13 @@
   width: 100%;
   max-height: 90vh;
   padding: 18rpx 32rpx 40rpx;
-  border-radius: 44rpx 44rpx 0 0;
+  border-radius: 36rpx 36rpx 0 0;
   border-top: 4rpx solid #161616;
   border-left: 4rpx solid #161616;
   border-right: 4rpx solid #161616;
   background: #FFFDF8;
   box-shadow: 0 -8rpx 28rpx rgba(22, 22, 22, 0.14);
-  animation: sheetUp 0.44s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: sheetUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
   overflow-y: auto;
 }
 
@@ -62,8 +62,8 @@
 .wifi-status {
   box-sizing: border-box;
   padding: 20rpx 24rpx;
-  border-radius: 30rpx;
-  border: 4rpx solid #161616;
+  border-radius: 24rpx;
+  border: 2rpx solid #161616;
   background: #BCE0F7;
 }
 
@@ -83,7 +83,7 @@
   min-height: 112rpx;
   margin: 10rpx 0 0 !important;
   padding: 0 32rpx !important;
-  border-radius: 34rpx;
+  border-radius: 999rpx;
   border: 4rpx solid #161616;
   font-size: 34rpx;
   font-weight: 800;
@@ -95,26 +95,6 @@
 .sheet-primary:not([disabled]):active {
   transform: translateY(4rpx);
   box-shadow: 0 2rpx 0 #161616;
-}
-
-@keyframes maskFade {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes sheetUp {
-  from {
-    transform: translateY(100%);
-    opacity: 0;
-  }
-  to {
-    transform: translateY(0);
-    opacity: 1;
-  }
 }
 
 .scan-status {
@@ -184,7 +164,7 @@
 
 .live-card .task-content { gap: 8rpx; }
 .task-bar.live-card {
-  border-radius: 40rpx;
+  border-radius: 36rpx;
   padding: 24rpx 26rpx !important;
 }
 .live-mat {
@@ -196,8 +176,8 @@
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  border: 4rpx solid #161616;
-  border-radius: 20rpx;
+  border: 2rpx solid #161616;
+  border-radius: 16rpx;
   background: #fffaf0;
 }
 .cover-refresh-badge {
@@ -223,7 +203,7 @@
 .tile-pill {
   padding: 4rpx 16rpx;
   border-radius: 999rpx;
-  border: 3rpx solid #161616;
+  border: 2rpx solid #161616;
   background: rgba(255, 253, 248, 0.78);
   font-size: 22rpx;
   font-weight: 800;
@@ -262,7 +242,13 @@
 .live-photo { width: 100%; height: 100%; }
 .live-detail, .live-next { font-size: 26rpx; line-height: 1.4; }
 .live-card .task-title { font-size: 36rpx; }
-.live-next { opacity: .78; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.live-next {
+  color: #383633;
+  font-weight: 700;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
 .live-chevron {
   width: 14rpx;
   height: 14rpx;
@@ -289,43 +275,120 @@
 .manual-link, .guide-wifi { align-self: center; }
 .guide-tabs, .key-labels { display: flex; gap: 12rpx; }
 .guide-tabs .pill-action { flex: 1; padding: 0 4rpx !important; }
+.guide-welcome { font-size: 26rpx; line-height: 1.5; color: var(--muted); margin-top: -8rpx; }
+.welcome-banner { text-align: center; }
 .guide-text, .light-list { font-size: 28rpx; line-height: 1.55; }
 .guide-text { text-align: center; }
-.light-list view { display: flex; align-items: center; padding: 12rpx 0; }
 .lamp {
   flex: none;
-  width: 24rpx;
-  height: 24rpx;
-  margin-right: 20rpx;
+  width: 20rpx;
+  height: 20rpx;
+  margin-right: 12rpx;
   border-radius: 50%;
-  border: 3rpx solid currentColor;
+  border: 2rpx solid currentColor;
 }
 .lamp.white { background: white; }
 .lamp.yellow { background: #ffcb33; }
 .lamp.blue { background: #5394ec; }
 .lamp.cyan { background: #44dbde; }
 .lamp.violet { background: #b88bee; }
+.lamp.red { background: #e85d56; }
 
-/* 背视图按 130 × 180 绘制。右方是局部放大，翻页键符号随 PCB 转 180°。 */
-.hardware-demo {
+.light-picker {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12rpx;
+}
+.light-chip {
+  width: 100% !important;
+  min-height: 68rpx !important;
+  margin: 0 !important;
+  padding: 10rpx 18rpx !important;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
+  border-radius: 999rpx;
+  border: 2rpx solid var(--ink);
+  background: var(--card);
+  color: var(--ink);
+  font-size: 25rpx;
+  font-weight: 700;
+  line-height: 1.2 !important;
+  box-shadow: 0 2rpx 0 var(--ink);
+  transition: background-color 0.2s ease, transform 0.16s ease;
+}
+.light-chip::after { border: 0; }
+.light-chip.active {
+  background: #BDECD6;
+  color: #161616;
+}
+
+/* 统一 3D 线稿舞台：按键（背面全景）→ 指示灯（背面拉近）→ 传照片（正面轴测）。 */
+.guide-stage {
+  position: relative;
+  height: 336rpx;
   background: #e4efef;
   border-radius: 32rpx;
-  padding: 26rpx 30rpx;
   color: #191d23;
+  overflow: hidden;
+  perspective: 1800rpx;
+}
+.guide-rig {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 192rpx;
+  height: 266rpx;
+  margin-left: -96rpx;
+  margin-top: -133rpx;
+  transform-style: preserve-3d;
+  transition: transform 0.68s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.guide-body {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform 0.68s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.stage-keys .guide-rig {
+  transform: translate3d(-204rpx, 0, 0) scale(1);
+}
+.stage-keys .guide-body {
+  transform: rotateX(0deg) rotateY(180deg) rotateZ(0deg);
+}
+.stage-lights .guide-rig {
+  transform: translate3d(-336rpx, 252rpx, 0) scale(2.25);
+}
+.stage-lights .guide-body {
+  transform: rotateX(0deg) rotateY(180deg) rotateZ(0deg);
+}
+.stage-photos .guide-rig {
+  transform: translate3d(-18rpx, 2rpx, 0) scale(0.92);
+}
+.stage-photos .guide-body {
+  transform: rotateX(-12deg) rotateY(-26deg) rotateZ(2deg);
+}
+.frame-face, .rear-shell {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  box-sizing: border-box;
+  background: #fffdf6;
+  border: 4rpx solid #191d23;
+  border-radius: 17rpx;
+  box-shadow: 5rpx 5rpx #252732;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+.frame-face {
+  padding: 22rpx 14rpx;
+  transform: rotateY(0deg);
 }
 .rear-shell {
-  box-sizing: border-box;
-  position: relative;
-  width: 208rpx;
-  height: 288rpx;
-  flex: none;
-  background: #fffdf6;
-  border: 4rpx solid;
-  border-radius: 17rpx;
-  box-shadow: 4rpx 5rpx #252732;
+  transform: rotateY(180deg);
 }
 /* 背面 130 × 180 mm，键帽和灯孔直径约 10 mm。 */
 .mini-cluster {
@@ -343,13 +406,64 @@
   border-radius: 50%;
   background: #fffdf6;
 }
-.mini-cluster view:last-child { background: #ffc337; }
+.mini-cluster view:first-child { background: #ffc337; }
 .rear-light {
   position: absolute;
   top: 5%;
   right: 13%;
   background: #a2ebc6;
+  transition: background-color 0.24s ease, box-shadow 0.24s ease;
 }
+.rear-light-halo {
+  position: absolute;
+  top: -6rpx;
+  right: -6rpx;
+  bottom: -6rpx;
+  left: -6rpx;
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+}
+.rear-light.led-white-slow {
+  background: #ffffff;
+  animation: ledBreath 2.2s ease-in-out infinite;
+}
+.rear-light.led-white-slow .rear-light-halo { background: rgba(255, 255, 255, 0.85); animation: ledHaloBreath 2.2s ease-in-out infinite; }
+.rear-light.led-white-double {
+  background: #ffffff;
+  animation: ledDouble 2s ease-in-out infinite;
+}
+.rear-light.led-white-double .rear-light-halo { background: rgba(255, 255, 255, 0.85); animation: ledDouble 2s ease-in-out infinite; }
+.rear-light.led-yellow {
+  background: #ffcb33;
+  animation: ledBreath 1.8s ease-in-out infinite;
+}
+.rear-light.led-yellow .rear-light-halo { background: rgba(255, 203, 51, 0.7); animation: ledHaloBreath 1.8s ease-in-out infinite; }
+.rear-light.led-blue {
+  background: #5394ec;
+  animation: ledFast 0.72s ease-in-out infinite;
+}
+.rear-light.led-blue .rear-light-halo { background: rgba(83, 148, 236, 0.75); animation: ledFast 0.72s ease-in-out infinite; }
+.rear-light.led-cyan {
+  background: #44dbde;
+  animation: ledFast 0.72s ease-in-out infinite;
+}
+.rear-light.led-cyan .rear-light-halo { background: rgba(68, 219, 222, 0.75); animation: ledFast 0.72s ease-in-out infinite; }
+.rear-light.led-violet {
+  background: #b88bee;
+  box-shadow: 0 0 10rpx 3rpx rgba(184, 139, 238, 0.8);
+}
+.rear-light.led-violet .rear-light-halo { background: rgba(184, 139, 238, 0.45); opacity: 0.85; }
+.rear-light.led-red {
+  background: #e85d56;
+  animation: ledAlarm 0.42s ease-in-out infinite;
+}
+.rear-light.led-red .rear-light-halo { background: rgba(232, 93, 86, 0.8); animation: ledAlarm 0.42s ease-in-out infinite; }
+@keyframes ledBreath { 0%, 100% { filter: brightness(0.65); } 50% { filter: brightness(1.15); box-shadow: 0 0 12rpx 4rpx rgba(255, 255, 255, 0.75); } }
+@keyframes ledHaloBreath { 0%, 100% { opacity: 0.1; transform: scale(0.9); } 50% { opacity: 0.85; transform: scale(1.45); } }
+@keyframes ledDouble { 0%, 100% { opacity: 0.35; } 12% { opacity: 1; } 24% { opacity: 0.35; } 38% { opacity: 1; } 52% { opacity: 0.35; } }
+@keyframes ledFast { 0%, 100% { opacity: 0.3; transform: scale(0.95); } 50% { opacity: 1; transform: scale(1.08); } }
+@keyframes ledAlarm { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
 .stand-seam {
   position: absolute;
   top: 49%;
@@ -372,7 +486,69 @@
 }
 .stand-seam::before { right: 100%; }
 .stand-seam::after { left: 100%; }
-.key-detail { width: 60%; text-align: center; font-weight: 700; }
+.stage-overlay {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 24rpx;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateX(22rpx);
+  transition: opacity 0.32s ease, transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.key-detail {
+  left: 256rpx;
+  text-align: center;
+  font-weight: 700;
+}
+.stage-keys .key-detail {
+  opacity: 1;
+  transform: translateX(0);
+  pointer-events: auto;
+  transition-delay: 0.18s;
+}
+.light-callout {
+  left: 170rpx;
+  flex-direction: row;
+  align-items: center;
+  gap: 0;
+}
+.stage-lights .light-callout {
+  opacity: 1;
+  transform: translateX(0);
+  pointer-events: auto;
+  transition-delay: 0.22s;
+}
+.callout-stem {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+.callout-dot {
+  width: 12rpx;
+  height: 12rpx;
+  border-radius: 50%;
+  background: currentColor;
+}
+.callout-line {
+  width: 46rpx;
+  border-top: 3rpx dashed currentColor;
+}
+.callout-card {
+  flex: 1;
+  padding: 18rpx 20rpx;
+  border-radius: 20rpx;
+  border: 2rpx solid #191d23;
+  background: rgba(255, 253, 246, 0.92);
+  box-shadow: 3rpx 3rpx #252732;
+  text-align: left;
+}
+.callout-tag { font-size: 21rpx; font-weight: 700; opacity: 0.65; margin-bottom: 6rpx; }
+.callout-title { font-size: 26rpx; font-weight: 800; line-height: 1.35; margin-bottom: 8rpx; }
+.callout-desc { font-size: 22rpx; line-height: 1.48; opacity: 0.85; }
 .detail-heading { font-size: 28rpx; margin-bottom: 22rpx; }
 .rear-buttons, .key-labels { display: flex; justify-content: space-around; align-items: center; gap: 0; }
 .rear-key {
@@ -388,29 +564,58 @@
   color: #191d23;
 }
 .key-pair { background: #ffe184; }
-.key-next, .key-prev { border: 14rpx solid transparent; border-right: 20rpx solid; margin-right: 20rpx; }
-.key-prev { transform: rotate(180deg); margin: 0 0 0 20rpx; }
-.key-signal, .key-signal::before {
-  width: 35rpx;
-  height: 35rpx;
-  border: 5rpx solid transparent;
-  border-top-color: currentColor;
-  border-radius: 50%;
-}
-.key-signal { position: relative; bottom: 7rpx; transform: rotate(180deg); }
-.key-signal::before { content: ""; position: absolute; top: 5rpx; left: 5rpx; width: 15rpx; height: 15rpx; }
-.key-signal::after { content: ""; position: absolute; top: 17rpx; left: 13rpx; width: 9rpx; height: 9rpx; border-radius: 50%; background: currentColor; }
+.key-prev, .key-next { border: 14rpx solid transparent; border-right: 20rpx solid; margin-right: 20rpx; }
+.key-next { transform: rotate(180deg); margin: 0 0 0 20rpx; }
+.key-reset { width: 38rpx; height: 38rpx; }
 .key-labels { margin-top: 14rpx; font-size: 25rpx; }
 .key-labels text { width: 33.33%; white-space: nowrap; }
 .hold-hint { margin-top: 18rpx; font-size: 26rpx; }
-.frame-scene { display: flex; align-items: center; justify-content: center; position: relative; padding: 26rpx; background: #e4efef; border-radius: 32rpx; color: #191d23; }
-.frame-face { transform: skew(-6deg); width: 164rpx; height: 226rpx; box-sizing: border-box; padding: 21rpx 13rpx; background: #fffdf6; border: 4rpx solid; border-radius: 16rpx; box-shadow: 6rpx 4rpx #222; }
-.frame-stand { position: absolute; width: 76rpx; height: 96rpx; margin-left: 170rpx; bottom: 24rpx; border: 6rpx solid; border-radius: 12rpx; transform: skew(30deg); }
+.frame-stand {
+  position: absolute;
+  left: 128rpx;
+  top: 156rpx;
+  width: 108rpx;
+  height: 52rpx;
+  box-sizing: border-box;
+  background: #e9e4d8;
+  border: 4rpx solid #191d23;
+  border-radius: 12rpx 22rpx 22rpx 12rpx;
+  box-shadow: 0 6rpx 0 #252732;
+  opacity: 0;
+  transform-origin: 18rpx 50%;
+  transform: translateZ(-16rpx) rotate(12deg) skewX(-8deg) scaleX(0.15);
+  transition: opacity 0.34s ease, transform 0.56s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.frame-stand::after {
+  content: "";
+  position: absolute;
+  top: 10rpx;
+  right: 18rpx;
+  bottom: 10rpx;
+  left: 10rpx;
+  background: #e4efef;
+  border: 3rpx solid #191d23;
+  border-left: none;
+  border-radius: 0 10rpx 10rpx 0;
+}
+.stage-photos .frame-stand {
+  opacity: 1;
+  transform: translateZ(-16rpx) rotate(34deg) skewX(-16deg) scaleX(1);
+  transition-delay: 0.2s;
+}
 .paper-landscape { height: 100%; border: 3rpx solid; background: linear-gradient(150deg,transparent 55%,#4c8870 55%),linear-gradient(30deg,#5486bd 46%,#fcebb9 46%); }
 .paper-sun { width: 44rpx; height: 44rpx; margin: 22rpx; border-radius: 50%; background: #ec705c; }
 @media (prefers-color-scheme: dark) {
-  .hardware-demo, .frame-scene { background: #283b4b; }
+  .guide-stage { background: #283b4b; color: #f4eee2; }
+  .frame-stand { background: #d8d4c8; border-color: #191d23; }
+  .frame-stand::after { background: #283b4b; }
+  .frame-face { border-color: #f4eee2; }
   .key-detail { color: #f4eee2; }
+  .callout-card { background: rgba(24, 33, 44, 0.92); border-color: #f4eee2; color: #f4eee2; }
+  .light-chip.active { background: #7EC9A6; color: #161616; border-color: #f4eee2; }
+  .rear-key .icon-reset {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23161616' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 12a8 8 0 1 1-3.1-6.3'/%3E%3Cpath d='M20 3v5h-5'/%3E%3Cpath d='M12 9v4h4'/%3E%3C/svg%3E");
+  }
 }
 
 /* 纹理铺在卡片底层，文字区域另加纸色衬底。 */
@@ -433,8 +638,8 @@
   justify-content: center;
   height: 86rpx;
   margin-bottom: 8rpx;
-  border: 3rpx solid currentColor;
-  border-radius: 24rpx;
+  border: 2rpx solid currentColor;
+  border-radius: 16rpx;
 }
 .selected-ink {
   width: 42rpx;
@@ -457,12 +662,16 @@
 .sample-card .live-mat { width: 120rpx; height: 160rpx; }
 .sample-card .paper-landscape { width: 100%; border: 0; }
 .live-card.patterned .task-content {
-  padding: 14rpx 18rpx;
-  background: rgba(255,253,246,.94);
-  border-radius: 20rpx;
+  flex: 0 1 auto;
+  width: fit-content;
+  max-width: 68%;
+  margin-right: auto;
+  padding: 12rpx 18rpx;
+  background: rgba(255, 253, 246, 0.45);
+  border-radius: 16rpx;
 }
 .live-card.patterned .live-chevron {
-  box-shadow: 3rpx -3rpx 0 #fffdf6, inset -3rpx 3rpx 0 #fffdf6;
+  box-shadow: 3rpx -3rpx 0 rgba(255, 253, 246, 0.45), inset -3rpx 3rpx 0 rgba(255, 253, 246, 0.45);
 }
 /* 沿用原配色键，卡片与色样共享同一构图。 */
 .print-stripe {
@@ -510,7 +719,55 @@
     linear-gradient(115deg,#86adc6,#bbdce2 54%,#9fbdd2) !important;
 }
 @media (prefers-color-scheme: dark) {
-  .live-card.patterned .task-content { background: rgba(24,33,44,.95); }
-  .live-card.patterned .live-chevron { color: #161616; }
+  .live-next { color: #D7D1C5; }
+  .live-card.patterned .task-content { background: rgba(24, 33, 44, 0.44); }
+  .live-card.patterned .live-chevron {
+    box-shadow: 3rpx -3rpx 0 rgba(24, 33, 44, 0.44), inset -3rpx 3rpx 0 rgba(24, 33, 44, 0.44);
+  }
   .color-chip { border-color: #f4eee2 !important; }
+  .color-chip.tone-paper { background: #e8e3d8 !important; color: #161616 !important; }
+  .print-stripe {
+    background:
+      radial-gradient(ellipse 85% 110% at 8% 119%, #8c644d 43%, #a9957b 44% 49%, transparent 50%),
+      radial-gradient(ellipse 85% 120% at 105% -15%, #9a7863 44%, #ab9e8a 45% 51%, #998569 52% 66%, transparent 67%),
+      #6f5e4b !important;
+  }
+  .print-dots {
+    background:
+      radial-gradient(ellipse 6% 4% at 12% 19%, #b86c5a 90%, transparent),
+      radial-gradient(ellipse 4% 6% at 68% 27%, #63879e 90%, transparent),
+      radial-gradient(ellipse 9% 7% at 37% 57%, #cfa14c 90%, transparent),
+      radial-gradient(ellipse 5% 5% at 85% 80%, #8fa183 90%, transparent),
+      radial-gradient(ellipse 3% 3% at 55% 91%, #9aa0b2 85%, transparent),
+      radial-gradient(ellipse 3% 4% at 9% 74%, #6a7e76 85%, transparent),
+      #423f38 !important;
+    background-size: 134rpx 112rpx !important;
+  }
+  .color-chip.print-dots, .cover-swatch.print-dots { background-size: 100% 100% !important; }
+  .print-ridge {
+    background:
+      radial-gradient(ellipse 80% 68% at 12% 117%, #3e6661 60%, transparent 61%),
+      radial-gradient(ellipse 100% 90% at 92% 114%, #577870 64%, transparent 65%),
+      radial-gradient(ellipse 79% 69% at 28% 94%, #6d8479 75%, transparent 76%),
+      radial-gradient(circle at 73% 25%, #b97d5e 0 6%, transparent 6.5%),
+      linear-gradient(#3c4f52,#4d4a3f) !important;
+  }
+  .print-quilt {
+    background:
+      repeating-linear-gradient(90deg,rgba(145,126,178,.28) 0 18rpx,transparent 18rpx 40rpx),
+      repeating-linear-gradient(rgba(145,126,178,.28) 0 18rpx,transparent 18rpx 40rpx),
+      #342f3d !important;
+  }
+  .print-dusk {
+    background:
+      radial-gradient(ellipse at 5% 95%,#9c5f58,transparent 55%),
+      radial-gradient(ellipse at 67% 105%,#a18b52,transparent 61%),
+      radial-gradient(ellipse at 99% 2%,#5e6b92,transparent 58%),
+      linear-gradient(130deg,#705442,#694b56 53%,#52465c) !important;
+  }
+  .print-vinyl {
+    background:
+      repeating-radial-gradient(ellipse 105% 98% at 12% 112%,transparent 0 7%,rgba(232,238,242,.38) 7.3% 8%,transparent 8.3% 10%),
+      linear-gradient(115deg,#3e5d73,#53727c 54%,#446074) !important;
+  }
 }

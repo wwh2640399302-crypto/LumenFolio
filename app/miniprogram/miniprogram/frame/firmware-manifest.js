@@ -9,7 +9,7 @@ module.exports = {
     "修复 Wi-Fi 重试、存储读取与 OTA 边界问题"
   ],
   "project": "LumenFolio",
-  "imageId": "38c2c92a2261a1073cf9d1344c157296d9f5edfb9088805b64db27f36771e8ed",
-  "size": 2277280,
-  "sha256": "1369c66a2b5d678451c73028482abd57aac0b370d60e36684d9733d3e056522a"
+  "imageId": "280965e93f99bbfebcb7bf0f36739348fe075e36f0c2fdf26a2ba7ade7827622",
+  "size": 2283680,
+  "sha256": "35304d3f5c87c86ff1211b734810a2ca8f5a878dfb51f7f9196f4dfc52597120"
 }

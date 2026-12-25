@@ -3,12 +3,18 @@ const { updateInfo } = require("../../frame/firmware")
 const { FrameSession, rememberAddress, rememberedAddress } = require("../../frame/session")
 const { watchFrames } = require("../../frame/link")
 const workspace = require("../../frame/workspace")
-const { wifiSummary, wifiBrief, wifiFailure, validationError, pollWifi } = require("../../frame/wifi")
+const wifiApi = require("../../frame/wifi")
+const { wifiSummary, wifiBrief } = wifiApi
 const { userMessage } = require("../../frame/errors")
 const connector = require("../../frame/connector")
+const { withTimeout } = require("../../frame/async")
+const { readStorage, writeStorage, removeStorage } = require("../../frame/storage")
+const { subscribeSession, unsubscribePage } = require("../../frame/page-session")
+const { bumpWifiToken, submitWifiForm } = require("../../frame/wifi-form")
 
 /** 连续建连失败达到该次数后停止自动重连，等待用户主动重试。 */
 const CONNECT_FAILURE_LIMIT = 3
+let launchGuideShown = false
 const hasGlobalConnector = () => typeof workspace.attachConnector === "function"
 const COVER_COLORS = [
   { name: "薄荷绿", tone: "tone-mint" },
@@ -27,14 +33,15 @@ const COVER_PATTERNS = [
   { name: "涟漪", tone: "print-vinyl" },
 ]
 const COVER_OPTIONS = [...COVER_COLORS, ...COVER_PATTERNS]
-
-function withTimeout(promise, ms, message) {
-  let timer = null
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), ms)
-  })
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
-}
+const GUIDE_LIGHTS = [
+  { id: "white-slow", lamp: "white", short: "白灯慢闪", title: "白灯慢闪 · 等待配对", desc: "长按重刷键 2 秒进入配对，此时可在小程序搜到相框。" },
+  { id: "white-double", lamp: "white", short: "白灯双闪", title: "白灯双闪 · 蓝牙已连接", desc: "已连上其他手机；换机连接请先断开原手机蓝牙。" },
+  { id: "yellow", lamp: "yellow", short: "黄灯刷屏", title: "黄灯 · 刷屏中", desc: "电子纸正在刷新画面，约十几秒，期间请勿断电。" },
+  { id: "blue", lamp: "blue", short: "蓝灯传输", title: "蓝灯 · 蓝牙传输", desc: "正在通过蓝牙收发数据，请保持手机靠近相框。" },
+  { id: "cyan", lamp: "cyan", short: "青灯 Wi-Fi", title: "青灯 · Wi-Fi 传输", desc: "已切至局域网高速通道，传图与加载预览更快。" },
+  { id: "violet", lamp: "violet", short: "紫灯磁盘", title: "紫灯 · 移动磁盘", desc: "已连接电脑作 U 盘使用，安全弹出后恢复正常显示。" },
+  { id: "red", lamp: "red", short: "红灯异常", title: "红灯快闪 · 异常提示", desc: "SD 卡异常、电量过低或操作超时，请检查后重试。" },
+]
 
 function targetLabel(value) {
   const trimmed = String(value || "").trim()
@@ -51,7 +58,12 @@ Page({
       { id: "lights", title: "指示灯" },
       { id: "photos", title: "传照片" },
     ],
+    guideLights: GUIDE_LIGHTS,
+    activeLight: GUIDE_LIGHTS[0].id,
+    activeLightInfo: GUIDE_LIGHTS[0],
     afterReset: false,
+    firstGuide: false,
+    welcomeBanner: "",
     hasHistory: false,
     address: "",
     targetLabel: "",
@@ -85,13 +97,20 @@ Page({
 
   onFrameStatus(session, status) {
     const update = updateInfo(status)
-    const identity = session?.identity || wx.getStorageSync("lastFrame")?.identity || ""
+    const savedFrame = readStorage("lastFrame", null)
+    const identity = session?.identity || savedFrame?.identity || ""
     if (identity !== this.coverIdentity) {
       this.coverIdentity = identity
-      const saved = identity && wx.getStorageSync("lf-cover-tone-" + identity)
+      const saved = identity ? readStorage("lf-cover-tone-" + identity, "") : ""
       const color = COVER_OPTIONS.find(item => item.tone === saved) || COVER_COLORS[0]
-      if (this.data.step === "appearance") this.closeSheet()
-      this.setData({ coverTone: color.tone, patterned: COVER_PATTERNS.includes(color), deviceSuffix: identity.slice(-5).replace(":", "").toUpperCase() })
+      // 设备身份变更时无条件退出配色弹窗，避免被 busy/wifiBusy 锁住停留在旧设备弹窗上。
+      const exitAppearance = this.data.step === "appearance" ? { step: "", draftTone: "", draftPatterned: false } : {}
+      this.setData({
+        ...exitAppearance,
+        coverTone: color.tone,
+        patterned: COVER_PATTERNS.includes(color),
+        deviceSuffix: identity.slice(-5).replace(/:/g, "").toUpperCase(),
+      })
     }
     this.setData({ firmwareHint: update.available ? update.label : "" })
   },
@@ -121,11 +140,38 @@ Page({
   openGuide() {
     if (this.data.busy || this.data.wifiBusy) return
     this.stopWatch()
-    this.setData({ step: "guide", guideTab: "keys", keyboardBottom: 0 })
+    this.setData({
+      step: "guide",
+      guideTab: "keys",
+      activeLight: GUIDE_LIGHTS[0].id,
+      activeLightInfo: GUIDE_LIGHTS[0],
+      keyboardBottom: 0,
+      afterReset: false,
+      firstGuide: false,
+    })
   },
 
   guideSection(event) {
     this.setData({ guideTab: event.currentTarget.dataset.id })
+  },
+
+  selectGuideLight(event) {
+    const id = event.currentTarget.dataset.id
+    const info = GUIDE_LIGHTS.find((item) => item.id === id)
+    if (info) this.setData({ activeLight: info.id, activeLightInfo: info })
+  },
+
+  dismissWelcome() {
+    if (this.data.welcomeBanner) this.setData({ welcomeBanner: "" })
+  },
+
+  greetFirstConnection(isFirst) {
+    if (!isFirst || readStorage("lf-welcomed", false)) return
+    writeStorage("lf-welcomed", true)
+    this.setData({ welcomeBanner: "初次见面，欢迎把喜欢的光影放进相框。" })
+    if (typeof wx !== "undefined" && typeof wx.showToast === "function") {
+      wx.showToast({ title: "初次见面，相框已就绪", icon: "none", duration: 2400 })
+    }
   },
 
   openFirmware() {
@@ -136,7 +182,7 @@ Page({
   },
 
   onLoad() {
-    const saved = wx.getStorageSync("lastFrame") || {}
+    const saved = readStorage("lastFrame", {}) || {}
     const address = rememberedAddress(saved.identity)
     this.setData({ address, targetLabel: targetLabel(address) })
   },
@@ -145,70 +191,77 @@ Page({
     live.observe(this, workspace, true)
     this.hidden = false
     this.manualDisconnect = false
-    if (!this.unsubscribe) {
-      this.unsubscribe = workspace.subscribe((session) => {
-        if (this.owner === session) {
-          if (session) {
-            this.setData({
-              connected: true,
-              busy: false,
-              currentKind: session.link.kind,
-              currentLabel: session.label(),
-            })
-          }
-          return
+    subscribeSession(this, workspace, (session) => {
+      if (this.owner === session) {
+        if (session) {
+          this.setData({
+            connected: true,
+            busy: false,
+            currentKind: session.link.kind,
+            currentLabel: session.label(),
+          })
         }
-        this.owner = session
-        this.wifiToken = (this.wifiToken || 0) + 1
-        if (!session) {
-          this.attempt = null
-          this.setData({ busy: false })
-        }
-        const saved = wx.getStorageSync("lastFrame") || {}
-        const address = rememberedAddress(session?.identity || saved.identity)
-        this.setData({
-          connected: !!session, currentKind: session ? session.link.kind : "",
-          currentLabel: session ? session.label() : "", address, targetLabel: targetLabel(address),
-          busy: session ? false : this.data.busy,
-          message: session ? "" : this.data.message,
-          error: session ? "" : this.data.error,
-          wifi: null, wifiLoading: false, wifiBusy: false, wifiMessage: "", wifiError: "",
-          wifiSummary: "", wifiBrief: "", wifiSsid: "", wifiPassword: "", homeWifiMessage: "",
-          step: "", devices: [], keyboardBottom: 0,
-        })
-        if (!session && !this.attempt) this.scheduleReconnect()
+        return
+      }
+      this.owner = session
+      bumpWifiToken(this)
+      if (!session) {
+        this.attempt = null
+        this.setData({ busy: false })
+      }
+      const saved = readStorage("lastFrame", {}) || {}
+      const address = rememberedAddress(session?.identity || saved.identity)
+      this.setData({
+        connected: !!session, currentKind: session ? session.link.kind : "",
+        currentLabel: session ? session.label() : "", address, targetLabel: targetLabel(address),
+        busy: session ? false : this.data.busy,
+        message: session ? "" : this.data.message,
+        error: session ? "" : this.data.error,
+        wifi: null, wifiLoading: false, wifiBusy: false, wifiMessage: "", wifiError: "",
+        wifiSummary: "", wifiBrief: "", wifiSsid: "", wifiPassword: "", homeWifiMessage: "",
+        step: "", devices: [], keyboardBottom: 0,
       })
-    }
+      if (!session && !this.attempt) this.scheduleReconnect()
+    })
     const current = workspace.current()
+    const disconnectedWhileHidden = this.owner !== current && !current
     this.owner = current
     const currentKind = current ? current.link.kind : ""
+    const savedFrame = readStorage("lastFrame", null)
+    const hasHistory = Boolean(savedFrame && (savedFrame.identity || savedFrame.deviceId))
     this.setData({
-      hasHistory: !!wx.getStorageSync("lastFrame"),
+      hasHistory,
       connected: Boolean(current),
       currentLabel: current ? current.label() : "",
       currentKind,
       busy: current ? false : this.data.busy,
       message: current ? "" : this.data.message,
       error: current ? "" : this.data.error,
+      ...(disconnectedWhileHidden ? {
+        wifi: null, wifiLoading: false, wifiBusy: false, wifiMessage: "", wifiError: "",
+        wifiSummary: "", wifiBrief: "", wifiSsid: "", wifiPassword: "", homeWifiMessage: "",
+      } : {}),
     })
     // 回到连接页视为一次新的尝试：蓝牙关掉再打开后要能重新连上。
     this.connectFailures = 0
-    // 引导按本机首次使用触发，老用户沿用已有连接记录。
-    const afterReset = !!wx.getStorageSync("lf-repair-guide")
-    const firstOpen = !wx.getStorageSync("lf-guide-seen")
-    if (firstOpen || afterReset) {
-      try {
-        wx.setStorageSync("lf-guide-seen", true)
-        if (afterReset) wx.removeStorageSync("lf-repair-guide")
-      } catch {}
-      if (!current && (afterReset || !this.data.hasHistory)) {
-        this.setData({ afterReset, busy: false, wifiBusy: false })
-        this.openGuide()
-        return
-      }
+    // 引导在首次打开、从未连接过的每次冷启动、忘记设备或恢复出厂后自动弹出。
+    const afterReset = Boolean(readStorage("lf-repair-guide", false))
+    const afterForget = Boolean(readStorage("lf-forget-guide", false))
+    const firstOpen = !readStorage("lf-guide-seen", false)
+    const shouldGuide = afterReset || afterForget || firstOpen || (!this.data.hasHistory && !launchGuideShown)
+    if (!current && shouldGuide && (afterReset || afterForget || !this.data.hasHistory)) {
+      writeStorage("lf-guide-seen", true)
+      if (afterReset) removeStorage("lf-repair-guide")
+      if (afterForget) removeStorage("lf-forget-guide")
+      launchGuideShown = true
+      this.setData({ busy: false, wifiBusy: false })
+      this.openGuide()
+      this.setData({ afterReset, firstGuide: !afterReset })
+      return
     }
+    if (firstOpen) writeStorage("lf-guide-seen", true)
     if (currentKind === "bluetooth") this.loadDeviceWifi()
-    if (!current && !this.attempt && wx.getStorageSync("lastFrame")) {
+    if (!current && !this.attempt && savedFrame) {
       if (hasGlobalConnector()) {
         const state = connector.getState()
         if (state.phase === "offline" && !state.errorCode) this.quickConnect("launch")
@@ -278,7 +331,7 @@ Page({
     this.stopWatch()
     this.setData({ busy: true, error: "", message: "正在连接…" })
     this.armBusyWatchdog()
-    const saved = wx.getStorageSync("lastFrame") || {}
+    const saved = readStorage("lastFrame", {}) || {}
     const address = rememberedAddress(saved.identity)
     const targets = []
     const current = workspace.current()
@@ -336,7 +389,7 @@ Page({
     this.stopWatch()
     // 用户主动打开连接面板视为重试意图，清掉上一次的失败计数。
     this.connectFailures = 0
-    this.setData({ hasHistory: !!wx.getStorageSync("lastFrame"), step: "connect", afterReset: false, error: "", message: "", keyboardBottom: 0 })
+    this.setData({ hasHistory: Boolean(readStorage("lastFrame", null)), step: "connect", afterReset: false, error: "", message: "", keyboardBottom: 0 })
   },
 
   /** 蓝牙关掉再打开后，用户点重试要能立刻重新连上。 */
@@ -362,7 +415,7 @@ Page({
     if (this.data.busy || this.data.wifiBusy) return
     this.wifiToken = (this.wifiToken || 0) + 1
     this.stopWatch()
-    this.setData({ step: "", afterReset: false, error: "", message: "", keyboardBottom: 0 })
+    this.setData({ step: "", afterReset: false, firstGuide: false, error: "", message: "", keyboardBottom: 0 })
   },
 
   noop() {},
@@ -388,9 +441,13 @@ Page({
       session = FrameSession.wifi(address)
       await session.status(3500)
       if (request !== this.addressRequest || previous !== workspace.current()) return
+      const isFirstConnection = !this.data.hasHistory
       rememberAddress(session.identity, address)
+      removeStorage("lf-repair-guide")
+      removeStorage("lf-forget-guide")
       workspace.open(session)
-      this.setData({ step: "", keyboardBottom: 0, busy: false, afterReset: false, hasHistory: true })
+      this.setData({ step: "", keyboardBottom: 0, busy: false, afterReset: false, firstGuide: false, hasHistory: true })
+      this.greetFirstConnection(isFirstConnection)
       this.resumeCurrent()
     } catch (error) {
       if (request === this.addressRequest && previous === workspace.current()) {
@@ -422,8 +479,9 @@ Page({
     this.pick = (this.pick || 0) + 1
     this.addressRequest = null
     this.setData({ busy: false, wifiBusy: false, step: "", afterReset: false, wifiPassword: "", homeWifiMessage: "" })
-    this.wifiToken = (this.wifiToken || 0) + 1
+    bumpWifiToken(this)
     this.stopWatch()
+    unsubscribePage(this)
     if (this.data.keyboardBottom) this.setData({ keyboardBottom: 0 })
   },
 
@@ -502,47 +560,18 @@ Page({
   },
 
   async saveDeviceWifi() {
-    const session = workspace.current()
-    if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy) return
-    const ssid = this.data.wifiSsid.trim()
-    const password = this.data.wifiPassword
-    const invalid = validationError(ssid, password)
-    if (invalid) {
-      this.setData({ wifiError: invalid })
-      return
-    }
-    const token = (this.wifiToken = (this.wifiToken || 0) + 1)
-    this.setData({ wifiBusy: true, wifiError: "", wifiMessage: "正在保存…" })
-    try {
-      await session.configureWifi(ssid, password)
-      if (token !== this.wifiToken || session !== workspace.current()) return
-      this.setData({ wifiMessage: "已保存，相框正在连接…", wifiError: "" })
-      let lastStatus = null
-      const status = await pollWifi(
-        session,
-        (next) => {
-          lastStatus = next
-          this.setData({ wifi: next, wifiSummary: wifiSummary(next), wifiBrief: wifiBrief(next) })
-        },
-        { cancelled: () => token !== this.wifiToken },
-      )
-      if (token !== this.wifiToken) return
-      if (session !== workspace.current()) return
-      if (status && status.connected && status.ip) {
+    await submitWifiForm(this, {
+      workspace,
+      wifiApi,
+      ssid: this.data.wifiSsid,
+      password: this.data.wifiPassword,
+      onStatus: (next) => {
+        this.setData({ wifi: next, wifiSummary: wifiSummary(next), wifiBrief: wifiBrief(next) })
+      },
+      onConnected: (status) => {
         this.hideDeviceWifi(`已连接 ${status.ssid}，传图时自动使用 Wi-Fi`)
-        return
-      }
-      this.setData({
-        wifiMessage: "",
-        wifiError: wifiFailure(status || lastStatus, { timedOut: !status }),
-      })
-    } catch (error) {
-      if (token === this.wifiToken) {
-        this.setData({ wifiError: userMessage(error, "保存 Wi-Fi 失败，请检查相框连接后重试。") })
-      }
-    } finally {
-      if (token === this.wifiToken) this.setData({ wifiBusy: false })
-    }
+      },
+    })
   },
 
   async refresh() {
@@ -559,7 +588,7 @@ Page({
         this.setData({ busy: false, message: "找到多台相框，请选择一台。" })
         return
       }
-      const saved = wx.getStorageSync("lastFrame")
+      const saved = readStorage("lastFrame", null)
       if (saved && saved.deviceId && saved.deviceId !== found[0].deviceId) {
         this.setData({ message: "发现另一台相框，点击设备名称连接。" })
         return
@@ -608,6 +637,22 @@ Page({
     this.stopWatch()
     let session = null
     try {
+      if (hasGlobalConnector() && typeof connector.connectDevice === "function") {
+        const result = await connector.connectDevice(device, {
+          shouldAccept: () => !this.hidden && pick === this.pick,
+        })
+        if (result.stale || this.hidden || pick !== this.pick) return
+        if (!result.ok) throw result.error || new Error("连接相框失败")
+        this.connectFailures = 0
+        const isFirstConnection = !this.data.hasHistory
+        const paired = result.session
+        removeStorage("lf-repair-guide")
+        removeStorage("lf-forget-guide")
+        this.setData({ step: "", connected: true, busy: false, currentKind: "bluetooth", currentLabel: paired.label(), afterReset: false, firstGuide: false, hasHistory: true, keyboardBottom: 0 })
+        this.greetFirstConnection(isFirstConnection)
+        this.resumeCurrent()
+        return
+      }
       session = FrameSession.bluetooth(device)
       await withTimeout(session.status(), 30000, "连接超时，请靠近相框后重试")
       // 页面已经隐藏或选中的设备已经变了：这次成功不算数，也不能清零失败计数。
@@ -616,10 +661,14 @@ Page({
         return
       }
       this.connectFailures = 0
+      const isFirstConnection = !this.data.hasHistory
       const paired = session
+      removeStorage("lf-repair-guide")
+      removeStorage("lf-forget-guide")
       workspace.open(paired)
       session = null
-      this.setData({ step: "", connected: true, busy: false, currentKind: "bluetooth", currentLabel: paired.label(), afterReset: false, hasHistory: true, keyboardBottom: 0 })
+      this.setData({ step: "", connected: true, busy: false, currentKind: "bluetooth", currentLabel: paired.label(), afterReset: false, firstGuide: false, hasHistory: true, keyboardBottom: 0 })
+      this.greetFirstConnection(isFirstConnection)
       this.resumeCurrent()
     } catch (error) {
       if (session) session.close()
@@ -659,7 +708,7 @@ Page({
   /** 意外断联后由全局连接器负责指数退避，连接页不再另起重复定时器。 */
   scheduleReconnect() {
     if (hasGlobalConnector()) return
-    if (this.hidden || this.manualDisconnect || !wx.getStorageSync("lastFrame")) return
+    if (this.hidden || this.manualDisconnect || !readStorage("lastFrame", null)) return
     if (!this.shouldRetryConnect()) return
     clearTimeout(this.reconnectTimer)
     this.reconnectTimer = setTimeout(() => {

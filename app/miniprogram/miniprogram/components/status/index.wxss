@@ -52,7 +52,7 @@
   flex: none;
   width: 16rpx;
   height: 16rpx;
-  border: 3rpx solid #161616;
+  border: 2rpx solid #161616;
   border-radius: 50%;
   background: #B9B4A8;
 }
@@ -71,7 +71,7 @@
 
 .status-dot.refreshing {
   background: #64D49A;
-  animation: statusPulse 0.75s ease-in-out infinite;
+  animation: statusPulse 1.4s ease-in-out infinite;
 }
 
 .status-battery {

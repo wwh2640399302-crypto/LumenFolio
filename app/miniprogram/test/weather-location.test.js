@@ -698,10 +698,10 @@ async function testWeatherLocationWxmlUsesCitySearchNotCoordinateInputs() {
   assert.match(activeWxml, /class="capsule-value weather-place-value">\{\{weatherPlaceLabel \|\| '已设置位置'\}\}<\/view>/)
   assert.match(activeWxml, /class="muted weather-place-edit">修改<\/view>/)
 
-  assert.ok(activeWxml.includes('wx:if="{{!playlist.weather.location_configured}}"'))
-  assert.match(activeWxml, /可获取当前位置或手动输入城市/)
+  assert.ok(activeWxml.includes('wx:elif="{{!playlist.weather.location_configured}}"'))
+  assert.match(activeWxml, /请先设置城市，保存后即可显示天气/)
   assert.ok(activeWxml.includes('wx:if="{{!playlist.weather.credential_configured}}"'))
-  assert.match(activeWxml, /天气凭据未配置：请通过 USB 为相框配置和风天气凭据/)
+  assert.match(activeWxml, /尚未启用天气服务，请先完成服务配置/)
   assert.ok(activeWxml.includes('wx:if="{{playlist.weather.credential_configured && playlist.weather.location_configured && weatherReady}}"'))
   assert.match(activeWxml, /天气位置已确认。开启天气后/)
   const editorIndex = activeWxml.indexOf('<block wx:if="{{editingPlace}}">')

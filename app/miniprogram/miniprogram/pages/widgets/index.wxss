@@ -29,7 +29,7 @@
   width: 100%;
   padding: 12rpx;
   border: 4rpx solid #161616;
-  border-radius: 28rpx;
+  border-radius: 36rpx;
   background: #FFFDF8;
   box-shadow: 0 6rpx 0 #161616;
 }
@@ -49,7 +49,7 @@
   height: 822rpx;
   padding: 12rpx;
   border: 4rpx solid #161616;
-  border-radius: 28rpx;
+  border-radius: 36rpx;
   box-sizing: border-box;
   overflow: hidden;
   background: #FFFDF8;
@@ -112,7 +112,7 @@
   margin: 0;
 }
 .city-results { display: flex; flex-direction: column; gap: 12rpx; }
-.city-result { height: auto; min-height: 112rpx; padding: 18rpx 28rpx; border-radius: 36rpx; }
+.city-result { height: auto; min-height: 112rpx; padding: 18rpx 28rpx; border-radius: 24rpx; }
 .city-result.selected { box-shadow: inset 0 0 0 4rpx #249970; }
 .city-result-text { flex: 1; min-width: 0; }
 .city-result-check {
@@ -143,7 +143,7 @@
 .section-loading {
   width: 180rpx;
   padding: 6rpx 8rpx;
-  border-width: 3rpx;
+  border-width: 2rpx;
 }
 
 .section-loading .loading-bar-track {
@@ -207,7 +207,7 @@
   gap: 4rpx;
   padding: 6rpx;
   border: 2rpx solid currentColor;
-  border-radius: 22rpx;
+  border-radius: 24rpx;
 }
 .format-bar .tool {
   flex: 1;
@@ -219,7 +219,7 @@
   flex-direction: column;
   justify-content: center;
   align-items: center;
-  border-radius: 14rpx;
+  border-radius: 16rpx;
   background: transparent;
   color: inherit;
   font-size: 32rpx;
@@ -246,7 +246,7 @@
   height: 68rpx;
   padding: 0 !important;
   line-height: 62rpx;
-  border: 3rpx solid #161616;
+  border: 2rpx solid #161616;
   color: white !important;
   font-size: 38rpx;
 }
@@ -265,7 +265,7 @@
   padding: 0 !important;
   background: transparent;
   color: inherit;
-  border: 3rpx solid currentColor;
+  border: 2rpx solid currentColor;
   line-height: 58rpx;
   font-size: 38rpx;
 }
@@ -277,10 +277,30 @@
   min-height: 230rpx;
   height: 300rpx;
   padding: 16rpx 20rpx;
-  border: 3rpx solid #161616;
+  border: 2rpx solid #161616;
   border-radius: 24rpx;
   background: #f8f6ef;
   color: #2e2a51;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   margin-bottom: 20rpx;
+}
+.weather-help-link {
+  width: auto !important;
+  align-self: flex-start;
+  min-height: 0 !important;
+  margin: -4rpx 0 4rpx !important;
+  padding: 4rpx 0 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: #249970 !important;
+  font-size: 25rpx;
+  font-weight: 700;
+  line-height: 1.4;
+  text-decoration: underline;
+}
+@media (prefers-color-scheme: dark) {
+  .weather-help-link {
+    color: #8CD6B9 !important;
+  }
 }

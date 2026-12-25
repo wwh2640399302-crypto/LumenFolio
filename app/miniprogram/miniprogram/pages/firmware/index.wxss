@@ -80,8 +80,8 @@
   justify-content: space-between;
   gap: 16rpx;
   padding: 20rpx 24rpx;
-  border-radius: 28rpx;
-  border: 3rpx solid #161616;
+  border-radius: 24rpx;
+  border: 2rpx solid #161616;
   background: #FAE69B;
 }
 
@@ -109,7 +109,7 @@
   grid-template-columns: repeat(6, minmax(0, 1fr));
   overflow: hidden;
   border-radius: 999rpx;
-  border: 3rpx solid #161616;
+  border: 2rpx solid #161616;
   background: #F7F5EE;
 }
 

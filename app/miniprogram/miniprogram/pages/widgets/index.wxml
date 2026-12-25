@@ -48,14 +48,14 @@
     <view class="panel-card stack" wx:if="{{playlist.weather && !cardMissing}}">
       <view class="row-between">
         <view class="row"><view class="line-icon sm icon-weather"></view><view class="heading">天气</view></view>
-        <switch color="#249970" checked="{{playlist.weather.enabled}}" disabled="{{diskBusy || playlistBusy || busy || !playlist.weather.configured}}" bindchange="toggleWeather" />
+        <switch color="#249970" checked="{{playlist.weather.configured && playlist.weather.credential_configured && playlist.weather.enabled}}" disabled="{{diskBusy || playlistBusy || busy || !playlist.weather.configured || !playlist.weather.credential_configured}}" bindchange="toggleWeather" />
       </view>
       <view class="lock-reason" wx:if="{{!editingPlace && !weatherBusy && (diskBusy || playlistBusy || busy)}}">
         {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : playlistBusy ? '正在同步天气设置' : '相框正在执行其他任务'}}
       </view>
-      <view class="lock-reason" wx:if="{{!playlist.weather.location_configured}}">可获取当前位置或手动输入城市，保存后即可设置天气。</view>
-      <view class="muted" wx:if="{{!playlist.weather.credential_configured}}">天气凭据未配置：请通过 USB 为相框配置和风天气凭据。</view>
-      <button class="quiet" wx:if="{{!playlist.weather.credential_configured}}" bindtap="weatherHelp">如何启用天气服务</button>
+      <view class="muted" wx:if="{{!playlist.weather.credential_configured}}">尚未启用天气服务，请先完成服务配置。</view>
+      <view class="lock-reason" wx:elif="{{!playlist.weather.location_configured}}">请先设置城市，保存后即可显示天气。</view>
+      <button class="weather-help-link" wx:if="{{!playlist.weather.credential_configured}}" bindtap="weatherHelp">如何启用天气服务</button>
       <view class="muted" wx:if="{{playlist.weather.credential_configured && playlist.weather.location_configured && weatherReady}}">天气位置已确认。开启天气后，{{playlist.enabled ? '轮到天气时联网更新。' : '按展示时长更新。'}}</view>
       <button class="primary" wx:if="{{!weatherReady && !editingPlace}}" bindtap="detectLocation" disabled="{{playlistBusy || busy || locating}}">{{locating ? '正在定位…' : '获取当前位置'}}</button>
       <button class="quiet" wx:if="{{!weatherReady && !editingPlace}}" bindtap="editPlace" disabled="{{playlistBusy || busy || locating}}">手动输入城市</button>
@@ -180,7 +180,7 @@
   <block wx:else>
     <view class="panel-card stack">
       <view class="row-between" wx:if="{{connected && editing && editingRule && !cardMissing}}">
-        <view class="heading">{{kind === 'countdown' ? '倒计时' : '备忘录'}}</view>
+        <view class="heading">{{kind === 'countdown' ? '纪念日' : '备忘录'}}</view>
         <view class="row">
           <view class="muted">参与轮播</view>
           <switch color="#249970" checked="{{editingRule.enabled}}" disabled="{{diskBusy || busy || playlistBusy}}" bindchange="toggleWidgetRule" />
@@ -254,6 +254,9 @@
         <canvas type="2d" id="sheet" class="widget-preview" bindtap="enlarge"></canvas>
       </view>
       <view class="error-banner" wx:if="{{error}}">{{error}}</view>
+      <button class="quiet" wx:if="{{fontFallback && kind === 'memo' && memoStyle.id !== 'plan'}}" bindtap="retrySongFont" disabled="{{busy || fontLoading}}">
+        {{fontLoading ? '正在重新加载宋体…' : '重试加载宋体'}}
+      </button>
       <view class="progress-shell" wx:if="{{uploadPercent >= 0 && busy}}">
         <view class="progress-track">
           <view class="progress-fill" style="width: {{uploadPercent}}%;"></view>

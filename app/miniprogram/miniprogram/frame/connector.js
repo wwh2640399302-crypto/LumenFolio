@@ -15,12 +15,15 @@
 
 const workspace = require("./workspace")
 const { userMessage } = require("./errors")
+const { withTimeout } = require("./async")
+const { readStorage } = require("./storage")
 
 const BACKOFF_MS = [1500, 4000, 10000]
 const MAX_AUTO_RETRIES = BACKOFF_MS.length
 const MAX_WIFI_DEGRADED_FAILURES = 2
 const BT_RESTORE_DEBOUNCE_MS = 800
 const APP_SHOW_THROTTLE_MS = 5000
+const NON_RETRYABLE_ERROR_CODES = new Set(["bt_off", "bt_auth", "location_off", "bt_stale_pair", "mismatch"])
 const BLE_STATUS_TIMEOUT_MS = 12000
 const BLE_CONNECT_TIMEOUT_MS = 30000
 const WIFI_STATUS_TIMEOUT_MS = 3500
@@ -90,26 +93,13 @@ function classifyConnectionError(error, context = {}) {
   }
 }
 
-function withTimeout(promise, ms, message) {
-  let timer = null
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), ms)
-  })
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
-}
-
 function loadSessionApi() {
   return require("./session")
 }
 
 function readSavedFrame() {
-  try {
-    if (typeof wx === "undefined" || typeof wx.getStorageSync !== "function") return null
-    const saved = wx.getStorageSync("lastFrame")
-    return saved && typeof saved === "object" && (saved.deviceId || saved.identity) ? saved : null
-  } catch {
-    return null
-  }
+  const saved = readStorage("lastFrame", null)
+  return saved && typeof saved === "object" && (saved.deviceId || saved.identity) ? saved : null
 }
 
 function isWifiOnlySession(session) {
@@ -271,9 +261,12 @@ function createConnector(deps = {}) {
       failures = 0
       wifiFailures = 0
       clearRetryTimer()
-      clearError()
+      if (!(isWifiOnlySession(session) && session.wifiOrigin === "fallback")) {
+        clearError()
+      }
       attachSessionOutcome(session)
-    } else if (!manualOffline && !inflight && btAvailable && getSaved() && lastErrorCode === "") {
+    } else if (!manualOffline && !inflight && btAvailable && getSaved() &&
+               !NON_RETRYABLE_ERROR_CODES.has(lastErrorCode)) {
       // 意外断链且蓝牙仍开启：由上层决定有限次指数退避。
       scheduleAutoRetry("unexpected-drop")
     }
@@ -404,6 +397,63 @@ function createConnector(deps = {}) {
     return task
   }
 
+  function cancelPending() {
+    clearRetryTimer()
+    clearBtTimer()
+    epoch += 1
+    inflight = null
+    upgrading = false
+  }
+
+  function connectDevice(device, options = {}) {
+    if (!device) {
+      return Promise.resolve({ ok: false, stale: false, session: null, error: new Error("设备无效") })
+    }
+    clearRetryTimer()
+    clearBtTimer()
+    manualOffline = false
+    failures = 0
+    wifiFailures = 0
+    const myEpoch = (epoch += 1)
+    const api = getSessionApi()
+    const shouldAccept = typeof options.shouldAccept === "function" ? options.shouldAccept : () => true
+    const task = (async () => {
+      try {
+        const result = await probeSession(() => api.FrameSession.bluetooth(device), null, myEpoch)
+        if (result.stale || myEpoch !== epoch) return { ok: false, stale: true, session: null, error: null }
+        if (!result.session) {
+          if (shouldAccept()) {
+            if (isBluetoothOffError(result.error)) {
+              btAvailable = false
+              setError("bt_off", "手机蓝牙已关闭，打开后将自动重连")
+            } else {
+              const info = classifyConnectionError(result.error, { kind: "bluetooth", btAvailable })
+              setError(info.code, info.message)
+            }
+          }
+          return { ok: false, stale: false, session: null, error: result.error }
+        }
+        if (!shouldAccept()) {
+          await result.session.close?.().catch(() => {})
+          return { ok: false, stale: true, session: null, error: null }
+        }
+        clearError()
+        ws.open(result.session)
+        return { ok: true, stale: false, session: result.session, error: null }
+      } finally {
+        if (myEpoch === epoch) {
+          inflight = null
+          upgrading = false
+          emit()
+        }
+      }
+    })()
+    inflight = task
+    upgrading = false
+    emit()
+    return task
+  }
+
   function reconnect(reason = "manual") {
     const isManual = reason === "manual" || reason === "status-tap" || reason === "gallery-retry"
     const existing = ws.current()
@@ -470,16 +520,18 @@ function createConnector(deps = {}) {
             failures = 0
             wifiFailures = 0
             if (target.kind === "wifi") {
+              ws.open(result.session)
               setError(
                 btAvailable ? "wifi_degraded" : "bt_off",
                 btAvailable
                   ? "蓝牙暂不可用，当前仅局域网连接；相框休眠后需蓝牙或按键唤醒"
                   : "手机蓝牙已关闭，当前仅局域网连接；打开蓝牙后自动恢复",
               )
+              emit()
             } else {
               clearError()
+              ws.open(result.session)
             }
-            ws.open(result.session)
             return true
           }
           lastErr = result.error
@@ -511,7 +563,7 @@ function createConnector(deps = {}) {
 
   function handleAdapterState(available) {
     const next = Boolean(available)
-    if (next === btAvailable && next === true && !lastErrorCode) return
+    if (next === btAvailable) return
     btAvailable = next
     clearBtTimer()
     if (!next) {
@@ -617,6 +669,8 @@ function createConnector(deps = {}) {
     subscribe,
     getState: buildState,
     reconnect,
+    connectDevice,
+    cancelPending,
     tryUpgradeToBle,
     resetLimit,
     setManualOffline,

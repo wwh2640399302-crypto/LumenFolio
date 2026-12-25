@@ -1,23 +1,3 @@
-<template name="backKeys">
-  <view class="hardware-demo" aria-label="相框背面左上方依次为下一张、上一张、重刷配对键，右上方是指示灯">
-    <view class="rear-shell">
-      <view class="mini-cluster"><view></view><view></view><view></view></view>
-      <view class="stand-seam"></view>
-      <view class="rear-light"></view>
-    </view>
-    <view class="key-detail">
-      <view class="detail-heading">机身背面</view>
-      <view class="rear-buttons">
-        <view class="rear-key"><view class="key-next"></view></view>
-        <view class="rear-key"><view class="key-prev"></view></view>
-        <view class="rear-key key-pair"><view class="key-signal"></view></view>
-      </view>
-      <view class="key-labels"><text>下一张</text><text>上一张</text><text>重刷</text></view>
-      <view class="hold-hint">长按重刷键 2 秒配对</view>
-    </view>
-  </view>
-</template>
-
 <view class="page stack">
   <status-info />
   <view class="error-banner" wx:if="{{!connected && error && !step}}">{{error}}</view>
@@ -25,12 +5,13 @@
   <view class="hero-header">
     <view class="grow">
       <view class="hero-title">{{connected ? (currentLabel || '我的相框') : '连接你的相框'}}</view>
-      <view class="hero-subtitle">六色电子纸相框</view>
+      <view class="hero-subtitle">{{!connected && !hasHistory ? '你好，欢迎开启六色电子纸相框' : '六色电子纸相框'}}</view>
     </view>
     <button wx:if="{{deviceSuffix && (connected || hasLast)}}" class="pill-action cover-picker" disabled="{{busy}}" bindtap="chooseCoverTone">
       <view class="cover-swatch {{coverTone}}"></view>配色
     </button>
   </view>
+  <view class="notice-banner welcome-banner" wx:if="{{connected && welcomeBanner}}" bindtap="dismissWelcome">{{welcomeBanner}}</view>
   <view wx:if="{{connected || hasLast}}" class="task-bar live-card {{!diskBusy && patterned ? 'patterned' : ''}} {{diskBusy ? 'disk-notice' : coverTone}}" bindtap="locateCurrent">
     <view class="live-mat" wx:if="{{!diskBusy}}">
       <block wx:if="{{liveImage}}">
@@ -160,26 +141,58 @@
           <view class="heading">快速开始</view>
           <button aria-label="关闭快速开始" class="icon-circle-btn" bindtap="closeSheet"><view class="line-icon sm icon-close"></view></button>
         </view>
+        <view class="guide-welcome" wx:if="{{firstGuide && !afterReset}}">欢迎使用 LumenFolio，先把你的六色电子纸相框连上吧。</view>
         <view class="guide-tabs">
           <button wx:for="{{guideTabs}}" wx:key="id" class="pill-action {{guideTab === item.id ? 'mint' : ''}}" data-id="{{item.id}}" bindtap="guideSection">{{item.title}}</button>
         </view>
+        <view class="guide-stage stage-{{guideTab}}" aria-label="相框结构动态示意图">
+          <view class="guide-rig">
+            <view class="frame-stand"></view>
+            <view class="guide-body">
+              <view class="frame-face">
+                <view class="paper-landscape"><view class="paper-sun"></view></view>
+              </view>
+              <view class="rear-shell">
+                <view class="mini-cluster"><view></view><view></view><view></view></view>
+                <view class="stand-seam"></view>
+                <view class="rear-light {{guideTab === 'lights' ? 'led-' + activeLight : ''}}">
+                  <view class="rear-light-halo"></view>
+                </view>
+              </view>
+            </view>
+          </view>
+          <view class="stage-overlay key-detail">
+            <view class="detail-heading">机身背面</view>
+            <view class="rear-buttons">
+              <view class="rear-key key-pair"><view class="line-icon icon-reset key-reset"></view></view>
+              <view class="rear-key"><view class="key-prev"></view></view>
+              <view class="rear-key"><view class="key-next"></view></view>
+            </view>
+            <view class="key-labels"><text>重刷</text><text>上一张</text><text>下一张</text></view>
+            <view class="hold-hint">长按重刷键 2 秒配对</view>
+          </view>
+          <view class="stage-overlay light-callout">
+            <view class="callout-stem"><view class="callout-dot"></view><view class="callout-line"></view></view>
+            <view class="callout-card">
+              <view class="callout-tag">机身右上 · 指示灯</view>
+              <view class="callout-title">{{activeLightInfo.title}}</view>
+              <view class="callout-desc">{{activeLightInfo.desc}}</view>
+            </view>
+          </view>
+        </view>
         <block wx:if="{{guideTab === 'keys'}}">
-          <template is="backKeys" />
           <view wx:if="{{afterReset}}" class="notice-banner">请先在手机系统蓝牙中忽略旧相框，再重新配对。</view>
           <view wx:else class="guide-text">白灯慢闪时可配对，双闪时先断开已连接的手机。</view>
         </block>
         <block wx:elif="{{guideTab === 'lights'}}">
-          <view class="light-list">
-            <view><text class="lamp white"></text>白灯慢闪 · 等待配对</view>
-            <view><text class="lamp white"></text>白灯双闪 · 蓝牙已连接</view>
-            <view><text class="lamp yellow"></text>黄灯 · 刷屏中</view>
-            <view><text class="lamp blue"></text>蓝灯 · 蓝牙传输</view>
-            <view><text class="lamp cyan"></text>青灯 · Wi-Fi 传输</view>
-            <view><text class="lamp violet"></text>紫灯 · 移动磁盘</view>
+          <view class="light-picker">
+            <button wx:for="{{guideLights}}" wx:key="id" class="light-chip {{activeLight === item.id ? 'active' : ''}}" data-id="{{item.id}}" bindtap="selectGuideLight">
+              <text class="lamp {{item.lamp}}"></text>
+              <text>{{item.short}}</text>
+            </button>
           </view>
         </block>
         <block wx:else>
-          <view class="frame-scene"><view class="frame-stand"></view><view class="frame-face"><view class="paper-landscape"><view class="paper-sun"></view></view></view></view>
           <view class="guide-text">取景选图 → 裁剪 → 六色预览 → 发送</view>
           <view class="guide-text">同一局域网下，优先通过 Wi-Fi 传图。</view>
         </block>

@@ -74,6 +74,10 @@ test("未配网时允许先设置网络，断开后清理后台组件和首页�
   widgets.onHide()
   connect.setData({ homeWifiMessage: "old", wifiPassword: "test" })
   workspace.close()
+  store.delete("lastFrame")
+  // 隐藏页已退订 workspace 避免后台无效刷新，重新进入时立即清空旧会话敏感状态。
+  widgets.onShow()
+  connect.onShow()
   assert.deepEqual(widgets.data.items, [])
   assert.equal(widgets.data.body, "")
   assert.equal(widgets.data.editing, "")
@@ -83,21 +87,41 @@ test("未配网时允许先设置网络，断开后清理后台组件和首页�
   widgets.onUnload()
 })
 
-test("首次打开显示按键图，重新进入和普通连接面板不再展示", () => {
+test("首次打开及从未连接过冷启动时显示快速开始，同次启动切回或已连接过不再弹出", () => {
   store.clear()
   const home = page("connect")
   home.onShow()
   assert.equal(home.data.step, "guide")
+  assert.equal(home.data.firstGuide, true)
   home.openConnect()
   assert.equal(home.data.step, "connect")
+  home.closeSheet()
+  home.onHide()
+  home.onShow()
+  assert.equal(home.data.step, "")
   home.onUnload()
+  // 从未连接过（无 lastFrame）时，下次冷启动仍应弹出快速开始。
   const next = page("connect")
   next.onShow()
-  assert.equal(next.data.step, "")
+  assert.equal(next.data.step, "guide")
+  assert.equal(next.data.firstGuide, true)
   next.onUnload()
+  // 有连接记录后，冷启动不再自动弹出快速开始。
+  store.set("lastFrame", { identity: "aa:bb:cc:dd:ee:00", deviceId: "dev-1", name: "Frame" })
+  const returning = page("connect")
+  returning.onShow()
+  assert.equal(returning.data.step, "")
+  returning.onUnload()
+  // 异常空对象 lastFrame 不应压制从未连接过的首次引导。
+  store.set("lastFrame", {})
+  const emptyHistory = page("connect")
+  emptyHistory.onShow()
+  assert.equal(emptyHistory.data.step, "guide")
+  assert.equal(emptyHistory.data.firstGuide, true)
+  emptyHistory.onUnload()
 })
 
-test("恢复出厂后打开一次配对指引，关闭后仍可手动查看", () => {
+test("恢复出厂后打开一次配对指引，关闭后仍可手动查看且不残留重置提示", () => {
   store.clear()
   store.set("lf-guide-seen", true)
   store.set("lf-repair-guide", true)
@@ -105,12 +129,64 @@ test("恢复出厂后打开一次配对指引，关闭后仍可手动查看", ()
   home.onShow()
   assert.equal(home.data.step, "guide")
   assert.equal(home.data.afterReset, true)
+  home.openGuide()
+  assert.equal(home.data.step, "guide")
+  assert.equal(home.data.afterReset, false)
   home.closeSheet()
   home.onHide()
   home.onShow()
   assert.equal(home.data.step, "")
   home.openGuide()
   assert.equal(home.data.step, "guide")
+  assert.equal(home.data.afterReset, false)
+  home.onUnload()
+})
+
+test("忘记设备后回到连接页自动弹出一次快速开始，且不带恢复出厂提示", async (t) => {
+  store.clear()
+  store.set("lf-guide-seen", true)
+  store.set("lastFrame", { identity: "aa:bb:cc:dd:ee:00", deviceId: "dev-1", name: "Frame" })
+  const prevShowModal = global.wx.showModal
+  const prevShowToast = global.wx.showToast
+  global.wx.showModal = ({ success }) => success && success({ confirm: true })
+  global.wx.showToast = () => {}
+  try {
+    const settings = page("firmware")
+    settings.forgetDevice()
+    assert.equal(store.get("lastFrame"), undefined)
+    assert.equal(store.get("lf-forget-guide"), true)
+    settings.onUnload && settings.onUnload()
+  } finally {
+    global.wx.showModal = prevShowModal
+    global.wx.showToast = prevShowToast
+  }
+  const home = page("connect")
+  home.onShow()
+  assert.equal(home.data.step, "guide")
+  assert.equal(home.data.afterReset, false)
+  assert.equal(home.data.firstGuide, true)
+  assert.equal(store.get("lf-forget-guide"), undefined)
+  home.closeSheet()
+  home.onHide()
+  home.onShow()
+  assert.equal(home.data.step, "")
+  home.openGuide()
+  assert.equal(home.data.step, "guide")
+  // 成功直连后清除残留的引导标记，避免后续普通断连误弹。
+  store.set("lf-repair-guide", true)
+  store.set("lf-forget-guide", true)
+  home.editAddress({ detail: { value: "127.0.0.1:8080" } })
+  t.mock.method(FrameSession, "wifi", () => ({
+    identity: "aa:bb:cc:dd:ee:00",
+    link: { kind: "wifi" },
+    label: () => "Frame",
+    async status() { return { identity: "aa:bb:cc:dd:ee:00" } },
+    async close() {},
+  }))
+  await home.connectWifi()
+  assert.equal(store.get("lf-repair-guide"), undefined)
+  assert.equal(store.get("lf-forget-guide"), undefined)
+  workspace.close()
   home.onUnload()
 })
 

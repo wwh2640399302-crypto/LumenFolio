@@ -7,14 +7,19 @@ const DURATION_PRESETS = [
   { minutes: 60, label: "1h" },
   { minutes: 120, label: "2h" },
 ]
-const { clearMiniProgramCaches } = require("../../frame/local-cache")
+const { clearMiniProgramCaches, rememberResetEpoch } = require("../../frame/local-cache")
 const workspace = require("../../frame/workspace")
 const connector = require("../../frame/connector")
 const { inspectFirmware } = require("../../frame/protocol")
 const { release, updateInfo, loadFirmware } = require("../../frame/firmware")
-const { wifiBrief, wifiFailure, validationError, standbyInfo, usbDiskInfo, pollWifi } = require("../../frame/wifi")
+const wifiApi = require("../../frame/wifi")
+const { wifiBrief, standbyInfo, usbDiskInfo } = wifiApi
 const { userMessage } = require("../../frame/errors")
 const { rememberedAddress, forgetAddress } = require("../../frame/session")
+const { withTimeout } = require("../../frame/async")
+const { readStorage, writeStorage, removeStorage } = require("../../frame/storage")
+const { subscribeSession, unsubscribePage } = require("../../frame/page-session")
+const { bumpWifiToken, submitWifiForm } = require("../../frame/wifi-form")
 
 function bluetoothMacFromIdentity(identity) {
   const parts = String(identity || "").trim().toLowerCase().split(":")
@@ -87,18 +92,16 @@ Page({
     deviceNameBusy: false,
     deviceNameError: "",
     deviceNameMessage: "",
-    footerText: "Rev 0.6.3 Designed by HankW & Dengdxx",
+    footerText: "Rev 0.6.4 Designed by HankW & Dengdxx",
   },
 
   onShow() {
     live.observe(this, workspace)
-    if (!this.unsubscribe) {
-      this.unsubscribe = workspace.subscribe((session) => {
-        if (session !== this.pageSession || Boolean(session) !== this.data.connected) {
-          this.bindSession(session)
-        }
-      })
-    }
+    subscribeSession(this, workspace, (session) => {
+      if (session !== this.pageSession || Boolean(session) !== this.data.connected) {
+        this.bindSession(session)
+      }
+    })
     const current = workspace.current()
     if (current !== this.pageSession || Boolean(current) !== this.data.connected) {
       this.bindSession(current)
@@ -113,6 +116,7 @@ Page({
       connectionKind,
       connectionLabel: session ? session.label() : "",
       currentVersion: session && session.lastStatus ? session.lastStatus.version || "" : "",
+      resetBusy: Boolean(session?.resetting),
     })
     if (this.owner !== session) {
       this.owner = session
@@ -188,29 +192,25 @@ Page({
   onUnload() {
     live.detach(this)
     clearTimeout(this.usbTimer)
-    this.wifiToken = (this.wifiToken || 0) + 1
-    if (this.unsubscribe) this.unsubscribe()
+    bumpWifiToken(this)
+    unsubscribePage(this)
   },
 
   onHide() {
     live.detach(this)
-    if (this.unsubscribe) {
-      this.unsubscribe()
-      this.unsubscribe = null
-    }
+    unsubscribePage(this)
     clearTimeout(this.usbTimer)
     this.pageSession = null
     this.playlistTicket = (this.playlistTicket || 0) + 1
-    this.wifiToken = (this.wifiToken || 0) + 1
-    this.resetToken = (this.resetToken || 0) + 1
-    if (this.data.resetMessage || this.data.resetError || this.data.resetBusy ||
+    bumpWifiToken(this)
+    const isResetting = Boolean(this.owner?.resetting || this.data.resetBusy)
+    if (!isResetting) this.resetToken = (this.resetToken || 0) + 1
+    if ((!isResetting && (this.data.resetMessage || this.data.resetError)) ||
         this.data.wifiDirty || this.data.wifiBusy || this.data.wifiPassword || this.data.showPassword ||
         this.data.wifiError || this.data.wifiMessage || this.data.usbDiskMessage ||
         this.data.usbDiskError || this.data.usbBusy) {
       this.setData({
-        resetMessage: "",
-        resetError: "",
-        resetBusy: false,
+        ...(isResetting ? {} : { resetMessage: "", resetError: "", resetBusy: false }),
         wifiDirty: false, showPassword: false,
         wifiBusy: false,
         wifiPassword: "",
@@ -247,7 +247,7 @@ Page({
       return
     }
     const session = workspace.current()
-    const saved = wx.getStorageSync("lastFrame") || {}
+    const saved = readStorage("lastFrame", {}) || {}
     const identity = (session && session.identity) || saved.identity || ""
     const label = (session && session.label && session.label()) || saved.name || "这台相框"
     wx.showModal({
@@ -257,7 +257,8 @@ Page({
       success: ({ confirm }) => {
         if (!confirm) return
         if (identity) forgetAddress(identity)
-        try { wx.removeStorageSync("lastFrame") } catch {}
+        removeStorage("lastFrame")
+        writeStorage("lf-forget-guide", true)
         connector.setManualOffline(true)
         this.setData({ hasHistory: false, factoryExpanded: false, openSection: "" })
         wx.showToast({ title: "已忘记设备", icon: "none" })
@@ -290,7 +291,7 @@ Page({
   /** 升级和恢复出厂都需要相框空闲且供电稳定，二次确认后重新检查。 */
   maintenanceLockReason(status) {
     if (this.data.busy) return "正在升级，请等待完成"
-    if (this.data.resetBusy) return "正在恢复出厂"
+    if (this.data.resetBusy || this.pageSession?.resetting || this.owner?.resetting) return "正在恢复出厂"
     if (this.data.wifiBusy) return "正在修改 Wi-Fi 或待机设置"
     if (this.data.usbBusy) return "正在切换 USB 连接模式"
     if (this.data.playlistBusy) return "正在同步轮播设置"
@@ -315,7 +316,7 @@ Page({
 
   onFrameStatus(session, status, wasLocked) {
     if (session !== this.pageSession || Boolean(session) !== this.data.connected) this.bindSession(session)
-    const savedName = (wx.getStorageSync("lastFrame") || {}).name || ""
+    const savedName = (readStorage("lastFrame", {}) || {}).name || ""
     const deviceName = status?.device_name || status?.project ||
       this.data.deviceName || savedName || "LumenFolio"
     const nameUpdate = this.data.deviceNameEditing ? {} : { deviceNameDraft: deviceName }
@@ -437,7 +438,7 @@ Page({
     if ((next === "usb" || next === "wifi") && this.pageSession && !this.data.wifiBusy) this.loadWifi()
     if (next === "info" && this.pageSession) this.pageSession.liveStatus().catch(() => {})
     if (next === "ota" && this.pageSession && !this.data.busy) this.pageSession.liveStatus().catch(() => {})
-    if (next === "factory") this.setData({ hasHistory: Boolean(wx.getStorageSync("lastFrame")), factoryExpanded: false })
+    if (next === "factory") this.setData({ hasHistory: Boolean(readStorage("lastFrame", null)), factoryExpanded: false })
   },
 
   applyWifi(wifi, extra = {}) {
@@ -477,12 +478,8 @@ Page({
     const ticket = this.playlistTicket = (this.playlistTicket || 0) + 1
     this.setData({ playlistBusy: true, playlistError: "" })
     this.refreshUpgradeLock()
-    let timer
     try {
-      const timeout = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error("读取相框设置超时，请重试")), 10000)
-      })
-      const playlist = await Promise.race([session.playlist(rule), timeout])
+      const playlist = await withTimeout(session.playlist(rule), 10000, "读取相框设置超时，请重试")
       if (session !== workspace.current() || ticket !== this.playlistTicket) return
       this.setData({
         playlist,
@@ -497,7 +494,6 @@ Page({
         })
       }
     } finally {
-      clearTimeout(timer)
       if (ticket === this.playlistTicket) {
         this.setData({ playlistBusy: false })
         this.refreshUpgradeLock()
@@ -682,34 +678,16 @@ Page({
   },
 
   async saveWifi() {
-    const session = workspace.current()
-    if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy || this.data.usbBusy || this.data.busy) return
-    if (!this.data.wifiDirty || this.data.diskBusy || this.data.resetBusy) return
-    const ssid = this.data.wifiSsid.trim()
-    const password = this.data.wifiPassword
-    const invalid = validationError(ssid, password)
-    if (invalid) {
-      this.setData({ wifiError: invalid })
-      return
-    }
-    const token = (this.wifiToken = (this.wifiToken || 0) + 1)
-    this.setData({ wifiBusy: true, wifiError: "", wifiMessage: "正在保存…" })
-    this.refreshUpgradeLock()
-    try {
-      await session.configureWifi(ssid, password)
-      if (token !== this.wifiToken) return
-      this.setData({ wifiMessage: "已保存，相框正在连接…", wifiError: "" })
-      let lastStatus = null
-      const status = await pollWifi(
-        session,
-        (next) => {
-          lastStatus = next
-          this.applyWifi(next)
-        },
-        { cancelled: () => token !== this.wifiToken },
-      )
-      if (token !== this.wifiToken || session !== workspace.current()) return
-      if (status && status.connected && status.ip) {
+    if (this.data.usbBusy || this.data.busy || !this.data.wifiDirty || this.data.diskBusy || this.data.resetBusy) return
+    await submitWifiForm(this, {
+      workspace,
+      wifiApi,
+      ssid: this.data.wifiSsid,
+      password: this.data.wifiPassword,
+      onBefore: () => this.refreshUpgradeLock(),
+      onAfter: () => this.refreshUpgradeLock(),
+      onStatus: (next) => this.applyWifi(next),
+      onConnected: (status, ssid) => {
         this.setData({
           wifiDirty: false, showPassword: false,
           wifiSsid: status.ssid || ssid,
@@ -717,22 +695,8 @@ Page({
           wifiError: "",
           wifiMessage: `已连接 ${status.ssid}，传图时自动使用 Wi-Fi`,
         })
-        return
-      }
-      this.setData({
-        wifiMessage: "",
-        wifiError: wifiFailure(status || lastStatus, { timedOut: !status }),
-      })
-    } catch (error) {
-      if (token === this.wifiToken) {
-        this.setData({ wifiError: userMessage(error, "保存 Wi-Fi 失败，请检查相框连接后重试。") })
-      }
-    } finally {
-      if (token === this.wifiToken) {
-        this.setData({ wifiBusy: false })
-        this.refreshUpgradeLock()
-      }
-    }
+      },
+    })
   },
 
   chooseLocal() {
@@ -832,16 +796,20 @@ Page({
       wx.showToast({ title: "连接已变化，请重新确认", icon: "none" })
       return
     }
-    if (!session || session.link.kind !== "bluetooth" || this.data.resetBusy ||
+    if (!session || session.link.kind !== "bluetooth" || this.data.resetBusy || session.resetting ||
         this.maintenanceLockReason(session.lastStatus)) return
     const token = (this.resetToken = (this.resetToken || 0) + 1)
+    session.resetting = true
     this.setData({ resetBusy: true, resetError: "", resetMessage: "正在恢复出厂，相框即将重启…" })
     this.refreshUpgradeLock()
     try {
       await session.factoryReset()
       // 只有设备明确回复 rebooting 才清理；恢复出厂后小程序也回到干净状态。
       if (session !== workspace.current() && workspace.current()) return
-      clearMiniProgramCaches()
+      const targetIdentity = session.identity || ""
+      const nextResetEpoch = (Number(session.lastStatus?.factory_reset_epoch) || 0) + 1
+      if (targetIdentity) rememberResetEpoch(targetIdentity, nextResetEpoch)
+      clearMiniProgramCaches({ preserveResetEpochs: true, targetIdentity })
       try { wx.setStorageSync("lf-repair-guide", true) } catch {}
       if (session === workspace.current()) workspace.close()
       if (token !== this.resetToken) return
@@ -866,6 +834,7 @@ Page({
         })
       }
     } finally {
+      session.resetting = false
       if (token === this.resetToken) {
         this.setData({ resetBusy: false })
         this.refreshUpgradeLock()

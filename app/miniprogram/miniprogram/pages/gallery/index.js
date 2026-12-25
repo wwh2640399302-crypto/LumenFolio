@@ -1,12 +1,18 @@
 const live = require("../../frame/live")
 const { durationLabel, chooseDuration } = require("../../frame/duration")
-const { MAX_THUMB_CACHE, cacheThumbnail, bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, saveThumbIndex } = require("../../frame/thumb")
+const { MAX_THUMB_CACHE, cacheThumbnail, removeCachedThumbs, bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
 const connector = require("../../frame/connector")
 const { normalizeFrameName, isProtectedFrameName, frameNameError } = require("../../frame/protocol")
 const { userMessage } = require("../../frame/errors")
 
 const { readGallery, saveGallery, sessionScope, thumbCacheKey } = require("../../frame/gallery-cache")
+const { subscribeSession, subscribeConnector, unsubscribePage } = require("../../frame/page-session")
+const { fetchThumbnailWithRetry } = require("../../frame/thumb-loader")
+
+function realRule(picture) {
+  return picture && picture.rule && !picture.rule.synthetic ? picture.rule : null
+}
 
 /** 已暂停的画面保持原有相对顺序，分页追加后仍只出现一个分组。 */
 function grouped(pictures) {
@@ -53,18 +59,12 @@ Page({
       live.observe(this, workspace)
       this.previewRequest = (this.previewRequest || 0) + 1
       this.resetDragState()
-      if (!this.unsubscribe) {
-        this.unsubscribe = workspace.subscribe((session) => {
-          if (this.pageHidden) return
-          if (session !== this.cachedSession) this.showSession(session)
-        })
-      }
-      if (!this.unsubscribeConn && typeof connector.subscribe === "function") {
-        this.unsubscribeConn = connector.subscribe((conn) => {
-          if (this.pageHidden) return
-          this.setData({ connBusy: Boolean(conn.connecting), hasHistory: Boolean(conn.hasHistory) })
-        })
-      }
+      subscribeSession(this, workspace, (session) => {
+        if (session !== this.cachedSession) this.showSession(session)
+      }, { guardHidden: true })
+      subscribeConnector(this, connector, (conn) => {
+        this.setData({ connBusy: Boolean(conn.connecting), hasHistory: Boolean(conn.hasHistory) })
+      }, { guardHidden: true })
       const conn = typeof connector.getState === "function" ? connector.getState() : { connecting: false, hasHistory: false }
       this.setData({ connBusy: Boolean(conn.connecting), hasHistory: Boolean(conn.hasHistory) })
       const session = workspace.current()
@@ -160,6 +160,7 @@ Page({
       this.prefetchFull = false
       this.thumbCache = loadThumbIndex()
       this.savingRule = false
+      this.displaying = false
       this.unmounted = session?.lastStatus?.mounted === false
       this.version = session?.lastStatus?.gallery_version
       this.renameRequest = null
@@ -280,16 +281,15 @@ Page({
     const current = () => !(signal && signal.aborted) && !this.pageHidden && session === workspace.current() &&
       this.data.pictures.some((picture) => thumbCacheKey(session, picture) === key)
     const start = Date.now()
-    let thumb
-    try {
-      thumb = await session.thumbnail(this.data.source, item.id, 2, "lth2", signal)
-    } catch (error) {
-      if (error.status !== 429 || !current()) throw error
-      await new Promise((resolve) => setTimeout(resolve, 180))
-      if (!current()) return
-      thumb = await session.thumbnail(this.data.source, item.id, 2, "lth2", signal)
-    }
-    if (!current()) return
+    const thumb = await fetchThumbnailWithRetry(session, {
+      source: this.data.source,
+      id: item.id,
+      scale: 2,
+      format: "lth2",
+      signal,
+      isCurrent: current,
+    })
+    if (!thumb || !current()) return
     const received = Date.now()
     const bmp = bmpFromThumb(thumb.data, thumb.width, thumb.height)
     const decoded = Date.now()
@@ -477,14 +477,7 @@ Page({
     this.cancelThumb()
     this.previewRequest += 1
     this.previewStartAt = 0
-    if (this.unsubscribe) {
-      this.unsubscribe()
-      this.unsubscribe = null
-    }
-    if (this.unsubscribeConn) {
-      this.unsubscribeConn()
-      this.unsubscribeConn = null
-    }
+    unsubscribePage(this)
   },
 
   onUnload() {
@@ -502,24 +495,13 @@ Page({
   clearPictureCache(id) {
     if (!this.thumbCache) this.thumbCache = loadThumbIndex()
     const prefix = `${sessionScope(workspace.current())}::${id}::`
-    let changed = false
-    for (const [key, path] of this.thumbCache.entries()) {
-      if (key.startsWith(prefix)) {
-        this.thumbCache.delete(key)
-        removeFile(path)
-        changed = true
-      }
-    }
-    if (changed) saveThumbIndex(this.thumbCache)
+    removeCachedThumbs((key) => key.startsWith(prefix), this.thumbCache)
     this.thumbPath = ""
   },
 
   clearThumbCache() {
-    if (this.thumbCache) {
-      for (const path of this.thumbCache.values()) removeFile(path)
-      this.thumbCache.clear()
-      saveThumbIndex(this.thumbCache)
-    }
+    if (!this.thumbCache) this.thumbCache = loadThumbIndex()
+    removeCachedThumbs(() => true, this.thumbCache)
     this.thumbPath = ""
   },
 
@@ -527,15 +509,7 @@ Page({
     if (!this.thumbCache || !session) return
     const prefix = `${sessionScope(session)}::`
     const valid = new Set(pictures.map((item) => thumbCacheKey(session, item)))
-    let changed = false
-    for (const [key, path] of this.thumbCache.entries()) {
-      if (key.startsWith(prefix) && !valid.has(key)) {
-        this.thumbCache.delete(key)
-        removeFile(path)
-        changed = true
-      }
-    }
-    if (changed) saveThumbIndex(this.thumbCache)
+    removeCachedThumbs((key) => key.startsWith(prefix) && !valid.has(key), this.thumbCache)
   },
 
   /** 先等待孤立文件与旧缩略图释放后再重试写入，保留正在显示和上传的文件。 */
@@ -782,7 +756,7 @@ Page({
     const previous = this.data.pictures.find(item => item.id === this.data.selected)
     const current = pictures.find(item => item.id === this.data.selected)
     if (previous && current && thumbCacheKey(session, previous) === thumbCacheKey(session, current)) {
-      return { selected: current.id, rule: current.rule }
+      return { selected: current.id, rule: realRule(current) }
     }
     this.previewRequest = (this.previewRequest || 0) + 1
     return { selected: "", rule: null, preview: "", previewLoading: false, previewError: "" }
@@ -878,7 +852,7 @@ Page({
     const hitPath = cached()
     this.previewStartAt = Date.now()
     this.previewRetried = false
-    this.setData({ selected: id, rule: picture.rule, preview: hitPath || "", previewLoading: !hitPath, previewError: "", previewCanRetry: false, error: "" })
+    this.setData({ selected: id, rule: realRule(picture), preview: hitPath || "", previewLoading: !hitPath, previewError: "", previewCanRetry: false, error: "" })
     if (hitPath) {
       this.thumbCache.delete(key)
       this.thumbCache.set(key, hitPath)
@@ -927,11 +901,11 @@ Page({
         if (!this.pageHidden && (current() || lostSession)) {
           this.setData({
             selected: id,
-            rule: picture.rule,
+            rule: realRule(picture),
             preview: "",
             previewLoading: false,
             previewError: afterConn.errorMessage || msg,
-            previewCanRetry: Boolean(netErr || afterConn.phase === "wifi_degraded" || lostSession),
+            previewCanRetry: Boolean(netErr || afterConn.phase === "wifi_degraded" || lostSession || error.status === 503 || error.status === 429),
           })
         }
       }
@@ -949,7 +923,8 @@ Page({
   },
 
   async onPreviewError(event) {
-    if (this.pageHidden || event.currentTarget.dataset.path !== this.data.preview) return
+    const failedPath = event.currentTarget.dataset.path
+    if (this.pageHidden || failedPath !== this.data.preview) return
     const session = workspace.current()
     const id = this.data.selected
     const picture = this.data.pictures.find((item) => item.id === id)
@@ -957,9 +932,9 @@ Page({
     const key = thumbCacheKey(session, picture)
     if (this.thumbCache && this.thumbCache.has(key)) {
       const broken = this.thumbCache.get(key)
-      this.thumbCache.delete(key)
-      removeFile(broken)
-      saveThumbIndex(this.thumbCache)
+      if (broken === failedPath) {
+        removeCachedThumbs((k) => k === key, this.thumbCache, failedPath)
+      }
       if (this.previewRetried) {
         this.setData({ preview: "", previewLoading: false, previewError: "预览图片渲染失败" })
         return
@@ -1096,7 +1071,7 @@ Page({
       this.setData({
         pictures,
         selected: stillSelected ? result.id : this.data.selected,
-        rule: stillSelected ? pictures.find((item) => item.id === result.id).rule : this.data.rule,
+        rule: stillSelected ? realRule(pictures.find((item) => item.id === result.id)) : this.data.rule,
         preview: stillSelected ? "" : this.data.preview,
         previewLoading: false,
         previewError: "",
@@ -1104,6 +1079,7 @@ Page({
         renameValue: "",
         renameBusy: false,
       })
+      saveGallery(session, this.data)
       wx.showToast({ title: "已重命名", icon: "none" })
       this.prefetchThumbs()
     } catch (error) {
@@ -1170,8 +1146,9 @@ Page({
 
   async display() {
     const session = workspace.current()
-    if (!session || this.data.snapshot || this.data.busy || this.data.orderBusy ||
+    if (!session || this.displaying || this.data.snapshot || this.data.busy || this.data.orderBusy ||
         this.data.diskBusy || this.data.liveBusy || !this.data.selected) return
+    this.displaying = true
     this.setData({ busy: true, error: "" })
     try {
       await session.display(this.data.source, this.data.selected)
@@ -1181,9 +1158,10 @@ Page({
       if (session !== workspace.current()) return
       this.setData({ error: userMessage(error, "安排显示失败，请检查相框连接后重试。") })
     } finally {
+      this.displaying = false
       if (session === workspace.current()) {
         this.setData({ busy: false })
-        this.prefetchThumbs()
+        if (!this.data.liveBusy) this.prefetchThumbs()
       }
     }
   },
@@ -1214,15 +1192,7 @@ Page({
       if (session !== workspace.current()) return
       if (this.thumbCache && session) {
         const prefix = `${sessionScope(session)}::${removedId}::`
-        let changed = false
-        for (const [key, path] of this.thumbCache.entries()) {
-          if (key.startsWith(prefix)) {
-            this.thumbCache.delete(key)
-            removeFile(path)
-            changed = true
-          }
-        }
-        if (changed) saveThumbIndex(this.thumbCache)
+        removeCachedThumbs((key) => key.startsWith(prefix), this.thumbCache)
       }
       this.thumbPath = ""
       this.setData({ selected: "", preview: "", previewLoading: false, busy: false })
@@ -1252,7 +1222,10 @@ function present(picture, source) {
       canSchedule: Number.isInteger(picture.daily_minute),
       daily_minute: picture.daily_minute,
       dailyTime: picture.daily_minute >= 0 ? clockText(picture.daily_minute) : "",
-    } : null,
+    } : (isWidget ? {
+      // 组件帧无轮播规则时占位，避免 WXML 误标为「SD 卡照片」；面板开关仍由 realRule() 过滤。
+      id: picture.id, enabled: true, minutes: 0, label: "组件", synthetic: true,
+    } : null),
     removable: source === "sd" && Boolean(picture.id) && !isWidget,
   }
 }

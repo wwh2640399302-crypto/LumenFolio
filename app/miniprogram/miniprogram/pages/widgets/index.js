@@ -9,6 +9,9 @@ const { ensureMemoSong, isMemoSongReady } = require("../../frame/memo-font")
 const { readWidgets, saveWidgets } = require("../../frame/gallery-cache")
 const { userMessage } = require("../../frame/errors")
 const { createUploadProgress } = require("../../frame/progress")
+const { subscribeSession, unsubscribePage } = require("../../frame/page-session")
+const { readStorage } = require("../../frame/storage")
+const { fetchThumbnailWithRetry } = require("../../frame/thumb-loader")
 
 const types = [
   { kind: "weather", name: "天气", hint: "实时天气与预报", tone: "tone-blue", icon: "icon-weather" },
@@ -20,10 +23,12 @@ const types = [
 function weatherItem(playlist) {
   const type = types.find((item) => item.kind === "weather")
   const weather = playlist && playlist.weather
+  const place = weather ? location.placeLabel(weather) : ""
+  const title = place || (weather && weather.location_configured ? "已定位" : "未设置地点")
   return {
     kind: "weather",
     id: "weather.bin",
-    title: type.name,
+    title,
     label: type.name,
     hint: type.hint,
     icon: type.icon,
@@ -49,7 +54,7 @@ function describeDate(dateText) {
 function initialData() {
   return {
     previewError: "", previewReady: false,
-    formats: {}, formatPanel: "", taskFocus: -1, fontLoading: false,
+    formats: {}, formatPanel: "", taskFocus: -1, fontLoading: false, fontFallback: false,
     alignments: [{ id: "left", name: "左对齐" }, { id: "center", name: "居中" }, { id: "right", name: "右对齐" }],
     memoLayouts: widget.MEMO_LAYOUTS, memoColors: widget.MEMO_COLORS, ...widget.memoDraft(), tasks: [],
     types, heading: "组件", kind: "", items: [], itemsLoading: false, busy: false, connected: false,
@@ -69,11 +74,9 @@ Page({
   onShow() {
     live.observe(this, workspace)
     this.pageHidden = false
-    if (!this.unsubscribe) {
-      this.unsubscribe = workspace.subscribe((session) => {
-        if (this.owner !== session) this.bindSession(session)
-      })
-    }
+    subscribeSession(this, workspace, (session) => {
+      if (this.owner !== session) this.bindSession(session)
+    })
     this.bindSession(workspace.current())
   },
 
@@ -102,7 +105,8 @@ Page({
     if (!this.data.kind) {
       let identity = session?.identity || ""
       if (!identity) {
-        try { identity = wx.getStorageSync("lastFrame")?.identity || "" } catch {}
+        const saved = readStorage("lastFrame", null)
+        identity = saved && saved.identity ? saved.identity : ""
       }
       if (identity && (this.cachedIdentity !== identity || !this.data.items.length)) {
         const cached = readWidgets(identity)
@@ -119,6 +123,7 @@ Page({
   onHide() {
     live.detach(this)
     this.pageHidden = true
+    unsubscribePage(this)
     this.cancelPending()
     this.clearWeatherThumb()
     this.buffer = null
@@ -134,6 +139,7 @@ Page({
 
   cancelPending() {
     this.listTicket = (this.listTicket || 0) + 1
+    this.fontTicket = (this.fontTicket || 0) + 1
     if (this.weatherPreviewSignal) {
       this.weatherPreviewSignal.aborted = true
       this.weatherPreviewSignal.cancel?.()
@@ -144,7 +150,7 @@ Page({
       this.saveSignal.cancel?.()
       this.saveSignal = null
     }
-    this.setData({ itemsLoading: false, playlistBusy: false, weatherBusy: false })
+    this.setData({ itemsLoading: false, playlistBusy: false, weatherBusy: false, weatherPreviewLoading: false, fontLoading: false })
     this.pageSession = null
     this.playlistTicket = (this.playlistTicket || 0) + 1
     this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
@@ -165,7 +171,7 @@ Page({
   },
 
   onUnload() {
-    if (this.unsubscribe) this.unsubscribe()
+    unsubscribePage(this)
     this.onHide()
     removeFile(this.weatherThumbPath)
     this.weatherThumbPath = ""
@@ -310,7 +316,8 @@ Page({
   back() {
     this.weatherTicket = (this.weatherTicket || 0) + 1
     this.playlistTicket = (this.playlistTicket || 0) + 1
-    this.setData({ playlistBusy: false, weatherBusy: false })
+    this.fontTicket = (this.fontTicket || 0) + 1
+    this.setData({ playlistBusy: false, weatherBusy: false, weatherPreviewLoading: false, fontLoading: false, fontFallback: false })
     clearTimeout(this.weatherTimer)
     this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
     if (this.weatherPreviewSignal) {
@@ -362,8 +369,9 @@ Page({
     const date = new Date(target * 86400000).toISOString().slice(0, 10)
     this.locationTicket = (this.locationTicket || 0) + 1
     this.citySearchTicket = (this.citySearchTicket || 0) + 1
+    this.fontTicket = (this.fontTicket || 0) + 1
     this.setData({
-      previewError: "", previewReady: false,
+      previewError: "", previewReady: false, fontLoading: false, fontFallback: false,
       kind, heading: type.name, title: item ? item.title : (kind === "calendar" ? "月历" : type.name), body: item ? item.body : "",
       editing: item ? item.id : "", editingRule: item && item.rule ? item.rule : null, error: "", progress: "",
       template: Boolean(item && item.template),
@@ -377,26 +385,58 @@ Page({
     }, () => {
       if (kind === "weather") this.syncPlaylist()
       else if (kind === "memo" && widget.hasSong(this.data.marks) && !isMemoSongReady()) {
-        this.ensureSongFont().then((ok) => {
-          if (ok && !this.pageHidden && this.data.kind === "memo" && this.data.editing === (item ? item.id : "")) {
-            this.preview()
-          }
+        const editingId = item ? item.id : ""
+        const owner = this.owner
+        const ticket = this.fontTicket
+        this.ensureSongFont().then(() => {
+          if (this.pageHidden || this.owner !== owner || this.fontTicket !== ticket ||
+              this.data.kind !== "memo" || this.data.editing !== editingId) return
+          this.preview()
         })
       } else this.preview()
     })
   },
 
   async ensureSongFont() {
-    if (isMemoSongReady()) return true
+    if (isMemoSongReady()) {
+      if (this.data.fontFallback) this.setData({ fontFallback: false })
+      return true
+    }
+    const owner = this.owner
+    const kind = this.data.kind
+    const editing = this.data.editing
+    const ticket = this.fontTicket || 0
+    const active = () => !this.pageHidden && this.owner === owner && (this.fontTicket || 0) === ticket &&
+      this.data.kind === kind && this.data.editing === editing
     this.setData({ fontLoading: true, progress: "正在加载宋体字库…", error: "" })
     try {
       await ensureMemoSong()
-      this.setData({ fontLoading: false, progress: "" })
+      if (active()) this.setData({ fontLoading: false, fontFallback: false, progress: "" })
       return true
-    } catch (error) {
-      this.setData({ fontLoading: false, progress: "", error: userMessage(error, "宋体字库加载失败，请重试") })
+    } catch {
+      if (active()) {
+        this.setData({
+          fontLoading: false,
+          fontFallback: true,
+          progress: "",
+          error: "宋体字库加载失败，当前以系统字体预览",
+        })
+      }
       return false
     }
+  },
+
+  async retrySongFont() {
+    if (this.data.busy || this.data.fontLoading || this.data.kind !== "memo") return
+    const owner = this.owner
+    const ticket = this.fontTicket || 0
+    const ok = await this.ensureSongFont()
+    if (!ok || this.pageHidden || this.owner !== owner || (this.fontTicket || 0) !== ticket ||
+        this.data.kind !== "memo") return
+    if (this.editor && this.data.memoStyle.id !== "plan") {
+      this.editor.setContents({ delta: widget.toDelta(this.model()) })
+    }
+    this.preview()
   },
 
   memoFields(draft) {
@@ -465,10 +505,13 @@ Page({
       if (!res?.context || this.data.kind !== "memo" || this.data.memoStyle.id === "plan") return
       this.editor = res.context
       const editor = this.editor
+      const owner = this.owner
+      const ticket = this.fontTicket || 0
       const model = this.model()
       if (widget.hasSong(model.marks) && !isMemoSongReady()) {
         const ok = await this.ensureSongFont()
-        if (!ok || editor !== this.editor || this.pageHidden) return
+        if (editor !== this.editor || this.pageHidden || this.owner !== owner || (this.fontTicket || 0) !== ticket) return
+        if (!ok) this.preview()
       }
       editor.setContents({
         delta: widget.toDelta(model),
@@ -614,9 +657,15 @@ Page({
     }
     if (!this.data.previewReady) return
     const owner = this.owner
+    let model
+    try {
+      model = this.model()
+    } catch (error) {
+      this.setData({ previewReady: false, previewError: error.message || "请检查组件内容" })
+      return
+    }
     this.createSelectorQuery().select("#sheet").fields({ node: true }).exec(([result]) => {
       if (!result || !result.node || owner !== this.owner || this.pageHidden) return
-      const model = this.model()
       const grid = this.data.kind === "memo" && this.data.memoStyle.id === "grid"
       if (grid) widget.paint(result.node.getContext("2d"), model, undefined, !model.body.trim())
       wx.canvasToTempFilePath({
@@ -636,7 +685,13 @@ Page({
     const session = this.pageSession
     if (!session || session !== workspace.current() || !this.data.previewReady ||
         this.data.busy || this.data.diskBusy || this.data.cardMissing || this.data.liveBusy || this.data.playlistBusy) return
-    const model = this.model()
+    let model
+    try {
+      model = this.model()
+    } catch (error) {
+      this.setData({ previewReady: false, previewError: error.message || "请检查组件内容", error: userMessage(error, "请检查组件内容") })
+      return
+    }
     if (model.kind === "memo" && model.layout === "grid" && !model.body.trim()) {
       this.setData({ error: "请填写备忘内容" })
       return
@@ -849,7 +904,7 @@ Page({
   },
 
   updateWeather(change) {
-    if (this.data.playlistBusy || this.data.diskBusy || !this.data.playlist ||
+    if (this.data.playlistBusy || this.data.diskBusy || !this.data.playlist || !this.data.playlist.weather ||
         this.pageSession !== workspace.current()) {
       return Promise.resolve()
     }
@@ -1125,8 +1180,15 @@ Page({
     const ticket = this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
     this.setData({ weatherPreviewLoading: true, weatherPreviewError: "" })
     try {
-      const thumb = await session.thumbnail("sd", "weather.bin", 2, "lth2", signal)
-      if (signal.aborted || this.weatherPreviewTicket !== ticket || this.pageSession !== session) return
+      const thumb = await fetchThumbnailWithRetry(session, {
+        source: "sd",
+        id: "weather.bin",
+        scale: 2,
+        format: "lth2",
+        signal,
+        isCurrent: () => !signal.aborted && this.weatherPreviewTicket === ticket && this.pageSession === session,
+      })
+      if (!thumb || signal.aborted || this.weatherPreviewTicket !== ticket || this.pageSession !== session) return
       const bmp = bmpFromThumb(thumb.data, thumb.width, thumb.height)
       // 先释放旧天气预览再写新图，避免刷新瞬间双份 481 KB BMP 叠加占用空间。
       const { unlinkSyncOrAsync } = require("../../frame/thumb")
@@ -1151,7 +1213,10 @@ Page({
         })
       }
     } finally {
-      if (this.weatherPreviewSignal === signal) this.weatherPreviewSignal = null
+      if (this.weatherPreviewSignal === signal) {
+        this.weatherPreviewSignal = null
+        if (this.data.weatherPreviewLoading) this.setData({ weatherPreviewLoading: false })
+      }
     }
   },
 
@@ -1187,9 +1252,13 @@ Page({
     const session = workspace.current()
     const id = this.data.editing
     if (!id || this.data.busy || this.data.playlistBusy || this.data.diskBusy || this.data.cardMissing || this.data.liveBusy) return
+    let label = this.data.title || this.data.heading
+    try {
+      label = this.model().title || label
+    } catch {}
     wx.showModal({
       title: "移除组件",
-      content: `从相框移除「${this.model().title || this.data.heading}」？已保存的内容将被删除。`,
+      content: `从相框移除「${label}」？已保存的内容将被删除。`,
       confirmText: "确认移除",
       success: (res) => { if (res.confirm && session === workspace.current() && id === this.data.editing) this.confirmCloseWidget(id) },
     })

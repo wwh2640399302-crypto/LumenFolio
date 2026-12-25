@@ -409,6 +409,47 @@ function removeFile(path) {
   } catch {}
 }
 
+/** 重读持久索引后按条件删除缩略图条目，提交成功后再回收文件，避免覆盖其他页面的新缓存。 */
+function removeCachedThumbs(predicate, index = null, matchPath = "") {
+  const persisted = loadThumbIndex()
+  const removed = new Set()
+  let changed = false
+  for (const [key, path] of [...persisted.entries()]) {
+    if (!predicate(key, path)) continue
+    if (matchPath && path !== matchPath) continue
+    persisted.delete(key)
+    removed.add(path)
+    changed = true
+  }
+  if (changed) {
+    const committed = persisted.size
+      ? saveThumbIndex(persisted)
+      : (() => {
+          if (typeof wx !== "undefined" && typeof wx.removeStorageSync === "function") {
+            try { wx.removeStorageSync(THUMB_CACHE_STORAGE); return true } catch { return false }
+          }
+          return saveThumbIndex(persisted)
+        })()
+    if (!committed) return false
+  }
+  if (index) {
+    for (const [key, path] of [...index.entries()]) {
+      if (!predicate(key, path)) continue
+      if (matchPath && path !== matchPath) continue
+      index.delete(key)
+      removed.add(path)
+    }
+    for (const [key, path] of persisted.entries()) {
+      if (!index.has(key)) index.set(key, path)
+    }
+  }
+  for (const path of removed) {
+    if (isProtectedFile(path)) pendingDelete.add(path)
+    else removeFile(path)
+  }
+  return changed || removed.size > 0
+}
+
 /** 设备已确认重置时，仅清理该设备的持久预览。 */
 function forgetDeviceThumbs(identity) {
   if (!identity) return
@@ -469,7 +510,7 @@ async function reclaimThumbSpace(extraProtected = new Set(), maxEvict = MAX_THUM
     } else saveThumbIndex(index)
     cacheVersion += 1
   }
-  if (maxEvict >= 999 && tasks.length === 0) {
+  if (maxEvict >= 999) {
     const coverList = coverEntries()
     const keepCovers = coverList.filter(entry => isProtectedFile(entry.path, extraProtected))
     if (keepCovers.length !== coverList.length) {
@@ -526,6 +567,7 @@ module.exports = {
   unlinkSyncOrAsync,
   allocateRingPath,
   cacheThumbnail,
+  removeCachedThumbs,
   coverEntries,
   findThumb,
   findCover,

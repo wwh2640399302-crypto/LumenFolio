@@ -51,6 +51,8 @@ test("连接后读到恢复出厂完成状态时也会清空旧缓存", () => {
     lastFrame: { identity: "aa:bb:cc:dd:ee:00", name: "旧名称" },
     "lf-gallery-v1:aa:bb:cc:dd:ee:00": { pictures: [{ id: "old.bin" }] },
     "lf-current-v1:aa:bb:cc:dd:ee:00": { current: "old.bin" },
+    "lf-cover-tone-aa:bb:cc:dd:ee:00": "tone-coral",
+    "lf-cover-tone-11:22:33:44:55:66": "tone-blue",
   }
   installWx(storage, ["frame-thumb-1-2.bmp"])
   const link = {
@@ -77,6 +79,9 @@ test("连接后读到恢复出厂完成状态时也会清空旧缓存", () => {
   assert.equal(storage.lastFrame, undefined)
   assert.equal(storage["lf-gallery-v1:aa:bb:cc:dd:ee:00"], undefined)
   assert.equal(storage["lf-current-v1:aa:bb:cc:dd:ee:00"], undefined)
+  assert.equal(storage["lf-cover-tone-aa:bb:cc:dd:ee:00"], undefined)
+  assert.equal(storage["lf-cover-tone-11:22:33:44:55:66"], "tone-blue")
+  assert.equal(storage["lf-repair-guide"], true)
 })
 
 test("同一恢复出厂次数重连或重新编译不会重复清空缓存", () => {

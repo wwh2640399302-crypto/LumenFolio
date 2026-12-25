@@ -127,8 +127,8 @@
           <view class="line-icon sm icon-upload"></view>
         </view>
         <view class="task-content">
-          <view class="task-meta">Wi-Fi 约数秒 · 蓝牙约 2 分钟</view>
           <view class="task-title">{{busy ? '正在处理…' : (error && picture ? '重新发送' : '上传到相框')}}</view>
+          <view class="task-meta">{{busy ? '请保持相框在线，勿关闭小程序' : '优先 Wi-Fi 传输，未联网时走蓝牙'}}</view>
         </view>
       </button>
       <view wx:if="{{storageError && !diskBusy}}" class="stack">

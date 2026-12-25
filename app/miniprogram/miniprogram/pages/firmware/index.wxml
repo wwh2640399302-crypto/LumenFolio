@@ -64,7 +64,7 @@
         <view class="line-icon icon-wifi"></view>
         <view class="heading">当前通过 Wi-Fi 连接</view>
         <view class="muted">当前地址：{{connectionLabel}}</view>
-        <view class="muted">修改相框 Wi-Fi 需要先切到蓝牙，避免改网后当前 Wi-Fi 会话立即中断。</view>
+        <view class="muted">请先通过蓝牙连接后再修改 Wi-Fi。</view>
       </view>
       <view class="empty-card stack" wx:else>
         <view class="line-icon icon-wifi"></view>

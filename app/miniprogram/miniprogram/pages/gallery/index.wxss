@@ -22,7 +22,7 @@
 .section-loading {
   width: 180rpx;
   padding: 6rpx 8rpx;
-  border-width: 3rpx;
+  border-width: 2rpx;
 }
 
 .section-loading .loading-bar-track {
@@ -56,7 +56,7 @@
   width: 82rpx;
   height: 82rpx;
   border-radius: 50%;
-  border: 3rpx solid #161616;
+  border: 2rpx solid #161616;
   background: rgba(255, 253, 248, 0.88);
   transition: transform 0.12s ease, background-color 0.12s ease;
 }
@@ -126,7 +126,7 @@
   margin: 0 auto;
   overflow: hidden;
   background: #F7F5EE;
-  border-radius: 44rpx;
+  border-radius: 36rpx;
   border: 4rpx solid #161616;
 }
 
@@ -176,7 +176,7 @@
   max-width: 100%;
   padding: 10rpx 12rpx;
   border-radius: 999rpx;
-  border: 4rpx solid #161616;
+  border: 2rpx solid #161616;
   background: #FFFDF8;
 }
 
@@ -193,16 +193,7 @@
   height: 100%;
   border-radius: 999rpx;
   background: #161616;
-  animation: previewProgress 1.15s ease-in-out infinite;
-}
-
-@keyframes previewProgress {
-  from {
-    transform: translateX(-110%);
-  }
-  to {
-    transform: translateX(270%);
-  }
+  animation: loadingBar 1.15s ease-in-out infinite;
 }
 
 @keyframes previewIn {
@@ -255,7 +246,7 @@
   flex-direction: column;
   justify-content: flex-end;
   background: rgba(22, 22, 22, 0.45);
-  animation: maskFade 0.3s ease-out both;
+  animation: maskFade 0.22s ease-out both;
 }
 
 .sheet-panel {
@@ -264,12 +255,12 @@
   overflow-y: auto;
   width: 100%;
   padding: 18rpx 32rpx 40rpx;
-  border-radius: 44rpx 44rpx 0 0;
+  border-radius: 36rpx 36rpx 0 0;
   border: 4rpx solid #161616;
   border-bottom: 0;
   background: #FFFDF8;
   box-shadow: 0 -8rpx 28rpx rgba(22, 22, 22, 0.14);
-  animation: sheetUp 0.44s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: sheetUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .sheet-handle {
@@ -290,7 +281,7 @@
   min-height: 112rpx;
   margin: 10rpx 0 0 !important;
   padding: 0 32rpx !important;
-  border-radius: 34rpx;
+  border-radius: 999rpx;
   border: 4rpx solid #161616;
   font-size: 34rpx;
   font-weight: 800;
@@ -302,29 +293,13 @@
   width: 100% !important;
   min-height: 88rpx;
   margin-top: 14rpx !important;
-  border-radius: 32rpx;
+  border-radius: 999rpx;
   background: transparent !important;
   border: 0 !important;
   box-shadow: none !important;
   color: #6B675E !important;
   font-size: 28rpx;
   font-weight: 700;
-}
-
-@keyframes maskFade {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-@keyframes sheetUp {
-  from {
-    transform: translateY(100%);
-    opacity: 0;
-  }
-  to {
-    transform: translateY(0);
-    opacity: 1;
-  }
 }
 
 .empty-card {
@@ -335,6 +310,15 @@
   gap: 12rpx;
   padding: 56rpx 32rpx;
   text-align: center;
+}
+
+.gallery-loading-card {
+  gap: 14rpx;
+  padding: 64rpx 36rpx;
+}
+
+.gallery-loading-bar {
+  margin-top: 12rpx;
 }
 
 @media (prefers-color-scheme: dark) {

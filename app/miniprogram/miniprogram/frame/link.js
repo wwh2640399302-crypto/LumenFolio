@@ -7,6 +7,7 @@
  */
 
 const { binaryHeaders, decodeHttp, decodeText, isComplete, requestPath } = require("./http")
+const { withTimeout } = require("./async")
 
 const SERVICE = "9FA16700-7E6B-4D75-89C4-5C79B25EAC01"
 const WRITE = "9FA16701-7E6B-4D75-89C4-5C79B25EAC01"
@@ -93,27 +94,111 @@ function promisify(method, options) {
   })
 }
 
-function withTimeout(promise, ms, message) {
-  let timer = null
-  const timeout = new Promise((resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), ms)
-  })
-  return Promise.race([promise, timeout]).then(
-    (value) => {
-      clearTimeout(timer)
-      return value
-    },
-    (error) => {
-      clearTimeout(timer)
-      throw error
-    },
-  )
-}
-
 function cancelError(message = "已取消上传") {
   const error = new Error(message)
   error.cancelled = true
   return error
+}
+
+function closedError(message = "相框连接已关闭") {
+  const error = new Error(message)
+  error.closed = true
+  return error
+}
+
+function disconnectError(message = "蓝牙连接已断开") {
+  const error = new Error(message)
+  error.disconnected = true
+  return error
+}
+
+/** 仅明确属于固件未提交窗口的 ATT 长度/序列校验失败才允许回退重传。 */
+function isSafeBurstRetryError(error) {
+  if (!error || error.cancelled || error.closed || error.disconnected) return false
+  const text = String((error && (error.errMsg || error.message)) || "")
+  if (/timeout|timed out|unlikely|disconnect|closed|中断|断开|超时|无响应/i.test(text)) return false
+  const code = error.errCode || error.code
+  if (code === 13) return true
+  return /INVALID_ATTR_VALUE_LEN|invalid attr(?:ibute)? value len|length mismatch|burst.*mismatch|att(?: error)?\s*(?:0x0d|\b13\b)/i.test(text)
+}
+
+/** 增量判断 HTTP chunked 响应体是否收齐，避免每个 BLE 分片重复拼接扫描。 */
+function createChunkedTracker() {
+  let state = "size"
+  let line = ""
+  let remaining = 0
+  let trailerLineLen = 0
+  return {
+    feed(chunk) {
+      let i = 0
+      const len = chunk.length
+      while (i < len && state !== "done") {
+        if (state === "size") {
+          const byte = chunk[i++]
+          if (byte === 10 && line.endsWith("\r")) {
+            const sizeText = line.slice(0, -1).split(";")[0].trim()
+            line = ""
+            if (!/^[0-9a-f]+$/i.test(sizeText)) {
+              state = "invalid"
+              return false
+            }
+            const size = Number.parseInt(sizeText, 16)
+            if (size === 0) {
+              state = "trailer"
+              trailerLineLen = 0
+            } else {
+              remaining = size
+              state = "data"
+            }
+          } else {
+            line += String.fromCharCode(byte)
+          }
+        } else if (state === "data") {
+          const take = Math.min(remaining, len - i)
+          remaining -= take
+          i += take
+          if (remaining === 0) state = "crlf"
+        } else if (state === "crlf") {
+          const byte = chunk[i++]
+          if (byte === 13) {
+            state = "crlf-lf"
+          } else {
+            state = "invalid"
+            return false
+          }
+        } else if (state === "crlf-lf") {
+          const byte = chunk[i++]
+          if (byte === 10) {
+            state = "size"
+          } else {
+            state = "invalid"
+            return false
+          }
+        } else if (state === "trailer") {
+          const byte = chunk[i++]
+          if (byte === 13) {
+            line = "\r"
+          } else if (byte === 10 && line === "\r") {
+            line = ""
+            if (trailerLineLen === 0) {
+              state = "done"
+              return true
+            }
+            trailerLineLen = 0
+          } else {
+            if (line === "\r") {
+              trailerLineLen += 1
+              line = ""
+            }
+            trailerLineLen += 1
+          }
+        } else {
+          return false
+        }
+      }
+      return state === "done"
+    },
+  }
 }
 
 function delay(ms) {
@@ -282,9 +367,8 @@ class FrameLink {
   markDisconnected(generation) {
     if (generation !== undefined && generation !== this.connectionGeneration) return false
     this.connectionGeneration += 1
-    this.stopKeepalive()
-    this.detachConnectionListener()
-    this.detachMtuListener()
+    // 立即唤醒挂起的读操作，避免断连后仍等到超时上限。
+    this.stopReader(disconnectError("蓝牙连接已断开"))
     // 删除失效的共享会话后再通知页面，避免重连取到同一个失效编号。
     const key = String(this.deviceId || "")
     const slot = this.bridgeSession && bridgeSlots.get(key)
@@ -312,8 +396,7 @@ class FrameLink {
   async close() {
     this.closed = true
     this.connectionGeneration += 1
-    this.stopReader()
-    this.stopKeepalive()
+    this.stopReader(closedError("相框连接已关闭"))
     if (this.kind !== "bluetooth" || !this.deviceId) return
     if (isDevtools()) {
       const session = this.bridgeSession
@@ -617,9 +700,7 @@ class FrameLink {
       if (this.onConnectionChange) this.onConnectionChange(true)
       console.log("[ble] ready")
     } catch (error) {
-      this.stopKeepalive()
-      this.detachConnectionListener()
-      this.detachMtuListener()
+      this.stopReader()
       this.connected = false
       this.writeId = ""
       this.readId = ""
@@ -718,7 +799,6 @@ class FrameLink {
       return
     }
 
-    const burstChunk = Math.max(1, this.maxWrite - 2)
     let burstFailures = 0
     let offset = 0
     while (offset < payload.byteLength) {
@@ -727,12 +807,28 @@ class FrameLink {
         await writeReliableRange(offset, payload.byteLength)
         return
       }
+      const burstChunk = Math.max(1, this.maxWrite - 2)
       const windowLimit = Math.min(BURST_WINDOW * burstChunk, BURST_CAP)
-      const windowBytes = Math.min(payload.byteLength - offset, windowLimit)
-      const count = Math.ceil(windowBytes / burstChunk)
+      let windowBytes = Math.min(payload.byteLength - offset, windowLimit)
+      let count = Math.ceil(windowBytes / burstChunk)
+      let sentInWindow = 0
+      let commitStarted = false
       try {
         for (let seq = 0; seq < count; seq += 1) {
           checkCancelled()
+          const currentBurstChunk = Math.max(1, this.maxWrite - 2)
+          if (currentBurstChunk < burstChunk) {
+            if (seq === 0) {
+              // 首包发出前 MTU 已收缩，直接按新值重新切分本窗。
+              windowBytes = 0
+              count = 0
+              break
+            }
+            // 窗口内 MTU 收缩：提前提交已发出的子窗，下一轮按新 MTU 重新切分。
+            windowBytes = sentInWindow
+            count = seq
+            break
+          }
           const partOffset = offset + seq * burstChunk
           const partSize = Math.min(burstChunk, offset + windowBytes - partOffset)
           const pkt = new Uint8Array(partSize + 2)
@@ -740,8 +836,11 @@ class FrameLink {
           pkt[1] = seq
           pkt.set(new Uint8Array(payload, partOffset, partSize), 2)
           await this.writeRaw(pkt, "writeNoResponse", false)
+          sentInWindow += partSize
         }
+        if (count === 0 || windowBytes === 0) continue
         checkCancelled()
+        commitStarted = true
         await this.writeRaw(
           [BURST_COMMIT, count, windowBytes & 0xff, (windowBytes >> 8) & 0xff],
           "write",
@@ -752,6 +851,10 @@ class FrameLink {
         report(offset)
       } catch (error) {
         if ((error && error.cancelled) || !this.connected || this.closed) throw error
+        if (commitStarted && !isSafeBurstRetryError(error)) {
+          this.markDisconnected()
+          throw error
+        }
         burstFailures += 1
         await this.write([BURST_COMMIT, 0, 0, 0])
         await writeReliableRange(offset, offset + windowBytes)
@@ -803,6 +906,7 @@ class FrameLink {
     let headerEnd = -1
     let expectedTotal = -1
     let isChunked = false
+    let chunkedTracker = null
     while (Date.now() < deadline) {
       if (signal && signal.aborted) throw cancelError("已取消请求")
       const value = await this.readPacket(deadline - Date.now(), signal)
@@ -832,16 +936,17 @@ class FrameLink {
             const headText = decodeText(bytes.subarray(0, sep))
             if (/^transfer-encoding:.*chunked/im.test(headText)) {
               isChunked = true
+              chunkedTracker = createChunkedTracker()
+              if (chunkedTracker.feed(bytes.subarray(headerEnd))) return decodeHttp(buffer)
             } else {
               const m = headText.match(/^content-length:\s*(\d+)\s*$/im)
               if (m) expectedTotal = headerEnd + Number(m[1])
+              if (expectedTotal >= 0 && totalBytes >= expectedTotal) return decodeHttp(buffer)
             }
-            if (expectedTotal >= 0 && totalBytes >= expectedTotal) return decodeHttp(buffer)
-            if (isChunked && isComplete(buffer)) return decodeHttp(buffer)
           }
         } else if (expectedTotal >= 0 && totalBytes >= expectedTotal) {
           return decodeHttp(join(...chunks))
-        } else if (isChunked && isComplete(join(...chunks))) {
+        } else if (isChunked && chunkedTracker && chunkedTracker.feed(slice)) {
           return decodeHttp(join(...chunks))
         }
       } else if (state === WAIT) await delay(20)
@@ -911,7 +1016,7 @@ class FrameLink {
     wx.onBLECharacteristicValueChange(this.onValue)
   }
 
-  stopReader() {
+  stopReader(reasonError = null) {
     this.stopKeepalive()
     if (this.onValue && wx.offBLECharacteristicValueChange) wx.offBLECharacteristicValueChange(this.onValue)
     this.onValue = null
@@ -920,7 +1025,10 @@ class FrameLink {
     this.received.length = 0
     const waiter = this.waiter
     this.waiter = null
-    if (waiter) waiter(null)
+    if (waiter) {
+      if (reasonError) waiter(null, reasonError)
+      else waiter(null)
+    }
   }
 }
 

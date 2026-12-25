@@ -1,5 +1,6 @@
 const live = require("../../frame/live")
 const workspace = require("../../frame/workspace")
+const connector = require("../../frame/connector")
 const dither = require("../../frame/dither")
 const { TONE_PRESETS, DEFAULT_CUSTOM_TONE, normalizeCustomTone, applyTone } = require("../../frame/tone")
 const gesture = require("../../frame/gesture")
@@ -101,6 +102,8 @@ Page({
   onLoad() {
     this.crop = { scale: 1, ox: 0, oy: 0, angle: 0, width: 0, height: 0 }
     this.token = 0
+    this.paintToken = 0
+    this.sampleQueue = Promise.resolve()
     this.samples = {}
     this.previewCache = null
     this.previewImage = null
@@ -145,7 +148,18 @@ Page({
     live.detach(this)
     this.storageSession = null
   },
-  onUnload() { live.detach(this) },
+  onUnload() {
+    live.detach(this)
+    this.token = (this.token || 0) + 1
+    this.paintToken = (this.paintToken || 0) + 1
+    this.sampleCanvas = null
+    this.previewImage = null
+    this.samples = {}
+    this.previewCache = null
+    this.preview = null
+    this.image = null
+    this.retryFrame = null
+  },
 
   async detectStorage() {
     const session = this.storageSession
@@ -217,9 +231,15 @@ Page({
   setMode(event) {
     if (this.data.busy || !this.data.picture) return
     const previewMode = event.currentTarget.dataset.mode === "preview"
-    this.setData({ previewMode, toolbarPanel: "", error: "" })
-    if (previewMode) this.makePreview()
-    else this.paint()
+    if (!previewMode) {
+      this.token += 1
+      this.paintToken = (this.paintToken || 0) + 1
+      this.setData({ previewMode: false, previewing: false, toolbarPanel: "", error: "" })
+      this.paint()
+      return
+    }
+    this.setData({ previewMode: true, toolbarPanel: "", error: "" })
+    this.makePreview()
   },
 
   goConnect() {
@@ -286,16 +306,18 @@ Page({
   },
 
   rotate(event) {
+    if (this.data.busy || !this.crop || !(this.crop.width > 0) || !(this.crop.height > 0)) return
     this.rotateBy(Number(event.currentTarget.dataset.turn) * Math.PI / 180)
     this.afterCropChange()
   },
 
   reset() {
-    const { width, height } = this.crop
-    this.crop.scale = Math.min(PANEL_WIDTH / width, PANEL_HEIGHT / height)
-    this.crop.ox = 0
-    this.crop.oy = 0
-    this.crop.angle = 0
+    const crop = this.crop
+    if (this.data.busy || !crop || !(crop.width > 0) || !(crop.height > 0)) return
+    crop.scale = Math.min(PANEL_WIDTH / crop.width, PANEL_HEIGHT / crop.height)
+    crop.ox = 0
+    crop.oy = 0
+    crop.angle = 0
     this.afterCropChange()
   },
 
@@ -360,46 +382,52 @@ Page({
   },
 
   changeConnection() {
-    workspace.close()
+    if (typeof connector.setManualOffline === "function") connector.setManualOffline(true)
+    else workspace.close()
     wx.switchTab({ url: "/pages/connect/index" })
   },
 
-  previewKey() {
+  cropKey() {
     const crop = this.crop
+    return [this.data.picture, crop.width, crop.height, crop.scale, crop.ox, crop.oy, crop.angle].join("|")
+  },
+
+  previewKey() {
     const toneKey = this.data.tone === "custom"
       ? `custom:${this.data.customTone.brightness},${this.data.customTone.contrast},${this.data.customTone.saturation}`
       : this.data.tone
-    return [this.data.picture, crop.width, crop.height, crop.scale, crop.ox, crop.oy, crop.angle, toneKey].join("|")
+    return [this.cropKey(), toneKey].join("|")
   },
 
   async makePreview() {
     const token = this.token + 1
     this.token = token
+    const paintToken = this.paintToken = (this.paintToken || 0) + 1
     this.setData({ previewing: true, error: "" })
     try {
       await yieldToPage()
-      if (token !== this.token) return
+      if (token !== this.token || paintToken !== this.paintToken || !this.data.previewMode) return
       const key = this.previewKey()
       const algorithm = this.data.algorithm
       const cached = this.previewCache
       if (cached && cached.key === key && cached.algorithm === algorithm) {
         this.preview = cached
         this.setData({ previewing: false })
-        await this.paintPreview()
+        await this.paintPreview(token, paintToken)
         return
       }
-      const pixels = await this.sampleFor(PREVIEW_WIDTH, PREVIEW_HEIGHT)
-      if (token !== this.token) return
+      const pixels = await this.sampleFor(PREVIEW_WIDTH, PREVIEW_HEIGHT, token)
+      if (token !== this.token || paintToken !== this.paintToken || !this.data.previewMode || !pixels) return
       await yieldToPage()
-      if (token !== this.token) return
+      if (token !== this.token || paintToken !== this.paintToken || !this.data.previewMode) return
       const indices = dither.renderSync(applyTone(pixels, this.data.tone, this.data.customTone), PREVIEW_WIDTH, PREVIEW_HEIGHT, algorithm)
-      if (token !== this.token) return
+      if (token !== this.token || paintToken !== this.paintToken || !this.data.previewMode) return
       this.previewCache = { key, algorithm, indices }
       this.preview = this.previewCache
       this.setData({ previewing: false })
-      await this.paintPreview()
+      await this.paintPreview(token, paintToken)
     } catch (error) {
-      if (token !== this.token) return
+      if (token !== this.token || paintToken !== this.paintToken || !this.data.previewMode) return
       this.setData({
         previewing: false,
         previewMode: false,
@@ -438,8 +466,8 @@ Page({
       const key = [session.identity, session.link.kind, this.previewKey(), this.data.algorithm].join("|")
       let frame = this.retryFrame?.key === key ? this.retryFrame.frame : null
       if (!frame) {
-        const pixels = await this.sampleFor(PANEL_WIDTH, PANEL_HEIGHT)
-        if (signal.aborted || token !== this.token) {
+        const pixels = await this.sampleFor(PANEL_WIDTH, PANEL_HEIGHT, token)
+        if (signal.aborted || token !== this.token || !pixels) {
           this.setData({ error: "", progress: "已取消上传", percent: -1 })
           return
         }
@@ -568,29 +596,47 @@ Page({
     return this.draw(this.sampleCanvas, width, height, true)
   },
 
-  /** 采样按尺寸分槽缓存：预览用 600×800，上传用 1200×1600，两者互不覆盖。 */
-  async sampleFor(width, height) {
-    const key = this.previewKey()
+  /** 采样按尺寸分槽缓存（仅依赖裁剪参数，不含影调）：预览用 600×800，上传用 1200×1600，互不覆盖。 */
+  sampleFor(width, height, token = this.token) {
+    const key = this.cropKey()
     const slot = width + "x" + height
     const hit = this.samples[slot]
-    if (hit && hit.key === key) return hit.pixels
-    const pixels = await this.sample(width, height)
-    this.samples[slot] = { key, pixels }
-    return pixels
+    if (hit && hit.key === key) return Promise.resolve(hit.pixels)
+    const run = () => {
+      if (token !== this.token) return null
+      const latest = this.samples[slot]
+      if (latest && latest.key === key) return latest.pixels
+      return this.sample(width, height).then((pixels) => {
+        if (token === this.token) this.samples[slot] = { key, pixels }
+        return pixels
+      })
+    }
+    const next = (this.sampleQueue || Promise.resolve()).then(run, run)
+    this.sampleQueue = next.catch(() => {})
+    return next
   },
 
   paint() {
     if (!this.data.picture || this.data.previewMode) return
+    const token = this.token
+    const paintToken = this.paintToken = (this.paintToken || 0) + 1
     this.canvas("#viewport").then((canvas) => {
+      if (token !== this.token || paintToken !== this.paintToken || this.data.previewMode) return null
       const width = Math.max(2, Math.round((canvas._displayWidth || 360) * 2))
       const height = Math.round(width * 4 / 3)
-      return this.draw(canvas, width, height, false)
-    }).catch((error) => this.setData({ error: userMessage(error, "画面预览失败，请重新选择图片。") }))
+      return this.draw(canvas, width, height, false, () =>
+        token === this.token && paintToken === this.paintToken && !this.data.previewMode
+      )
+    }).catch((error) => {
+      if (token !== this.token || paintToken !== this.paintToken || this.data.previewMode) return
+      this.setData({ error: userMessage(error, "画面预览失败，请重新选择图片。") })
+    })
   },
 
-  async paintPreview() {
-    if (!this.preview) return
+  async paintPreview(token = this.token, paintToken = this.paintToken) {
+    if (!this.preview || token !== this.token || paintToken !== this.paintToken || !this.data.previewMode) return
     const canvas = await this.canvas("#viewport")
+    if (!this.preview || token !== this.token || paintToken !== this.paintToken || !this.data.previewMode) return
     if (canvas.width !== PANEL_WIDTH) canvas.width = PANEL_WIDTH
     if (canvas.height !== PANEL_HEIGHT) canvas.height = PANEL_HEIGHT
     const context = canvas.getContext("2d")
@@ -613,11 +659,14 @@ Page({
     })
   },
 
-  draw(canvas, width, height, readPixels) {
-    canvas.width = width
-    canvas.height = height
-    const context = canvas.getContext("2d")
-    return this.loadImage(canvas).then((image) => {
+  draw(canvas, width, height, readPixels, isActive) {
+    if (isActive && !isActive()) return Promise.resolve(null)
+    const src = this.data.picture
+    return this.loadImage(canvas, src).then((image) => {
+      if (isActive && !isActive()) return null
+      canvas.width = width
+      canvas.height = height
+      const context = canvas.getContext("2d")
       context.fillStyle = "#ffffff"
       context.fillRect(0, 0, width, height)
       context.save()
@@ -637,16 +686,16 @@ Page({
     })
   },
 
-  loadImage(canvas) {
-    if (this.image && this.image.src === this.data.picture) return Promise.resolve(this.image)
+  loadImage(canvas, src = this.data.picture) {
+    if (this.image && this.image.src === src) return Promise.resolve(this.image)
     return new Promise((resolve, reject) => {
       const image = canvas.createImage()
       image.onload = () => {
-        this.image = image
+        if (src === this.data.picture) this.image = image
         resolve(image)
       }
       image.onerror = () => reject(new Error("这张图片无法读取"))
-      image.src = this.data.picture
+      image.src = src
     })
   },
 })
