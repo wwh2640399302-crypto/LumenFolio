@@ -93,7 +93,7 @@ Page({
     deviceNameBusy: false,
     deviceNameError: "",
     deviceNameMessage: "",
-    footerText: "Rev 0.6.5 Designed by HankW & Dengdxx",
+    footerText: "Rev 0.6.6 Designed by HankW & Dengdxx",
   },
 
   onShow() {
