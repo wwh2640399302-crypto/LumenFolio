@@ -179,3 +179,17 @@
     color: #F4EEE2;
   }
 }
+
+.icon-usb {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23161616'%3E%3Cpath d='M12 20V5 M12 17L6 13V10 M12 14L18 10V8' fill='none' stroke='%23161616' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M12 0L8.5 6h7z M15.5 4.5h5v5h-5z'/%3E%3Ccircle cx='6' cy='9' r='2.6'/%3E%3Ccircle cx='12' cy='20' r='3.3'/%3E%3C/svg%3E");
+}
+.device-mark { width: 36rpx; height: 36rpx; display: block; }
+.dark-mark { display: none; }
+
+@media (prefers-color-scheme: dark) {
+  .icon-usb {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23F4EEE2'%3E%3Cpath d='M12 20V5 M12 17L6 13V10 M12 14L18 10V8' fill='none' stroke='%23F4EEE2' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M12 0L8.5 6h7z M15.5 4.5h5v5h-5z'/%3E%3Ccircle cx='6' cy='9' r='2.6'/%3E%3Ccircle cx='12' cy='20' r='3.3'/%3E%3C/svg%3E");
+  }
+  .device-mark { display: none; }
+  .dark-mark { display: block; }
+}

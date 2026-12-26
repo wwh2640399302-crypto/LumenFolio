@@ -8,7 +8,6 @@
   max-width: 720rpx;
   margin: 0 auto;
   flex: none;
-  padding: 10rpx;
   overflow: hidden;
   border-radius: 36rpx;
   border: 4rpx solid #161616;
@@ -25,6 +24,7 @@
 }
 
 .viewport-canvas {
+  border-radius: 32rpx;
   position: absolute;
   left: 0;
   top: 0;

@@ -167,7 +167,7 @@
   <view class="setting-item">
     <view class="task-bar setting-trigger" hover-class="tap-pressed" data-section="usb" bindtap="toggleSection">
       <view class="row grow">
-        <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
+        <view class="check-circle solid"><view class="line-icon sm icon-usb"></view></view>
         <view class="task-content">
           <view class="task-title">USB 连接模式</view>
           <view class="task-meta" wx:if="{{connected && (diskBusy || usbDiskDesc)}}">{{diskBusy ? '请在电脑上安全弹出磁盘' : usbDiskDesc}}</view>
@@ -385,7 +385,10 @@
   <view class="setting-item">
     <view class="task-bar setting-trigger" hover-class="tap-pressed" data-section="info" bindtap="toggleSection">
       <view class="row grow">
-        <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
+        <view class="check-circle solid">
+          <image class="device-mark" src="/images/icon.png" mode="aspectFit" />
+          <image class="device-mark dark-mark" src="/images/icon-dark.png" mode="aspectFit" />
+        </view>
         <view class="task-content">
           <view class="task-title">设备信息</view>
           <view class="task-meta dyn-font {{songReady ? 'dyn-ready' : ''}}" wx:if="{{connected && deviceName}}">{{deviceName}}</view>

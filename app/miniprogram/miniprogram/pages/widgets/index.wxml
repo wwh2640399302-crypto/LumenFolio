@@ -115,7 +115,7 @@
       </block>
       <view wx:if="{{weatherError}}" class="error-banner">{{weatherError}}</view>
       <view class="weather-preview-box" wx:if="{{weatherVisible}}">
-        <image wx:if="{{weatherPreview}}" class="weather-preview-img" bindtap="enlarge" src="{{weatherPreview}}" mode="aspectFit"></image>
+        <image wx:if="{{weatherPreview}}" class="weather-preview-img" bindtap="enlarge" src="{{weatherPreview}}" mode="aspectFill"></image>
         <view wx:elif="{{weatherPreviewLoading}}" class="loading-block">
           <view class="loading-bar-shell"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
           <view class="loading-text">正在读取天气画面预览…</view>

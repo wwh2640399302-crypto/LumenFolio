@@ -95,9 +95,9 @@
         </view>
       </view>
 
-      <view class="panel-card stack inline-preview" wx:if="{{selected === item.id}}">
+      <view class="stack inline-preview {{snapshot ? '' : 'panel-card'}}" wx:if="{{selected === item.id}}">
         <view class="preview-frame">
-          <image wx:if="{{preview}}" class="preview" data-path="{{preview}}" src="{{preview}}" mode="aspectFit" bindtap="enlarge" bindload="onPreviewLoad" binderror="onPreviewError"></image>
+          <image wx:if="{{preview}}" class="preview" data-path="{{preview}}" src="{{preview}}" mode="aspectFill" bindtap="enlarge" bindload="onPreviewLoad" binderror="onPreviewError"></image>
           <view wx:elif="{{previewLoading}}" class="preview-placeholder">
             <view class="preview-progress-shell">
               <view class="preview-progress-track">

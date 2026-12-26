@@ -15,7 +15,7 @@
   <view wx:if="{{connected || hasLast}}" class="task-bar live-card {{!diskBusy && patterned ? 'patterned' : ''}} {{diskBusy ? 'disk-notice' : coverTone}}" bindtap="locateCurrent">
     <view class="live-mat" wx:if="{{!diskBusy}}">
       <block wx:if="{{liveImage}}">
-        <image data-path="{{liveImage}}" class="live-photo" src="{{liveImage}}" mode="aspectFit" catchtap="refreshCover" binderror="coverError" />
+        <image data-path="{{liveImage}}" class="live-photo" src="{{liveImage}}" mode="aspectFill" catchtap="refreshCover" binderror="coverError" />
         <view wx:if="{{connected}}" class="cover-refresh-badge" catchtap="refreshCover" hover-class="tap-pressed">
           <view class="line-icon sm icon-refresh"></view>
         </view>
@@ -116,7 +116,7 @@
         </view>
         <view class="task-bar live-card sample-card {{draftPatterned ? 'patterned' : ''}} {{draftTone}}">
           <view class="live-mat">
-            <image wx:if="{{liveImage}}" class="live-photo" src="{{liveImage}}" mode="aspectFit" />
+            <image wx:if="{{liveImage}}" class="live-photo" src="{{liveImage}}" mode="aspectFill" />
             <view wx:else class="paper-landscape"><view class="paper-sun"></view></view>
           </view>
           <view class="task-content">
