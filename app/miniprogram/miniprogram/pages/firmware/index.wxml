@@ -21,7 +21,7 @@
         <view class="check-circle solid"><view class="line-icon sm icon-wifi"></view></view>
         <view class="task-content">
           <view class="task-title">相框联网（Wi-Fi）</view>
-          <view class="task-meta" wx:if="{{connected && (connectionKind === 'wifi' || wifi.connected || (wifi.configured && wifi.ssid))}}">{{connectionKind === 'wifi' ? connectionLabel : wifi && wifi.connected ? wifi.ssid : wifi && wifi.ssid ? '已保存 · ' + wifi.ssid : ''}}</view>
+          <view class="task-meta dyn-font {{songReady ? 'dyn-ready' : ''}}" wx:if="{{connected && (connectionKind === 'wifi' || wifi.connected || (wifi.configured && wifi.ssid))}}">{{connectionKind === 'wifi' ? connectionLabel : wifi && wifi.connected ? wifi.ssid : wifi && wifi.ssid ? '已保存 · ' + wifi.ssid : ''}}</view>
         </view>
       </view>
       <view class="task-pill" wx:if="{{connected}}">{{connectionKind === 'wifi' ? '仅查看' : wifi ? wifiBrief : diskBusy ? '电脑占用' : wifiError ? '读取失败' : '读取中'}}</view>
@@ -32,7 +32,7 @@
       <block wx:if="{{connectionKind === 'bluetooth'}}">
         <view class="wifi-current-box {{wifi.connected ? 'connected' : ''}}" wx:if="{{wifi && (wifi.connected || (wifi.configured && wifi.ssid))}}">
           <view class="task-content">
-            <view class="wifi-current-ssid">{{wifi.connected ? '已连接网络' : '已保存网络'}} · {{wifi.ssid || '已配置网络'}}</view>
+            <view class="wifi-current-ssid">{{wifi.connected ? '已连接网络' : '已保存网络'}} · <text class="dyn-font {{songReady ? 'dyn-ready' : ''}}">{{wifi.ssid || '已配置网络'}}</text></view>
             <view class="muted" wx:if="{{wifi.connected && wifi.ip}}">IP {{wifi.ip}}</view>
           </view>
           <button class="chip wifi-forget-btn" bindtap="forgetWifi" disabled="{{wifiBusy || usbBusy || diskBusy || busy || resetBusy}}">断开网络</button>
@@ -388,7 +388,7 @@
         <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
         <view class="task-content">
           <view class="task-title">设备信息</view>
-          <view class="task-meta" wx:if="{{connected && deviceName}}">{{deviceName}}</view>
+          <view class="task-meta dyn-font {{songReady ? 'dyn-ready' : ''}}" wx:if="{{connected && deviceName}}">{{deviceName}}</view>
         </view>
       </view>
       <view class="task-pill" wx:if="{{connected}}">{{currentVersion || '详情'}}</view>

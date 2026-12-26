@@ -1132,3 +1132,13 @@ button, .hero-title, .section-title, .heading, .bento-name,
   font-family: LFTitle, "Songti SC", SimSun, serif;
   font-weight: 700;
 }
+
+/* 自命名与动态文字（照片名、设备名、Wi-Fi 名、组件标题等）：
+ * 完整宋体分包未就绪前统一用默认字体避免单条混排割裂，就绪后整体切换思源宋体。 */
+.dyn-font {
+  font-family: "Songti SC", SimSun, "PingFang SC", "Microsoft YaHei", serif;
+}
+
+.dyn-font.dyn-ready {
+  font-family: LFMemo, "Songti SC", SimSun, serif;
+}

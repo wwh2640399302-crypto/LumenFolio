@@ -3,6 +3,13 @@ const { SONG_FAMILY } = require("./widget")
 const TEMP_FONT_NAME = "lf-memo-song.woff2"
 let loaded = false
 let inflight = null
+const listeners = new Set()
+
+function notifyReady() {
+  for (const fn of Array.from(listeners)) {
+    try { fn() } catch {}
+  }
+}
 
 function loadFontFace(source) {
   return new Promise((resolve, reject) => {
@@ -81,6 +88,9 @@ function loadWithFallback(base64) {
 function ensureMemoSong() {
   if (loaded) return Promise.resolve(true)
   if (inflight) return inflight
+  if (typeof require.async !== "function") {
+    return Promise.reject(new Error("当前环境不支持按需加载宋体字库"))
+  }
   inflight = Promise.all([
     require.async("../memo-font-a/song.js"),
     require.async("../memo-font-b/song.js"),
@@ -93,6 +103,7 @@ function ensureMemoSong() {
     })
     .then(() => {
       loaded = true
+      notifyReady()
       return true
     })
     .catch((err) => {
@@ -106,4 +117,21 @@ function isMemoSongReady() {
   return loaded
 }
 
-module.exports = { ensureMemoSong, isMemoSongReady, cleanupTempFont }
+function requestMemoSong() {
+  if (loaded) return Promise.resolve(true)
+  return ensureMemoSong().catch(() => false)
+}
+
+function subscribeMemoSong(page) {
+  if (!page || typeof page.setData !== "function") return () => {}
+  if (Boolean(page.data && page.data.songReady) !== loaded) page.setData({ songReady: loaded })
+  if (loaded) return () => {}
+  const onReady = () => {
+    listeners.delete(onReady)
+    if (!page.hidden && !page.pageHidden) page.setData({ songReady: true })
+  }
+  listeners.add(onReady)
+  return () => listeners.delete(onReady)
+}
+
+module.exports = { ensureMemoSong, isMemoSongReady, requestMemoSong, subscribeMemoSong, cleanupTempFont }

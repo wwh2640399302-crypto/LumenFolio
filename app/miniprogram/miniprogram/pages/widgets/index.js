@@ -5,7 +5,8 @@ const workspace = require("../../frame/workspace")
 const widget = require("../../frame/widget")
 const location = require("../../frame/location")
 const cityLabels = require("../../frame/city-label")
-const { ensureMemoSong, isMemoSongReady } = require("../../frame/memo-font")
+const memoFont = require("../../frame/memo-font")
+const { ensureMemoSong, isMemoSongReady } = memoFont
 const { readWidgets, saveWidgets } = require("../../frame/gallery-cache")
 const { userMessage } = require("../../frame/errors")
 const { createUploadProgress } = require("../../frame/progress")
@@ -74,6 +75,9 @@ Page({
   onShow() {
     live.observe(this, workspace)
     this.pageHidden = false
+    if (this.unsubSong) this.unsubSong()
+    this.unsubSong = typeof memoFont.subscribeMemoSong === "function" ? memoFont.subscribeMemoSong(this) : null
+    if (typeof memoFont.requestMemoSong === "function") memoFont.requestMemoSong()
     subscribeSession(this, workspace, (session) => {
       if (this.owner !== session) this.bindSession(session)
     })
@@ -124,6 +128,10 @@ Page({
     live.detach(this)
     this.pageHidden = true
     unsubscribePage(this)
+    if (this.unsubSong) {
+      this.unsubSong()
+      this.unsubSong = null
+    }
     this.cancelPending()
     this.clearWeatherThumb()
     this.buffer = null

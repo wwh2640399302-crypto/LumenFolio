@@ -31,7 +31,7 @@
     </view>
     <button class="task-bar tone-mint widget-item" wx:for="{{items}}" wx:key="id" data-id="{{item.id}}" bindtap="edit" disabled="{{!connected || busy || diskBusy}}">
       <view class="check-circle solid"><view class="line-icon sm {{item.icon}}"></view></view>
-      <view class="task-content"><view class="task-meta">{{item.label}} · {{item.rule ? (item.rule.enabled ? item.rule.label : '已关闭轮播') : '已保存'}}</view><view class="task-title">{{item.title}}</view></view>
+      <view class="task-content"><view class="task-meta">{{item.label}} · {{item.rule ? (item.rule.enabled ? item.rule.label : '已关闭轮播') : '已保存'}}</view><view class="task-title dyn-font {{songReady ? 'dyn-ready' : ''}}">{{item.title}}</view></view>
     </button>
     <view class="lock-reason" wx:if="{{busy || diskBusy}}">
       {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : '正在同步组件，请稍候'}}

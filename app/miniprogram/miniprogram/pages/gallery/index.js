@@ -9,6 +9,7 @@ const { userMessage } = require("../../frame/errors")
 const { readGallery, saveGallery, sessionScope, thumbCacheKey } = require("../../frame/gallery-cache")
 const { subscribeSession, subscribeConnector, unsubscribePage } = require("../../frame/page-session")
 const { fetchThumbnailWithRetry } = require("../../frame/thumb-loader")
+const memoFont = require("../../frame/memo-font")
 
 function realRule(picture) {
   return picture && picture.rule && !picture.rule.synthetic ? picture.rule : null
@@ -57,6 +58,9 @@ Page({
     this.inShow = true
     try {
       live.observe(this, workspace)
+      if (this.unsubSong) this.unsubSong()
+      this.unsubSong = typeof memoFont.subscribeMemoSong === "function" ? memoFont.subscribeMemoSong(this) : null
+      if (typeof memoFont.requestMemoSong === "function") memoFont.requestMemoSong()
       this.previewRequest = (this.previewRequest || 0) + 1
       this.resetDragState()
       subscribeSession(this, workspace, (session) => {
@@ -478,6 +482,10 @@ Page({
     this.previewRequest += 1
     this.previewStartAt = 0
     unsubscribePage(this)
+    if (this.unsubSong) {
+      this.unsubSong()
+      this.unsubSong = null
+    }
   },
 
   onUnload() {

@@ -6,7 +6,7 @@
   <view class="hero-header">
     <view class="grow">
       <view class="hero-title">照片取景</view>
-      <view class="hero-subtitle">六色墨水 · {{label}}</view>
+      <view class="hero-subtitle">六色墨水 · <text class="{{connected ? ('dyn-font' + (songReady ? ' dyn-ready' : '')) : ''}}">{{label}}</text></view>
     </view>
   </view>
 

@@ -20,6 +20,7 @@ const { withTimeout } = require("../../frame/async")
 const { readStorage, writeStorage, removeStorage } = require("../../frame/storage")
 const { subscribeSession, unsubscribePage } = require("../../frame/page-session")
 const { bumpWifiToken, submitWifiForm } = require("../../frame/wifi-form")
+const memoFont = require("../../frame/memo-font")
 
 function bluetoothMacFromIdentity(identity) {
   const parts = String(identity || "").trim().toLowerCase().split(":")
@@ -92,11 +93,15 @@ Page({
     deviceNameBusy: false,
     deviceNameError: "",
     deviceNameMessage: "",
-    footerText: "Rev 0.6.4 Designed by HankW & Dengdxx",
+    footerText: "Rev 0.6.5 Designed by HankW & Dengdxx",
   },
 
   onShow() {
     live.observe(this, workspace)
+    this.pageHidden = false
+    if (this.unsubSong) this.unsubSong()
+    this.unsubSong = typeof memoFont.subscribeMemoSong === "function" ? memoFont.subscribeMemoSong(this) : null
+    if (workspace.current() && typeof memoFont.requestMemoSong === "function") memoFont.requestMemoSong()
     subscribeSession(this, workspace, (session) => {
       if (session !== this.pageSession || Boolean(session) !== this.data.connected) {
         this.bindSession(session)
@@ -198,7 +203,12 @@ Page({
 
   onHide() {
     live.detach(this)
+    this.pageHidden = true
     unsubscribePage(this)
+    if (this.unsubSong) {
+      this.unsubSong()
+      this.unsubSong = null
+    }
     clearTimeout(this.usbTimer)
     this.pageSession = null
     this.playlistTicket = (this.playlistTicket || 0) + 1

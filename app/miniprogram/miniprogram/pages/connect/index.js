@@ -11,6 +11,7 @@ const { withTimeout } = require("../../frame/async")
 const { readStorage, writeStorage, removeStorage } = require("../../frame/storage")
 const { subscribeSession, unsubscribePage } = require("../../frame/page-session")
 const { bumpWifiToken, submitWifiForm } = require("../../frame/wifi-form")
+const memoFont = require("../../frame/memo-font")
 
 /** 连续建连失败达到该次数后停止自动重连，等待用户主动重试。 */
 const CONNECT_FAILURE_LIMIT = 3
@@ -34,13 +35,14 @@ const COVER_PATTERNS = [
 ]
 const COVER_OPTIONS = [...COVER_COLORS, ...COVER_PATTERNS]
 const GUIDE_LIGHTS = [
-  { id: "white-slow", lamp: "white", short: "白灯慢闪", title: "白灯慢闪 · 等待配对", desc: "长按重刷键 2 秒进入配对，此时可在小程序搜到相框。" },
-  { id: "white-double", lamp: "white", short: "白灯双闪", title: "白灯双闪 · 蓝牙已连接", desc: "已连上其他手机；换机连接请先断开原手机蓝牙。" },
-  { id: "yellow", lamp: "yellow", short: "黄灯刷屏", title: "黄灯 · 刷屏中", desc: "电子纸正在刷新画面，约十几秒，期间请勿断电。" },
-  { id: "blue", lamp: "blue", short: "蓝灯传输", title: "蓝灯 · 蓝牙传输", desc: "正在通过蓝牙收发数据，请保持手机靠近相框。" },
-  { id: "cyan", lamp: "cyan", short: "青灯 Wi-Fi", title: "青灯 · Wi-Fi 传输", desc: "已切至局域网高速通道，传图与加载预览更快。" },
-  { id: "violet", lamp: "violet", short: "紫灯磁盘", title: "紫灯 · 移动磁盘", desc: "已连接电脑作 U 盘使用，安全弹出后恢复正常显示。" },
-  { id: "red", lamp: "red", short: "红灯异常", title: "红灯快闪 · 异常提示", desc: "SD 卡异常、电量过低或操作超时，请检查后重试。" },
+  { id: "white-slow", lamp: "white", short: "白色慢闪", title: "白色慢闪 · 等待配对", desc: "长按重刷键 2 秒进入配对（60 秒可发现）。唤醒或连上蓝牙/Wi-Fi 时也会轻亮一次。" },
+  { id: "white-double", lamp: "white", short: "白色双闪", title: "白色双闪 · 连接被占用", desc: "已连着其他手机时再按重刷键触发，先断开原手机蓝牙即可换机。" },
+  { id: "yellow", lamp: "yellow", short: "黄色慢闪", title: "黄色慢闪 · 刷屏中", desc: "刷新电子纸（约 35 秒），结束时绿灯闪一次；刷屏中再按键或无图时黄灯短闪。" },
+  { id: "blue", lamp: "blue", short: "蓝色快闪", title: "蓝色快闪 · 蓝牙传输", desc: "正在通过蓝牙收发照片、缩略图或升级固件，请保持手机靠近。" },
+  { id: "cyan", lamp: "cyan", short: "青色快闪", title: "青色快闪 · Wi-Fi 传输", desc: "正在通过局域网收发照片、缩略图或升级固件，速度更快。" },
+  { id: "violet", lamp: "violet", short: "紫色常亮", title: "紫色常亮 · 移动磁盘", desc: "连接电脑作 U 盘使用，读写 SD 卡时紫灯会快闪，安全弹出后恢复。" },
+  { id: "battery", lamp: "battery", short: "电量色常亮", title: "电量色常亮 · 充电与电量", desc: "充电或充满时常亮，红→黄→绿渐变；开机、插电或电量变化时亮约 1.2 秒。" },
+  { id: "red", lamp: "red", short: "红色快闪", title: "红色快闪 · 异常与超时", desc: "面板、读图或拔卡等报错会快闪；联网/天气超时或低电唤醒则轻闪一次。" },
 ]
 
 function targetLabel(value) {
@@ -191,6 +193,8 @@ Page({
     live.observe(this, workspace, true)
     this.hidden = false
     this.manualDisconnect = false
+    if (this.unsubSong) this.unsubSong()
+    this.unsubSong = typeof memoFont.subscribeMemoSong === "function" ? memoFont.subscribeMemoSong(this) : null
     subscribeSession(this, workspace, (session) => {
       if (this.owner === session) {
         if (session) {
@@ -260,6 +264,7 @@ Page({
       return
     }
     if (firstOpen) writeStorage("lf-guide-seen", true)
+    if ((current || hasHistory) && typeof memoFont.requestMemoSong === "function") memoFont.requestMemoSong()
     if (currentKind === "bluetooth") this.loadDeviceWifi()
     if (!current && !this.attempt && savedFrame) {
       if (hasGlobalConnector()) {
@@ -482,6 +487,10 @@ Page({
     bumpWifiToken(this)
     this.stopWatch()
     unsubscribePage(this)
+    if (this.unsubSong) {
+      this.unsubSong()
+      this.unsubSong = null
+    }
     if (this.data.keyboardBottom) this.setData({ keyboardBottom: 0 })
   },
 
@@ -583,6 +592,7 @@ Page({
     const watch = watchFrames((found) => {
       if (this.scan !== scan || !found.length || this.hidden) return
       this.setData({ devices: found })
+      if (typeof memoFont.requestMemoSong === "function") memoFont.requestMemoSong()
       if (found.length > 1) {
         this.pick += 1
         this.setData({ busy: false, message: "找到多台相框，请选择一台。" })
@@ -614,7 +624,7 @@ Page({
         this.watchTimer = setTimeout(resolve, 12000)
       })
       if (this.watch === watch && !this.data.devices.length) {
-        this.setData({ message: "未找到相框，等白灯慢闪后点「重新查找」。" })
+        this.setData({ message: "未找到相框，等白色慢闪后点「重新查找」。" })
       }
     } catch (error) {
       if (this.watch === watch) this.setData({ error: bluetoothError(error) })

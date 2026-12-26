@@ -4,7 +4,7 @@
 
   <view class="hero-header">
     <view class="grow">
-      <view class="hero-title">{{connected ? (currentLabel || '我的相框') : '连接你的相框'}}</view>
+      <view class="hero-title {{connected && currentLabel ? ('dyn-font' + (songReady ? ' dyn-ready' : '')) : ''}}">{{connected ? (currentLabel || '我的相框') : '连接你的相框'}}</view>
       <view class="hero-subtitle">{{!connected && !hasHistory ? '你好，欢迎开启六色电子纸相框' : '六色电子纸相框'}}</view>
     </view>
     <button wx:if="{{deviceSuffix && (connected || hasLast)}}" class="pill-action cover-picker" disabled="{{busy}}" bindtap="chooseCoverTone">
@@ -32,9 +32,9 @@
     </view>
     <view class="task-content">
       <view class="task-meta">{{diskBusy ? '移动磁盘' : (liveBusy ? '画面更新中' : (connected ? '当前画面' : '上次显示'))}}</view>
-      <view class="task-title">{{liveTitle}}</view>
+      <view class="task-title dyn-font {{songReady ? 'dyn-ready' : ''}}">{{liveTitle}}</view>
       <view class="live-detail">{{liveActivity}}</view>
-      <view class="live-next" wx:if="{{connected && nextTitle && !diskBusy && !liveBusy}}">下一张 · {{nextTitle}}</view>
+      <view class="live-next" wx:if="{{connected && nextTitle && !diskBusy && !liveBusy}}">下一张 · <text class="dyn-font {{songReady ? 'dyn-ready' : ''}}">{{nextTitle}}</text></view>
     </view>
     <view wx:if="{{!diskBusy}}" class="live-chevron"></view>
   </view>
@@ -58,7 +58,7 @@
       <view class="task-meta">设备 Wi-Fi · {{wifiBrief || (wifiLoading ? '读取中…' : '点击查看')}}</view>
       <view class="task-title">配置相框联网</view>
     </view>
-    <view class="task-pill">设置 ▸</view>
+    <view class="task-pill">设置 ›</view>
   </button>
 
   <view class="bento-grid">
@@ -107,7 +107,7 @@
   <button class="pill-action manual-link" bindtap="openGuide" disabled="{{busy}}">快速开始</button>
 
   <view class="sheet-mask" wx:if="{{step}}" catchtap="closeSheet" catchtouchmove="noop">
-    <view class="sheet-panel stack {{keyboardBottom ? 'keyboard-open' : ''}}" style="{{keyboardBottom ? 'padding-bottom:' + keyboardBottom + 'px' : ''}}" catchtap="noop">
+    <view class="sheet-panel stack {{step === 'guide' ? 'guide-sheet' : ''}} {{keyboardBottom ? 'keyboard-open' : ''}}" style="{{keyboardBottom ? 'padding-bottom:' + keyboardBottom + 'px' : ''}}" catchtap="noop">
       <view class="sheet-handle"></view>
       <block wx:if="{{step === 'appearance'}}">
         <view class="row-between">
@@ -121,7 +121,7 @@
           </view>
           <view class="task-content">
             <view class="task-meta">{{connected ? '当前画面' : '上次显示'}}</view>
-            <view class="task-title">{{liveTitle || currentLabel || '我的相框'}}</view>
+            <view class="task-title dyn-font {{songReady ? 'dyn-ready' : ''}}">{{liveTitle || currentLabel || '我的相框'}}</view>
             <view class="live-detail">{{liveActivity}}</view>
           </view>
         </view>
@@ -182,7 +182,7 @@
         </view>
         <block wx:if="{{guideTab === 'keys'}}">
           <view wx:if="{{afterReset}}" class="notice-banner">请先在手机系统蓝牙中忽略旧相框，再重新配对。</view>
-          <view wx:else class="guide-text">白灯慢闪时可配对，双闪时先断开已连接的手机。</view>
+          <view wx:else class="guide-text">白色慢闪时可配对；再按重刷键若白色双闪，请先断开已连接的手机。</view>
         </block>
         <block wx:elif="{{guideTab === 'lights'}}">
           <view class="light-picker">
@@ -310,7 +310,7 @@
                 <view class="line-icon sm icon-bluetooth"></view>
               </view>
               <view class="task-content">
-                <view class="task-title">{{item.name}}</view>
+                <view class="task-title dyn-font {{songReady ? 'dyn-ready' : ''}}">{{item.name}}</view>
               </view>
               <view class="task-pill">连接</view>
             </button>
@@ -335,7 +335,7 @@
 
         <view class="wifi-status" wx:if="{{wifi}}">
           <view class="wifi-status-title">{{wifiSummary}}</view>
-          <view class="muted" wx:if="{{!wifi.connected}}">{{wifi.configured && wifi.ssid ? '保存的网络：' + wifi.ssid : '尚未保存 Wi-Fi'}}</view>
+          <view class="muted" wx:if="{{!wifi.connected}}"><block wx:if="{{wifi.configured && wifi.ssid}}">保存的网络：<text class="dyn-font {{songReady ? 'dyn-ready' : ''}}">{{wifi.ssid}}</text></block><block wx:else>尚未保存 Wi-Fi</block></view>
         </view>
 
         <input

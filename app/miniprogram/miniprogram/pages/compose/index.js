@@ -7,6 +7,7 @@ const gesture = require("../../frame/gesture")
 const { userMessage } = require("../../frame/errors")
 const { createUploadProgress } = require("../../frame/progress")
 const { normalizeFrameName, frameNameError } = require("../../frame/protocol")
+const memoFont = require("../../frame/memo-font")
 
 const PANEL_WIDTH = dither.PANEL_WIDTH
 const PANEL_HEIGHT = dither.PANEL_HEIGHT
@@ -112,6 +113,10 @@ Page({
 
   onShow() {
     live.observe(this, workspace)
+    this.pageHidden = false
+    if (this.unsubSong) this.unsubSong()
+    this.unsubSong = typeof memoFont.subscribeMemoSong === "function" ? memoFont.subscribeMemoSong(this) : null
+    if (workspace.current() && typeof memoFont.requestMemoSong === "function") memoFont.requestMemoSong()
   },
 
   onFrameStatus(session, status, wasLocked) {
@@ -146,7 +151,12 @@ Page({
 
   onHide() {
     live.detach(this)
+    this.pageHidden = true
     this.storageSession = null
+    if (this.unsubSong) {
+      this.unsubSong()
+      this.unsubSong = null
+    }
   },
   onUnload() {
     live.detach(this)

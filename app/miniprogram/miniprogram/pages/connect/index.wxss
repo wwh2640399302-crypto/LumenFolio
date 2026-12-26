@@ -275,7 +275,18 @@
 .manual-link, .guide-wifi { align-self: center; }
 .guide-tabs, .key-labels { display: flex; gap: 12rpx; }
 .guide-tabs .pill-action { flex: 1; padding: 0 4rpx !important; }
-.guide-welcome { font-size: 26rpx; line-height: 1.5; color: var(--muted); margin-top: -8rpx; }
+.guide-sheet {
+  gap: 18rpx;
+  padding: 16rpx 32rpx 32rpx;
+}
+.guide-sheet .guide-stage {
+  height: 316rpx;
+}
+.guide-sheet .sheet-primary {
+  min-height: 100rpx;
+  margin-top: 4rpx !important;
+}
+.guide-welcome { font-size: 26rpx; line-height: 1.5; color: #383633; margin-top: -6rpx; }
 .welcome-banner { text-align: center; }
 .guide-text, .light-list { font-size: 28rpx; line-height: 1.55; }
 .guide-text { text-align: center; }
@@ -292,29 +303,30 @@
 .lamp.blue { background: #5394ec; }
 .lamp.cyan { background: #44dbde; }
 .lamp.violet { background: #b88bee; }
+.lamp.battery { background: linear-gradient(135deg, #e85d56 0%, #ffcb33 50%, #52c482 100%); }
 .lamp.red { background: #e85d56; }
 
 .light-picker {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12rpx;
+  gap: 10rpx 12rpx;
 }
 .light-chip {
   width: 100% !important;
-  min-height: 68rpx !important;
+  min-height: 62rpx !important;
   margin: 0 !important;
-  padding: 10rpx 18rpx !important;
+  padding: 8rpx 20rpx !important;
   display: flex;
   align-items: center;
   justify-content: flex-start;
   border-radius: 999rpx;
-  border: 2rpx solid var(--ink);
-  background: var(--card);
-  color: var(--ink);
+  border: 2rpx solid #161616;
+  background: #FFFDF8;
+  color: #161616;
   font-size: 25rpx;
   font-weight: 700;
   line-height: 1.2 !important;
-  box-shadow: 0 2rpx 0 var(--ink);
+  box-shadow: 0 3rpx 0 #161616;
   transition: background-color 0.2s ease, transform 0.16s ease;
 }
 .light-chip::after { border: 0; }
@@ -454,6 +466,11 @@
   box-shadow: 0 0 10rpx 3rpx rgba(184, 139, 238, 0.8);
 }
 .rear-light.led-violet .rear-light-halo { background: rgba(184, 139, 238, 0.45); opacity: 0.85; }
+.rear-light.led-battery {
+  background: linear-gradient(135deg, #e85d56 0%, #ffcb33 50%, #52c482 100%);
+  box-shadow: 0 0 10rpx 3rpx rgba(82, 196, 130, 0.7);
+}
+.rear-light.led-battery .rear-light-halo { background: linear-gradient(135deg, rgba(232, 93, 86, 0.5), rgba(255, 203, 51, 0.45), rgba(82, 196, 130, 0.5)); opacity: 0.85; }
 .rear-light.led-red {
   background: #e85d56;
   animation: ledAlarm 0.42s ease-in-out infinite;
@@ -607,12 +624,19 @@
 .paper-sun { width: 44rpx; height: 44rpx; margin: 22rpx; border-radius: 50%; background: #ec705c; }
 @media (prefers-color-scheme: dark) {
   .guide-stage { background: #283b4b; color: #f4eee2; }
+  .guide-welcome { color: #C7C0B3; }
+  .light-chip {
+    background: #131921;
+    color: #F4EEE2;
+    border-color: #F4EEE2;
+    box-shadow: 0 3rpx 0 #F4EEE2;
+  }
   .frame-stand { background: #d8d4c8; border-color: #191d23; }
   .frame-stand::after { background: #283b4b; }
   .frame-face { border-color: #f4eee2; }
   .key-detail { color: #f4eee2; }
   .callout-card { background: rgba(24, 33, 44, 0.92); border-color: #f4eee2; color: #f4eee2; }
-  .light-chip.active { background: #7EC9A6; color: #161616; border-color: #f4eee2; }
+  .light-chip.active { background: #7EC9A6; color: #161616; border-color: #f4eee2; box-shadow: 0 3rpx 0 #f4eee2; }
   .rear-key .icon-reset {
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23161616' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 12a8 8 0 1 1-3.1-6.3'/%3E%3Cpath d='M20 3v5h-5'/%3E%3Cpath d='M12 9v4h4'/%3E%3C/svg%3E");
   }
