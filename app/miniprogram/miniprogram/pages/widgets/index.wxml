@@ -29,10 +29,11 @@
         <view class="section-hint" wx:else>点击组件编辑</view>
       </view>
     </view>
-    <button class="task-bar tone-mint widget-item" wx:for="{{items}}" wx:key="id" data-id="{{item.id}}" bindtap="edit" disabled="{{!connected || busy || diskBusy}}">
+    <button class="task-bar tone-mint widget-item" wx:for="{{items}}" wx:key="id" data-id="{{item.id}}" bindtap="edit" disabled="{{!connected || !itemsReady || busy || diskBusy}}">
       <view class="check-circle solid"><view class="line-icon sm {{item.icon}}"></view></view>
       <view class="task-content"><view class="task-meta">{{item.label}} · {{item.rule ? (item.rule.enabled ? item.rule.label : '已关闭轮播') : '已保存'}}</view><view class="task-title dyn-font {{songReady ? 'dyn-ready' : ''}}">{{item.title}}</view></view>
     </button>
+    <button wx:if="{{connected && !itemsReady && !itemsLoading && !diskBusy && !cardMissing}}" class="quiet" bindtap="loadItems">重新读取组件</button>
     <view class="lock-reason" wx:if="{{busy || diskBusy}}">
       {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : '正在同步组件，请稍候'}}
     </view>
@@ -169,7 +170,7 @@
       <view class="loading-bar-shell" wx:elif="{{connected && !busy && !previewError && !previewReady}}"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
       <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
       <view class="error-banner" wx:if="{{previewError && kind !== 'memo'}}">{{previewError}}</view>
-      <button wx:if="{{connected}}" class="primary" bindtap="save" disabled="{{diskBusy || cardMissing || liveBusy || busy || playlistBusy || !previewReady}}">
+      <button wx:if="{{connected}}" class="primary" bindtap="save" disabled="{{diskBusy || cardMissing || liveBusy || busy || fontLoading || playlistBusy || !previewReady}}">
         {{busy ? '正在同步…' : editingRule && !editingRule.enabled ? '保存修改' : editing ? '更新并显示' : '保存到相框并显示'}}
       </button>
       <view class="lock-reason" wx:if="{{connected && !busy && !previewError && (diskBusy || cardMissing || liveBusy || playlistBusy || !previewReady)}}">
@@ -206,7 +207,7 @@
         </block>
         <block wx:else>
           <view class="field-label">{{memoStyle.id === 'grid' ? '备忘内容 · 首段作为标题' : '备忘内容'}}</view>
-          <editor id="memo-editor" class="memo-editor" style="font-size: {{style.size / 2}}px" placeholder="输入正文，选中调格式" read-only="{{busy}}" bindready="editorReady" bindinput="editorInput" bindstatuschange="editorStatus"></editor>
+          <editor id="memo-editor" class="memo-editor" style="font-size: {{style.size / 2}}px" placeholder="输入正文，选中调格式" read-only="{{busy || fontLoading}}" bindready="editorReady" bindinput="editorInput" bindstatuschange="editorStatus"></editor>
           <view class="format-bar">
             <button class="tool font-tool {{formatPanel === 'font' ? 'active' : ''}}" aria-label="文字字体" data-panel="font" bindtap="toggleFormatPanel">{{formats.song ? '宋' : '黑'}}</button>
             <button class="tool size-tool {{formatPanel === 'size' ? 'active' : ''}}" aria-label="字号" data-panel="size" bindtap="toggleFormatPanel">{{formats.size || style.size}}</button>
@@ -265,7 +266,7 @@
       <view class="loading-bar-shell" wx:elif="{{connected && !busy && !previewError && !previewReady}}"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
       <view class="notice-banner" wx:if="{{progress}}">{{progress}}</view>
       <view class="error-banner" wx:if="{{previewError && kind !== 'memo'}}">{{previewError}}</view>
-      <button wx:if="{{connected}}" class="primary" bindtap="save" disabled="{{diskBusy || cardMissing || liveBusy || busy || playlistBusy || !previewReady}}">
+      <button wx:if="{{connected}}" class="primary" bindtap="save" disabled="{{diskBusy || cardMissing || liveBusy || busy || fontLoading || playlistBusy || !previewReady}}">
         {{busy ? '正在同步…' : editingRule && !editingRule.enabled ? '保存修改' : editing ? '更新并显示' : '保存到相框并显示'}}
       </button>
       <view class="lock-reason" wx:if="{{connected && !busy && !previewError && (diskBusy || cardMissing || liveBusy || playlistBusy || !previewReady)}}">

@@ -14,33 +14,8 @@ const { subscribeSession, unsubscribePage } = require("../../frame/page-session"
 const { readStorage } = require("../../frame/storage")
 const { fetchThumbnailWithRetry } = require("../../frame/thumb-loader")
 
-const types = [
-  { kind: "weather", name: "天气", hint: "实时天气与预报", tone: "tone-blue", icon: "icon-weather" },
-  { kind: "calendar", name: "日历", hint: "每月自动翻页", tone: "tone-mint", icon: "icon-calendar" },
-  { kind: "memo", name: "备忘录", hint: "记录日常与计划", tone: "tone-yellow", icon: "icon-note" },
-  { kind: "countdown", name: "纪念日", hint: "记录过去，倒数未来", tone: "tone-coral", icon: "icon-countdown" },
-]
-
-function weatherItem(playlist) {
-  const type = types.find((item) => item.kind === "weather")
-  const weather = playlist && playlist.weather
-  const place = weather ? location.placeLabel(weather) : ""
-  const title = place || (weather && weather.location_configured ? "已定位" : "未设置地点")
-  return {
-    kind: "weather",
-    id: "weather.bin",
-    title,
-    label: type.name,
-    hint: type.hint,
-    icon: type.icon,
-    rule: weather ? {
-      id: "weather.bin",
-      enabled: Boolean(weather.enabled),
-      minutes: weather.minutes,
-      label: durationLabel(weather.minutes),
-    } : null,
-  }
-}
+const { types, readWidgetList } = require("../../frame/widget-list")
+const { storageSnapshot, sameStorage, checkWidgetTarget } = require("../../frame/widget-target")
 
 function describeDate(dateText) {
   const target = Math.floor(Date.parse(`${dateText}T00:00:00Z`) / 86400000)
@@ -58,7 +33,7 @@ function initialData() {
     formats: {}, formatPanel: "", taskFocus: -1, fontLoading: false, fontFallback: false,
     alignments: [{ id: "left", name: "左对齐" }, { id: "center", name: "居中" }, { id: "right", name: "右对齐" }],
     memoLayouts: widget.MEMO_LAYOUTS, memoColors: widget.MEMO_COLORS, ...widget.memoDraft(), tasks: [],
-    types, heading: "组件", kind: "", items: [], itemsLoading: false, busy: false, connected: false,
+    types, heading: "组件", kind: "", items: [], itemsReady: false, itemsLoading: false, busy: false, connected: false,
     title: "", body: "", date: "", dateRelation: "", editing: "", editingRule: null, error: "", progress: "", uploadPercent: -1,
     playlist: null, playlistBusy: false, playlistError: "", weatherBusy: false,
     weatherError: "", weatherLabel: "", editingPlace: false, locating: false,
@@ -85,9 +60,11 @@ Page({
   },
 
   onFrameStatus(session, status, wasLocked) {
+    const changed = this.data.itemsReady && !sameStorage(this.listStorage, status)
+    if (changed) this.setData({ itemsReady: false })
     const restored = this.missingCard && status?.mounted === true
     this.missingCard = status?.mounted === false
-    if (session && (wasLocked || restored) && !this.data.diskBusy && !this.missingCard && this.pageSession === session) {
+    if (session && (wasLocked || restored || changed) && !this.data.diskBusy && !this.missingCard && this.pageSession === session) {
       if (!this.data.kind) this.loadItems()
       else if (this.data.kind === "weather" && !this.data.editingPlace) this.syncPlaylist()
     }
@@ -115,10 +92,15 @@ Page({
       if (identity && (this.cachedIdentity !== identity || !this.data.items.length)) {
         const cached = readWidgets(identity)
         this.cachedIdentity = identity
-        if (cached && cached.items.length) this.setData({ items: cached.items })
+        if (cached && cached.items.length && (!session || sameStorage(cached, session.lastStatus))) {
+          this.setData({ items: cached.items, itemsReady: false })
+        } else this.setData({ items: [], itemsReady: false })
       }
     }
-    if (this.data.kind && this.data.kind !== "weather") this.preview()
+    if (this.data.kind && this.data.kind !== "weather") {
+      if (!this.editStorage?.identity && !this.data.editing && session) this.editStorage = storageSnapshot(session.lastStatus)
+      this.preview()
+    }
     if (!session || this.data.diskBusy || this.data.cardMissing) return
     if (this.data.kind === "weather") this.syncPlaylist()
     else if (!this.data.kind) this.loadItems()
@@ -157,16 +139,12 @@ Page({
       this.saveSignal.aborted = true
       this.saveSignal.cancel?.()
       this.saveSignal = null
+      this.setData({ busy: false, uploadPercent: -1, progress: "" })
     }
-    this.setData({ itemsLoading: false, playlistBusy: false, weatherBusy: false, weatherPreviewLoading: false, fontLoading: false })
+    this.setData({ itemsLoading: false, itemsReady: false, playlistBusy: false, weatherBusy: false, weatherPreviewLoading: false, fontLoading: false })
     this.pageSession = null
     this.playlistTicket = (this.playlistTicket || 0) + 1
     this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
-    if (this.weatherPreviewSignal) {
-      this.weatherPreviewSignal.aborted = true
-      this.weatherPreviewSignal.cancel?.()
-      this.weatherPreviewSignal = null
-    }
     this.clearWeatherThumb()
     this.locationTicket = (this.locationTicket || 0) + 1
     this.citySearchTicket = (this.citySearchTicket || 0) + 1
@@ -202,114 +180,17 @@ Page({
     const session = this.pageSession
     if (!session) return
     const ticket = this.listTicket = (this.listTicket || 0) + 1
-    let items = []
-    this.setData({ itemsLoading: true })
+    const storage = storageSnapshot(session.lastStatus)
+    this.setData({ itemsLoading: true, itemsReady: false, error: "" })
     try {
-      let widgets = null
-      if (typeof session.widgets === "function") {
-        try {
-          widgets = await session.widgets()
-        } catch (error) {
-          if (error.status !== 404) throw error
-        }
-      }
-      if (widgets) {
-        let weatherState = null
-        let calendarAdded = false
-        const states = []
-        for (const state of widgets.widgets) {
-          const { id, kind, has_user_content: hasUserContent } = state
-          const missing = Boolean(state.registered && !state.exists)
-          if (kind === "weather") {
-            if (hasUserContent || missing) weatherState = state
-            continue
-          }
-          const template = /^(?:LF-calendar|LF-memo|LF-countdown)\.bin$/i.test(id)
-          if (!hasUserContent && !missing && (template || !state.registered)) continue
-          if (kind === "calendar") {
-            if (calendarAdded) continue
-            calendarAdded = true
-          }
-          states.push(state)
-        }
-        if (session !== this.pageSession || ticket !== this.listTicket) return
-        const playlistPromise = weatherState
-          ? session.playlist().catch(() => null)
-          : Promise.resolve(null)
-        const loaded = await Promise.all(states.map(async (state) => {
-          const { id, kind } = state
-          const template = /^(?:LF-calendar|LF-memo|LF-countdown)\.bin$/i.test(id)
-          let model = null
-          if (state.exists) {
-            model = await session.widget(id).catch((error) => {
-              if (error.status !== 404) throw error
-            })
-          } else {
-            const type = types.find((t) => t.kind === kind)
-            model = type ? { kind, title: type.name, body: "", target: 0 } : null
-          }
-          if (!model) return null
-          const type = types.find((t) => t.kind === model.kind)
-          const minutes = Number(state.minutes) || 0
-          const rule = state.registered
-            ? { id, enabled: Boolean(state.enabled), minutes, label: durationLabel(minutes) }
-            : null
-          if (!type) return null
-          return {
-            ...model, id, label: type.name, icon: type.icon, rule,
-            registered: Boolean(state.registered), carousel: Boolean(state.carousel),
-            template,
-          }
-        }))
-        if (session !== this.pageSession || ticket !== this.listTicket) return
-        items = loaded.filter(Boolean)
-        if (weatherState) {
-          const playlist = await playlistPromise
-          if (session !== this.pageSession || ticket !== this.listTicket) return
-          items.unshift(weatherItem(playlist))
-        }
-      } else {
-        let weatherPicture = null
-        let calendarAdded = false
-        let after = ""
-        do {
-          const page = await session.pictures("sd", after)
-          for (const picture of page.pictures) {
-            const { id } = picture
-            if (String(id).toLowerCase() === "weather.bin") {
-              weatherPicture = picture
-              continue
-            }
-            if (!/^(?:LF-calendar|LF-(?:countdown|memo)(?:-\d{13})?)\.bin$/i.test(id)) continue
-            if (session !== this.pageSession || ticket !== this.listTicket) return
-            const model = await session.widget(id).catch((error) => {
-              if (error.status !== 404) throw error
-            })
-            if (!model) continue
-            const type = types.find((t) => t.kind === model.kind)
-            const rule = typeof picture.enabled === "boolean"
-              ? { id, enabled: picture.enabled, minutes: picture.minutes, label: durationLabel(picture.minutes) }
-              : null
-            const template = /^(?:LF-calendar|LF-memo|LF-countdown)\.bin$/i.test(id)
-            if (model.kind === "calendar") {
-              if (calendarAdded) continue
-              calendarAdded = true
-            }
-            if (type) items.push({ ...model, id, label: type.name, icon: type.icon, rule, template })
-          }
-          after = page.next
-        } while (after && session === this.pageSession && ticket === this.listTicket)
-        if (weatherPicture) {
-          const playlist = await session.playlist().catch(() => null)
-          if (session !== this.pageSession || ticket !== this.listTicket) return
-          items.unshift(weatherItem(playlist))
-        }
-      }
-      if (session === this.pageSession && ticket === this.listTicket) {
-        this.cachedIdentity = session.identity || this.cachedIdentity || ""
-        saveWidgets(session, items)
-        this.setData({ items })
-      }
+      const current = () => session === this.pageSession && ticket === this.listTicket
+      const items = await readWidgetList(session, current)
+      if (!current() || !items) return
+      if (!sameStorage(storage, session.lastStatus)) throw new Error("存储已变化，请重新读取组件")
+      this.listStorage = storage
+      this.cachedIdentity = session.identity || ""
+      saveWidgets(session, items)
+      this.setData({ items, itemsReady: true })
     } catch (error) {
       if (session === this.pageSession && ticket === this.listTicket) {
         this.setData({ error: userMessage(error, "读取组件失败，请检查相框连接后重试。") })
@@ -359,18 +240,24 @@ Page({
 
   choose(event) {
     const kind = event.currentTarget.dataset.kind
-    const item = kind === "calendar" && this.data.items.find((entry) => entry.kind === kind)
+    if (kind === "calendar" && this.pageSession && !this.data.itemsReady) {
+      this.setData({ error: "请先读取相框上的日历" })
+      return
+    }
+    const item = kind === "calendar" && this.data.itemsReady && this.data.items.find((entry) => entry.kind === kind)
     this.open(kind, item)
   },
 
   edit(event) {
-    if (!this.pageSession || this.data.busy || this.data.diskBusy) return
+    if (!this.pageSession || !this.data.itemsReady || this.data.busy || this.data.diskBusy) return
     const item = this.data.items.find((entry) => entry.id === event.currentTarget.dataset.id)
     if (item) this.open(item.kind, item)
   },
 
   open(kind, item) {
     this.editor = null
+    this.editStorage = (item || kind === "calendar") ? this.listStorage : storageSnapshot(this.pageSession?.lastStatus)
+    this.editRevision = item?.revision
     clearTimeout(this.paintTimer)
     const type = types.find((t) => t.kind === kind)
     const target = item && Number.isFinite(item.target) ? item.target : widget.localDay() + 30
@@ -513,14 +400,7 @@ Page({
       if (!res?.context || this.data.kind !== "memo" || this.data.memoStyle.id === "plan") return
       this.editor = res.context
       const editor = this.editor
-      const owner = this.owner
-      const ticket = this.fontTicket || 0
       const model = this.model()
-      if (widget.hasSong(model.marks) && !isMemoSongReady()) {
-        const ok = await this.ensureSongFont()
-        if (editor !== this.editor || this.pageHidden || this.owner !== owner || (this.fontTicket || 0) !== ticket) return
-        if (!ok) this.preview()
-      }
       editor.setContents({
         delta: widget.toDelta(model),
         fail: () => {
@@ -704,29 +584,38 @@ Page({
       this.setData({ error: "请填写备忘内容" })
       return
     }
-    if (model.kind === "memo" && widget.hasSong(model.marks) && !(await this.ensureSongFont())) return
     if (session !== workspace.current() || session !== this.pageSession || this.pageHidden) return
     const previousEditing = this.data.editing
     const id = previousEditing || (model.kind === "calendar" ? "LF-calendar.bin" : `LF-${model.kind}-${Date.now()}.bin`)
     this.buffer = null
     const signal = this.saveSignal = { aborted: false }
-    this.setData({ busy: true, progress: "正在生成六色画面…", uploadPercent: 0, error: "" })
+    const ticket = this.fontTicket
+    const active = () => !signal.aborted && this.saveSignal === signal && this.fontTicket === ticket &&
+      !this.pageHidden && session === this.pageSession && session === workspace.current()
+    this.setData({ busy: true, progress: "正在检查组件…", uploadPercent: 0, error: "" })
     try {
+      if (model.kind === "memo" && widget.hasSong(model.marks) && !(await this.ensureSongFont())) return
+      if (!active()) return
+      signal.guard = await checkWidgetTarget(session, this.editStorage, id, this.editRevision, !!previousEditing)
+      if (!active()) return
+      this.setData({ progress: "正在生成六色画面…" })
       await new Promise((resolve) => wx.nextTick(resolve))
-      if (session !== this.pageSession || signal.aborted) return
+      if (!active()) return
       const legacyMemo = model.kind === "memo" && !(Number(session.lastStatus?.build) >= 5002)
       const frame = widget.encode(model, widget.localDay(), legacyMemo)
       const track = createUploadProgress("正在上传")
       this.setData({ progress: "正在上传 0% · 正在估算剩余时间", uploadPercent: 5 })
       const result = await session.saveWidget(frame, id, (sent, total) => {
-        if (session !== workspace.current() || session !== this.pageSession) return
+        if (!active()) return
         const step = track(sent, total, "等待相框上屏")
         this.setData({
           uploadPercent: 5 + Math.floor(step.fraction * 95),
           progress: sent >= total ? "正在等待相框上屏…" : step.text,
         })
       }, signal)
-      if (session !== workspace.current() || session !== this.pageSession) return
+      if (!active()) return
+      this.editRevision = result?.revision
+      this.editStorage = { ...this.editStorage, version: result?.gallery_version }
       const registered = !result || result.registered !== false
       const enabled = result && typeof result.enabled === "boolean"
         ? result.enabled
@@ -754,7 +643,7 @@ Page({
         progress: "已更新相框，可在图库调整顺序与停留时间。",
       })
     } catch (error) {
-      if (session !== this.pageSession) return
+      if (!active()) return
       const persisted = Boolean(error && error.saved === true)
       this.setData({
         editing: persisted ? id : previousEditing,
@@ -765,8 +654,10 @@ Page({
           : "",
       })
     } finally {
-      if (this.saveSignal === signal) this.saveSignal = null
-      if (session === this.owner) this.setData({ busy: false })
+      if (this.saveSignal === signal) {
+        this.saveSignal = null
+        this.setData({ busy: false })
+      }
     }
   },
 
@@ -1259,6 +1150,7 @@ Page({
   closeWidget() {
     const session = workspace.current()
     const id = this.data.editing
+    const ticket = this.fontTicket
     if (!id || this.data.busy || this.data.playlistBusy || this.data.diskBusy || this.data.cardMissing || this.data.liveBusy) return
     let label = this.data.title || this.data.heading
     try {
@@ -1268,7 +1160,7 @@ Page({
       title: "移除组件",
       content: `从相框移除「${label}」？已保存的内容将被删除。`,
       confirmText: "确认移除",
-      success: (res) => { if (res.confirm && session === workspace.current() && id === this.data.editing) this.confirmCloseWidget(id) },
+      success: (res) => { if (res.confirm && ticket === this.fontTicket && session === workspace.current() && id === this.data.editing) this.confirmCloseWidget(id) },
     })
   },
 
@@ -1277,11 +1169,14 @@ Page({
     if (!session || this.data.busy || this.data.playlistBusy || this.data.diskBusy || this.data.cardMissing || this.data.liveBusy) return
     this.setData({ busy: true, error: "", progress: "" })
     try {
+      const ticket = this.fontTicket
+      const guard = await checkWidgetTarget(session, this.editStorage, id, this.editRevision, true)
+      if (this.pageHidden || ticket !== this.fontTicket || session !== this.pageSession || id !== this.data.editing) return
       if (typeof session.removeWidget === "function") {
         try {
-          await session.removeWidget(id)
+          await session.removeWidget(id, guard)
         } catch (error) {
-          if (error.status !== 404) throw error
+          if (error.status !== 404 || guard) throw error
           await session.remove("sd", id)
         }
       } else {

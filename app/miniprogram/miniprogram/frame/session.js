@@ -14,6 +14,10 @@ const { readStorage, writeStorage, removeStorage } = require("./storage")
 const STORAGE = "lumenfolio-frame"
 let uploadFileSeq = 0
 
+function widgetHeaders(guard) {
+  return guard ? { "X-Lumen-Widget-Target": guard } : {}
+}
+
 function json(body) {
   const text = decodeText(body)
   return text ? JSON.parse(text) : {}
@@ -969,10 +973,10 @@ class FrameSession {
     }
   }
 
-  async removeWidget(id) {
+  async removeWidget(id, guard) {
     this.invalidateReads()
     try {
-      const response = await this.requestWithOutcome("DELETE", "/widget", { query: { source: "sd", id } })
+      const response = await this.requestWithOutcome("DELETE", "/widget", { query: { source: "sd", id }, headers: widgetHeaders(guard) })
       if (response.status !== 204) throw fail(response.status, response.body, "没有移除组件")
     } finally {
       this.invalidateReads()
@@ -1004,6 +1008,7 @@ class FrameSession {
       if (signal.aborted) throw Object.assign(new Error("已取消上传"), { cancelled: true })
       signal.sent = true
     }
+    const headers = widgetHeaders(widget && signal?.guard)
     const endpoint = widget ? "/widget" : "/frame/transfer"
     const query = { source }
     if (source === "sd") query.id = (widget || options.exactName) ? name : frameFileName(name)
@@ -1017,7 +1022,7 @@ class FrameSession {
         beginSend()
         response = await this.link.upload(endpoint, path, {
           query,
-          headers: { "X-Lumen-Frame-Bytes": String(frame.byteLength) },
+          headers: { ...headers, "X-Lumen-Frame-Bytes": String(frame.byteLength) },
           expectedBytes: frame.byteLength,
           timeout: 180000,
           onUpload: progress,
@@ -1031,7 +1036,7 @@ class FrameSession {
       const payload = widget ? frame : stripThumbTrailer(frame)
       beginSend()
       response = await this.link.request("POST", endpoint, {
-        query,
+        query, headers,
         body: payload,
         timeout: 180000,
         onUpload: progress,

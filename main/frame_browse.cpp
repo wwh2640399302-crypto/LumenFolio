@@ -617,6 +617,32 @@ void format_revision(char (&out)[64], uint32_t manufacturer, uint32_t serial,
              manufacturer, serial, file.bytes, file.modified);
 }
 
+/** @brief HTTP 串行处理且调用方持有 FrameTransfer。核对编辑时的卡与文件版本，兼容旧端。 */
+bool widget_target_matches(httpd_req_t *request, const char *name, bool deleting)
+{
+    constexpr char header[] = "X-Lumen-Widget-Target";
+    if (!httpd_req_get_hdr_value_len(request, header)) return true;
+    char target[128] = {};
+    if (httpd_req_get_hdr_value_str(request, header, target, sizeof(target)) != ESP_OK) return false;
+    char prefix[64];
+    snprintf(prefix, sizeof(prefix), "%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/",
+             board_sd_serial(), app_usb_revision(), app_storage_generation(), app_gallery_version());
+    if (strncmp(target, prefix, strlen(prefix)) != 0) return false;
+    const char *expected = target + strlen(prefix);
+    board_sd_card_id card{};
+    board_sd_frame_revision file{};
+    const bool exists = board_sd_frame_metadata(name, card, file);
+    if (!strcmp(expected, "new")) {
+        // 出厂空月历使用固定文件名，首次填写允许替换空模板。
+        return !deleting && (!exists || !playlist_widget_readable(name));
+    }
+    if (!strcmp(expected, "existing")) return true;
+    if (!exists) return false;
+    char revision[64];
+    format_revision(revision, card.mfg_id, card.serial, file);
+    return strcmp(expected, revision) == 0;
+}
+
 /** @brief 接收并校验完整帧，保存至 SD 后返回送屏回执。 */
 esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = false)
 {
@@ -653,6 +679,11 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
     const TransferLight transfer_light(request);
     const FrameTransfer transfer;
     if (app_storage_maintenance_active()) return send_maintenance_busy(request);
+    if (widget && !widget_target_matches(request, sd_name, false)) {
+        httpd_resp_set_hdr(request, "Connection", "close");
+        send_text(request, "409 Conflict", "组件或存储已变化，请返回列表重新打开\n");
+        return ESP_FAIL;
+    }
     size_t prefix_bytes = 0;
     uint8_t prefetched[1024] = {};
     size_t prefetched_bytes = 0;
@@ -748,12 +779,16 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
         FrameState state = {};
         playlist_frame_state(sd_name, state);
         const auto rule = playlist_rule(sd_name);
+        char revision[64] = {};
+        if (board_sd_frame_metadata(sd_name, card, file)) {
+            format_revision(revision, card.mfg_id, card.serial, file);
+        }
         snprintf(body, sizeof(body),
                  "{\"id\":%" PRIu32 ",\"queued\":%s,\"registered\":%s,\"enabled\":%s,"
-                 "\"minutes\":%d,\"carousel\":%s}",
+                 "\"minutes\":%d,\"carousel\":%s,\"revision\":\"%s\",\"gallery_version\":%" PRIu32 "}",
                  id, visible ? "true" : "false", state.registered ? "true" : "false",
                  state.enabled ? "true" : "false", rule.minutes,
-                 state.carousel ? "true" : "false");
+                 state.carousel ? "true" : "false", revision, app_gallery_version());
     } else if (visible && board_sd_frame_metadata(sd_name, card, file)) {
         char revision[64];
         format_revision(revision, card.mfg_id, card.serial, file);
@@ -946,6 +981,9 @@ esp_err_t handle_widget_delete(httpd_req_t *request)
     if (app_storage_maintenance_active()) return send_maintenance_busy(request);
     if (app_storage_transfer_pending()) {
         return send_text(request, "409 Conflict", "SD 卡有上传画面正在等待送屏\n");
+    }
+    if (!widget_target_matches(request, id, true)) {
+        return send_text(request, "409 Conflict", "组件或存储已变化，请返回列表重新打开\n");
     }
     const esp_err_t err = playlist_remove_widget(id);
     switch (err) {
