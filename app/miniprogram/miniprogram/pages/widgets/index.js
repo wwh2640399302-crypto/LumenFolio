@@ -17,6 +17,18 @@ const { fetchThumbnailWithRetry } = require("../../frame/thumb-loader")
 const { types, readWidgetList } = require("../../frame/widget-list")
 const { storageSnapshot, sameStorage, isFreshStorage, checkWidgetTarget } = require("../../frame/widget-target")
 
+function isDarkTheme() {
+  try {
+    const info = typeof wx !== "undefined" && (
+      typeof wx.getAppBaseInfo === "function" ? wx.getAppBaseInfo() :
+        (typeof wx.getSystemInfoSync === "function" ? wx.getSystemInfoSync() : null)
+    )
+    return Boolean(info && info.theme === "dark")
+  } catch {
+    return false
+  }
+}
+
 function describeDate(dateText) {
   const target = Math.floor(Date.parse(`${dateText}T00:00:00Z`) / 86400000)
   if (!Number.isFinite(target)) return ""
@@ -425,7 +437,7 @@ Page({
       const editor = this.editor
       const model = this.model()
       editor.setContents({
-        delta: widget.toDelta(model),
+        delta: widget.toDelta(model, { dark: isDarkTheme() }),
         fail: () => {
           if (this.editor === editor) this.setData({ error: "正文加载失败，请重新打开备忘录" })
         },
@@ -477,7 +489,10 @@ Page({
       this.setData({ "formats.song": nextSong })
       editor.format("fontFamily", nextSong ? widget.SONG_FAMILY : "sans-serif")
     } else if (key === "size") editor.format("fontSize", Number(event.detail.value) / 2 + "px")
-    else if (key === "color") editor.format("color", widget.MEMO_COLORS[color].ink)
+    else if (key === "color") {
+      const ink = isDarkTheme() && Number(color) === 0 ? "#f4eee2" : widget.MEMO_COLORS[color].ink
+      editor.format("color", ink)
+    }
     else if (key === "align") editor.format("align", this.data.alignments[index].id)
     else editor.format(key)
     // 部分基础库仅改变选区格式时不触发 input。

@@ -195,7 +195,8 @@ function readDelta(delta, fallback) {
   return { body: body.replace(/\n$/, ""), marks, align }
 }
 
-function toDelta(model) {
+function toDelta(model, options = {}) {
+  const darkInk = options && options.dark ? "#f4eee2" : ""
   const draft = memoDraft(model)
   let index = 0
   const ops = []
@@ -206,7 +207,8 @@ function toDelta(model) {
       const mark = packStyle(style)
       if (previous === mark) ops[ops.length - 1].insert += char
       else {
-        const attributes = { fontSize: style.size / 2 + "px", color: MEMO_COLORS[style.color].ink }
+        const ink = darkInk && style.color === 0 ? darkInk : MEMO_COLORS[style.color].ink
+        const attributes = { fontSize: style.size / 2 + "px", color: ink }
         if (style.song) attributes.fontFamily = SONG_FAMILY
         for (const key of ["bold", "italic", "underline"]) if (style[key]) attributes[key] = true
         ops.push({ insert: char, attributes })

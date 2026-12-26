@@ -279,6 +279,23 @@
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   margin-bottom: 20rpx;
 }
+@media (prefers-color-scheme: dark) {
+  .memo-editor {
+    border-color: #F4EEE2;
+    background: #131921;
+    color: #F4EEE2;
+  }
+  .format-bar .tool {
+    color: #F4EEE2;
+  }
+  .format-bar .tool.active {
+    background: #afe2cd;
+    color: #161616;
+  }
+  .ink-choice {
+    border-color: #F4EEE2;
+  }
+}
 .weather-help-link {
   width: auto !important;
   align-self: flex-start;

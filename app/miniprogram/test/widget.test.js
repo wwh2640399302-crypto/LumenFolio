@@ -225,4 +225,20 @@ assert.throws(() => widget.paint(mockCtx(), { kind: "countdown", target: 20800, 
   assert.equal(widget.hasSong(restored.marks), true)
 }
 
+// 暗黑模式下编辑器默认墨色显示为浅白，回读与绘屏仍保持墨黑。
+{
+  const draft = widget.memoDraft({ layout: "lined" })
+  const delta = { ops: [
+    { insert: "黑", attributes: { color: widget.MEMO_COLORS[0].ink } },
+    { insert: "蓝", attributes: { color: widget.MEMO_COLORS[1].ink } },
+    { insert: "\n" },
+  ] }
+  const content = widget.readDelta(delta, draft.style)
+  const model = { kind: "memo", layout: "lined", title: "主题", ...content }
+  const darkDelta = widget.toDelta(model, { dark: true })
+  assert.equal(darkDelta.ops[0].attributes.color, "#f4eee2")
+  assert.equal(darkDelta.ops[1].attributes.color, widget.MEMO_COLORS[1].ink)
+  assert.deepEqual(widget.readDelta(darkDelta, draft.style), content)
+}
+
 console.log("widget ok")
