@@ -2190,6 +2190,7 @@ esp_err_t playlist_register_widget(const char *name)
     config.swap(next);
     visible_order.reset();
     visible_count = 0;
+    app_gallery_changed();
     app_wake_display();
     return ESP_OK;
 }
