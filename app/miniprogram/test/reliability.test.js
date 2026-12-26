@@ -6,7 +6,9 @@ const workspace = require("../miniprogram/frame/workspace")
 function loadPage(name) {
   let page
   global.Page = definition => { page = definition }
-  require("../miniprogram/pages/" + name + "/index")
+  const id = require.resolve("../miniprogram/pages/" + name + "/index")
+  delete require.cache[id]
+  require(id)
   page.setData = changes => Object.assign(page.data, changes)
   return page
 }
@@ -76,6 +78,61 @@ test("换图后清除旧预览，上一台设备分页不能回填", async () =>
   finish({ pictures: [{ id: "old.bin" }] })
   await pending
   assert.deepEqual(page.data.pictures, [{ id: "b.bin" }])
+})
+
+test("Wi-Fi OTA 确认后蓝牙暂未恢复时保留已确认版本与重连提示", async () => {
+  const savedCurrent = workspace.current
+  try {
+    const channel = {
+      lastStatus: { version: "0.5.5", build: 5005, running_partition: "ota_1", ready: true, pending_verify: false },
+      sendFirmware: async () => "0.5.5",
+    }
+    const session = new FrameSession({ kind: "bluetooth", request: async () => ({ status: 200, body: Buffer.from("{}") }) })
+    session.lastStatus = { version: "0.5.4", build: 5004 }
+    session.requireStorage = () => {}
+    session.transport = async () => channel
+    const statusTimeouts = []
+    session.status = async (timeout) => {
+      statusTimeouts.push(timeout)
+      throw new Error("蓝牙连接已断开")
+    }
+    const version = await session.upgrade(new ArrayBuffer(16), () => {})
+    assert.equal(version, "0.5.5")
+    assert.equal(session.lastStatus.version, "0.5.5")
+    assert.ok(statusTimeouts[0] >= 15000)
+    assert.equal(statusTimeouts.length, 2)
+
+    const page = loadPage("firmware")
+    const fakeSession = {
+      link: { kind: "bluetooth" },
+      lastStatus: { version: "0.5.4", build: 5004 },
+      upgrade: async () => {
+        current = null
+        page.bindSession(null)
+        return "0.5.5"
+      },
+    }
+    let current = fakeSession
+    workspace.current = () => current
+    page.owner = fakeSession
+    page.pageSession = fakeSession
+    page.image = new ArrayBuffer(16)
+    page.data.upgradeBlocked = false
+    page.data.diskBusy = false
+    page.data.liveBusy = false
+    await page.upgrade(false)
+    assert.equal(page.data.currentVersion, "0.5.5")
+    assert.equal(page.data.otaPercent, 100)
+    assert.match(page.data.progress, /0\.5\.5.*正在重连蓝牙/)
+    page.bindSession(null)
+    assert.equal(page.data.currentVersion, "0.5.5")
+    assert.match(page.data.progress, /0\.5\.5.*正在重连蓝牙/)
+    page.bindSession({ link: { kind: "bluetooth" }, label: () => "My Folio", lastStatus: { version: "0.5.5" } })
+    assert.equal(page.confirmedOta, "")
+    assert.equal(page.data.progress, "")
+  } finally {
+    workspace.current = savedCurrent
+  }
 })
 
 test("刷新使后页失效，上传完成再次淘汰并行读，空模板免等回执", async () => {

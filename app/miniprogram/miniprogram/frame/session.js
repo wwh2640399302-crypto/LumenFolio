@@ -1119,7 +1119,15 @@ class FrameSession {
       if (channel !== this && !this.closed) {
         this.recordStatus(channel.lastStatus)
         progress("固件已确认，正在恢复蓝牙连接…")
-        await this.status(8000).catch(() => {})
+        const startedAt = Date.now()
+        try {
+          await this.status(15000)
+        } catch {
+          if (!this.closed && Date.now() - startedAt < 5000) {
+            await new Promise((resolve) => setTimeout(resolve, 1500))
+            if (!this.closed) await this.status(15000).catch(() => {})
+          }
+        }
       }
       return version
     } finally {

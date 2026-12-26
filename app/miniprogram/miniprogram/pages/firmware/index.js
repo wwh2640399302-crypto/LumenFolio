@@ -116,12 +116,14 @@ Page({
 
   bindSession(session) {
     this.pageSession = session
+    const keepConfirmed = !session && Boolean(this.confirmedOta)
+    if (session) this.confirmedOta = ""
     const connectionKind = session ? session.link.kind : ""
     this.setData({
       connected: Boolean(session),
       connectionKind,
       connectionLabel: session ? session.label() : "",
-      currentVersion: session && session.lastStatus ? session.lastStatus.version || "" : "",
+      ...(keepConfirmed ? {} : { currentVersion: session && session.lastStatus ? session.lastStatus.version || "" : "" }),
       resetBusy: Boolean(session?.resetting),
     })
     if (this.owner !== session) {
@@ -133,7 +135,8 @@ Page({
       this.image = null
       this.setData({
         playlist: null, playlistError: "", resetMessage: "",
-        selected: "", version: "", progress: "", error: "",
+        selected: "", version: "", error: "",
+        ...(keepConfirmed ? {} : { progress: "", otaPercent: -1 }),
         deviceName: "", deviceNameEditing: false, deviceNameDraft: "", deviceNameBusy: false,
         deviceNameError: "", deviceNameMessage: "",
         wifiDirty: false, showPassword: false, wifiPassword: "", wifiBusy: false, wifiError: "",
@@ -217,6 +220,7 @@ Page({
   onHide() {
     live.detach(this)
     this.pageHidden = true
+    this.confirmedOta = ""
     unsubscribePage(this)
     if (this.unsubSong) {
       this.unsubSong()
@@ -827,6 +831,7 @@ Page({
     if (!session || session.link.kind !== "bluetooth" || this.data.resetBusy || session.resetting ||
         this.maintenanceLockReason(session.lastStatus)) return
     const token = (this.resetToken = (this.resetToken || 0) + 1)
+    this.confirmedOta = ""
     session.resetting = true
     this.setData({ resetBusy: true, resetError: "", resetMessage: "正在恢复出厂，相框即将重启…" })
     this.refreshUpgradeLock()
@@ -874,6 +879,7 @@ Page({
     if (this.data.upgradeBlocked || this.data.diskBusy || this.data.liveBusy) return
     const session = workspace.current()
     if (!session) return
+    this.confirmedOta = ""
     this.setData({ busy: true, error: "", progress: bundled ? "正在加载并校验固件…" : "正在检查相框…", otaPercent: -1 })
     this.refreshUpgradeLock()
     try {
@@ -885,9 +891,18 @@ Page({
         const otaPercent = match ? Math.min(100, Number(match[1])) : (String(progress || "").includes("等待相框重启") ? 100 : -1)
         this.setData({ progress, otaPercent })
       }, bundled ? release : null)
-      if (session !== workspace.current()) return
+      const current = workspace.current()
+      if (current && current !== session) return
+      const reconnecting = !current
+      this.confirmedOta = reconnecting ? version : ""
       this.image = null
-      this.setData({ selected: "", version: "", currentVersion: version, progress: `新固件 ${version} 已启动并确认`, otaPercent: 100 })
+      this.setData({
+        selected: "",
+        version: "",
+        currentVersion: version,
+        progress: reconnecting ? `新固件 ${version} 已启动并确认，正在重连蓝牙…` : `新固件 ${version} 已启动并确认`,
+        otaPercent: 100,
+      })
     } catch (error) {
       if (session !== workspace.current()) return
       this.setData({ progress: "", otaPercent: -1, error: userMessage(error, "升级没有完成，请保持相框供电后重试。") })
