@@ -10,12 +10,32 @@ from bleak import BleakClient, BleakScanner
 from bleak.backends.device import BLEDevice
 
 try:
-    from winrt.windows.devices.bluetooth import BluetoothConnectionStatus, BluetoothLEDevice
+    from winrt.windows.devices.bluetooth import (
+        BluetoothCacheMode,
+        BluetoothConnectionStatus,
+        BluetoothLEDevice,
+    )
+    from winrt.windows.devices.bluetooth.genericattributeprofile import (
+        GattClientCharacteristicConfigurationDescriptorValue,
+        GattCommunicationStatus,
+        GattSession,
+        GattSessionStatus,
+        GattWriteOption,
+    )
     from winrt.windows.devices.enumeration import DeviceInformation
+    from winrt.windows.storage.streams import DataReader, DataWriter
 except ImportError:
+    BluetoothCacheMode = None
     BluetoothConnectionStatus = None
     BluetoothLEDevice = None
+    GattClientCharacteristicConfigurationDescriptorValue = None
+    GattCommunicationStatus = None
+    GattSession = None
+    GattSessionStatus = None
+    GattWriteOption = None
     DeviceInformation = None
+    DataReader = None
+    DataWriter = None
 
 SERVICE = '9fa16700-7e6b-4d75-89c4-5c79b25eac01'
 WRITE = '9fa16701-7e6b-4d75-89c4-5c79b25eac01'
@@ -23,6 +43,256 @@ READ = '9fa16702-7e6b-4d75-89c4-5c79b25eac01'
 STATUS = '9fa16703-7e6b-4d75-89c4-5c79b25eac01'
 HOST = '127.0.0.1'
 PORT = 17863
+
+
+def _winrt_direct_available():
+    return all((
+        BluetoothLEDevice, BluetoothCacheMode, BluetoothConnectionStatus,
+        GattSession, GattSessionStatus, GattWriteOption,
+        GattCommunicationStatus, GattClientCharacteristicConfigurationDescriptorValue,
+        DataReader, DataWriter,
+    ))
+
+
+class _WinRtService:
+    def __init__(self, chars):
+        self._chars = chars
+
+    def get_characteristic(self, uuid):
+        return uuid.lower() if uuid.lower() in self._chars else None
+
+
+class _WinRtServices:
+    def __init__(self, services):
+        self._services = services
+
+    def get_service(self, uuid):
+        return self._services.get(uuid.lower())
+
+
+class _WinRtClient:
+    """直接用 WinRT GATT 会话连接已配对相框，绕开易丢慢广播包的扫描器。"""
+
+    def __init__(self, address, disconnected_callback=None):
+        self.address = address.lower()
+        self._addr_int = int(self.address.replace(':', ''), 16)
+        self._disconnected_callback = disconnected_callback
+        self._loop = asyncio.get_running_loop()
+        self._dev = None
+        self._session = None
+        self._service_objs = []
+        self._chars = {}
+        self._session_token = None
+        self._notify_tokens = []
+        self._connected = False
+        self._connect_complete = False
+        self._disconnect_notified = False
+        self.services = _WinRtServices({})
+
+    @property
+    def is_connected(self):
+        if not self._connected or not self._dev:
+            return False
+        try:
+            return self._dev.connection_status == BluetoothConnectionStatus.CONNECTED
+        except OSError:
+            return False
+
+    @property
+    def mtu_size(self):
+        if not self._session:
+            return 23
+        try:
+            return int(self._session.max_pdu_size or 23)
+        except OSError:
+            return 23
+
+    def _emit_disconnect(self):
+        self._connected = False
+        if self._disconnect_notified or not self._connect_complete:
+            return
+        self._disconnect_notified = True
+        if self._disconnected_callback:
+            self._disconnected_callback(self)
+
+    async def connect(self, timeout=10.0):
+        dev = await BluetoothLEDevice.from_bluetooth_address_async(self._addr_int)
+        if not dev:
+            raise OSError('paired device handle unavailable')
+        if not dev.device_information.pairing.is_paired:
+            dev.close()
+            return False
+        self._dev = dev
+        self._session = await GattSession.from_device_id_async(dev.bluetooth_device_id)
+        if not self._session.can_maintain_connection:
+            await self.disconnect()
+            raise OSError('device does not support GATT sessions')
+
+        def on_status(sender, args):
+            if args.status == GattSessionStatus.CLOSED and self._connect_complete:
+                self._loop.call_soon_threadsafe(self._emit_disconnect)
+
+        self._session_token = self._session.add_session_status_changed(on_status)
+        self._session.maintain_connection = True
+        try:
+            result = await asyncio.wait_for(
+                dev.get_gatt_services_async(BluetoothCacheMode.UNCACHED), timeout=timeout
+            )
+            if result.status != GattCommunicationStatus.SUCCESS:
+                raise OSError(f'GATT services failed: {result.status}')
+            self._service_objs = list(result.services)
+            service_map = {}
+            for svc in self._service_objs:
+                svc_uuid = str(svc.uuid).lower()
+                if svc_uuid != SERVICE:
+                    continue
+                chars_res = await asyncio.wait_for(
+                    svc.get_characteristics_async(BluetoothCacheMode.UNCACHED), timeout=timeout
+                )
+                if chars_res.status != GattCommunicationStatus.SUCCESS:
+                    raise OSError(f'GATT characteristics failed: {chars_res.status}')
+                svc_chars = {}
+                for ch in chars_res.characteristics:
+                    ch_uuid = str(ch.uuid).lower()
+                    svc_chars[ch_uuid] = ch
+                    self._chars[ch_uuid] = ch
+                service_map[svc_uuid] = _WinRtService(svc_chars)
+            self.services = _WinRtServices(service_map)
+            self._connected = True
+            self._connect_complete = True
+            return True
+        except BaseException:
+            await self.disconnect()
+            raise
+
+    async def read_gatt_char(self, char_uuid):
+        ch = self._chars.get(char_uuid.lower())
+        if not ch:
+            raise OSError('characteristic missing')
+        result = await ch.read_value_async(BluetoothCacheMode.UNCACHED)
+        if result.status != GattCommunicationStatus.SUCCESS:
+            raise OSError(f'GATT read failed: {result.status}')
+        buf = result.value
+        if not buf or buf.length == 0:
+            return b''
+        reader = DataReader.from_buffer(buf)
+        data = bytearray(buf.length)
+        reader.read_bytes(data)
+        return bytes(data)
+
+    async def write_gatt_char(self, char_uuid, data, response=True):
+        ch = self._chars.get(char_uuid.lower())
+        if not ch:
+            raise OSError('characteristic missing')
+        writer = DataWriter()
+        writer.write_bytes(bytes(data))
+        option = GattWriteOption.WRITE_WITH_RESPONSE if response else GattWriteOption.WRITE_WITHOUT_RESPONSE
+        status = await ch.write_value_async(writer.detach_buffer(), option)
+        if status != GattCommunicationStatus.SUCCESS:
+            raise OSError(f'GATT write failed: {status}')
+
+    async def start_notify(self, char_uuid, callback):
+        ch = self._chars.get(char_uuid.lower())
+        if not ch:
+            raise OSError('characteristic missing')
+
+        def on_value(sender, args):
+            buf = args.characteristic_value
+            if not buf or buf.length == 0:
+                payload = b''
+            else:
+                reader = DataReader.from_buffer(buf)
+                raw = bytearray(buf.length)
+                reader.read_bytes(raw)
+                payload = bytes(raw)
+            self._loop.call_soon_threadsafe(callback, char_uuid, payload)
+
+        token = ch.add_value_changed(on_value)
+        try:
+            status = await ch.write_client_characteristic_configuration_descriptor_async(
+                GattClientCharacteristicConfigurationDescriptorValue.NOTIFY
+            )
+            if status != GattCommunicationStatus.SUCCESS:
+                raise OSError(f'CCCD notify failed: {status}')
+        except BaseException:
+            try:
+                ch.remove_value_changed(token)
+            except OSError:
+                pass
+            raise
+        self._notify_tokens.append((ch, token))
+
+    async def unpair(self):
+        dev = self._dev
+        owned = False
+        if not dev:
+            dev = await BluetoothLEDevice.from_bluetooth_address_async(self._addr_int)
+            owned = True
+        if not dev:
+            raise OSError('device handle unavailable for unpair')
+        try:
+            result = await dev.device_information.pairing.unpair_async()
+            if result.status.name not in ('UNPAIRED', 'ALREADY_UNPAIRED'):
+                raise OSError(f'Could not unpair: {result.status.name}')
+        finally:
+            if owned:
+                dev.close()
+
+    async def disconnect(self):
+        was_connected = self._connected
+        self._connected = False
+        self._connect_complete = False
+        for ch, token in self._notify_tokens:
+            try:
+                ch.remove_value_changed(token)
+            except OSError:
+                pass
+        self._notify_tokens.clear()
+        if self._session and self._session_token is not None:
+            try:
+                self._session.remove_session_status_changed(self._session_token)
+            except OSError:
+                pass
+            self._session_token = None
+        for svc in self._service_objs:
+            try:
+                svc.close()
+            except OSError:
+                pass
+        self._service_objs.clear()
+        self._chars.clear()
+        self.services = _WinRtServices({})
+        if self._session:
+            try:
+                self._session.close()
+            except OSError:
+                pass
+            self._session = None
+        if self._dev:
+            try:
+                self._dev.close()
+            except OSError:
+                pass
+            self._dev = None
+        if was_connected and not self._disconnect_notified:
+            self._disconnect_notified = True
+            if self._disconnected_callback:
+                self._disconnected_callback(self)
+
+
+async def _is_os_paired(address):
+    if not _winrt_direct_available():
+        return False
+    try:
+        dev = await BluetoothLEDevice.from_bluetooth_address_async(int(address.replace(':', ''), 16))
+        if not dev:
+            return False
+        try:
+            return bool(dev.device_information.pairing.is_paired)
+        finally:
+            dev.close()
+    except Exception:
+        return False
 
 
 async def _has_frame_service(address):
@@ -174,43 +444,72 @@ class FrameBridge:
             self.devices.pop(client.address.lower(), None)
             self.changed.set()
 
+    async def _attach_client_ready(self, client, read_timeout=2.0):
+        service = client.services.get_service(SERVICE)
+        if not service:
+            raise ValueError('相框蓝牙当前被系统占线或加密通道异常，请在系统蓝牙中断开或移除旧相框设备后重试')
+        if not service.get_characteristic(WRITE) or not service.get_characteristic(READ):
+            raise ValueError('相框 GATT 服务不完整')
+        # Windows 可在加密完成前报告连接成功。新连接尚未 OPEN，此时读状态不消费业务报文。
+        await asyncio.wait_for(client.read_gatt_char(READ), timeout=read_timeout)
+        status = service.get_characteristic(STATUS)
+        if status:
+            try:
+                await asyncio.wait_for(client.start_notify(status, self.status_changed), timeout=2)
+                self.subscribed = True
+            except Exception as exc:
+                print("Status notification unavailable", type(exc).__name__, flush=True)
+
     async def connect(self, address):
         if not self.client or not self.client.is_connected or self.client.address.lower() != address:
             await self.close()
-            if address not in self.devices:
-                await self.scan(target_address=address, timeout=10.0)
-            # 电池 1 秒广播下 Windows WinRT 单次建连偶发卡满超时，用两次较短超时并重扫刷新句柄。
-            for attempt, timeout_s in enumerate((6, 7)):
-                device = self.devices.get(address)
-                if not device:
-                    raise ValueError('未发现相框，请长按重刷键两秒再连接')
-                self.client = BleakClient(device, pair=True, timeout=timeout_s,
-                                          disconnected_callback=self.on_disconnect)
+            connected = False
+            # 已配对设备优先直连 WinRT GATT 会话，避免慢广播在密集 2.4 GHz 环境下被扫描器长期漏掉。
+            paired = await _is_os_paired(address)
+            if paired:
+                direct = _WinRtClient(address, disconnected_callback=self.on_disconnect)
+                self.client = direct
                 try:
-                    await self.client.connect()
-                    service = self.client.services.get_service(SERVICE)
-                    if not service:
-                        raise ValueError('相框蓝牙当前被系统占线或加密通道异常，请在系统蓝牙中断开或移除旧相框设备后重试')
-                    if not service.get_characteristic(WRITE) or not service.get_characteristic(READ):
-                        raise ValueError('相框 GATT 服务不完整')
-                    # Windows 可在加密完成前报告连接成功。新连接尚未 OPEN，此时读状态不消费业务报文。
-                    await asyncio.wait_for(self.client.read_gatt_char(READ), timeout=2)
-                    status = service.get_characteristic(STATUS)
-                    if status:
-                        try:
-                            await asyncio.wait_for(self.client.start_notify(status, self.status_changed), timeout=2)
-                            self.subscribed = True
-                        except Exception as exc:
-                            print("Status notification unavailable", type(exc).__name__, flush=True)
-                    break
+                    if await direct.connect(timeout=10.0):
+                        await self._attach_client_ready(direct, read_timeout=4.0)
+                        connected = True
+                        print(time.strftime('%H:%M:%S'), 'direct WinRT connect ok mtu', direct.mtu_size, flush=True)
+                    else:
+                        await self.close()
+                except ValueError:
+                    await self.close()
+                    self.devices.clear()
+                    raise
                 except BaseException as exc:
                     await self.close()
-                    if isinstance(exc, (asyncio.CancelledError, ValueError)) or attempt == 1:
+                    if isinstance(exc, asyncio.CancelledError):
                         self.devices.clear()
                         raise
-                    print(time.strftime('%H:%M:%S'), 'GATT not ready, retry', type(exc).__name__, flush=True)
-                    self.devices.pop(address, None)
-                    await self.scan(target_address=address, timeout=4.0, force=True)
+                    print(time.strftime('%H:%M:%S'), 'direct WinRT connect failed, fallback scan:',
+                          type(exc).__name__, exc, flush=True)
+            if not connected:
+                if address not in self.devices:
+                    await self.scan(target_address=address, timeout=8.0 if paired else 10.0, force=True)
+                # 未配对或直连失败时回退扫描 + BleakClient；总时长控制在桥端 28 秒上限内。
+                attempts = (7,) if paired else (6, 7)
+                for attempt, timeout_s in enumerate(attempts):
+                    device = self.devices.get(address)
+                    if not device:
+                        raise ValueError('未发现相框，请长按重刷键两秒再连接')
+                    self.client = BleakClient(device, pair=True, timeout=timeout_s,
+                                              disconnected_callback=self.on_disconnect)
+                    try:
+                        await self.client.connect()
+                        await self._attach_client_ready(self.client, read_timeout=2.0)
+                        break
+                    except BaseException as exc:
+                        await self.close()
+                        if isinstance(exc, (asyncio.CancelledError, ValueError)) or attempt == len(attempts) - 1:
+                            self.devices.clear()
+                            raise
+                        print(time.strftime('%H:%M:%S'), 'GATT not ready, retry', type(exc).__name__, flush=True)
+                        self.devices.pop(address, None)
+                        await self.scan(target_address=address, timeout=4.0, force=True)
         if not self.client.is_connected:
             raise ValueError('蓝牙已断开。恢复出厂后请在系统蓝牙中忽略旧设备，再长按重刷键 2 秒重新配对')
         self.reset_response = None
