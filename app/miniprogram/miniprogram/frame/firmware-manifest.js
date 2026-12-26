@@ -1,15 +1,14 @@
 module.exports = {
-  "name": "0.5.4-Release",
-  "version": "0.5.4",
-  "build": 5004,
+  "name": "0.5.5-Release",
+  "version": "0.5.5",
+  "build": 5005,
   "hardware": "Board1",
   "notes": [
-    "局域网访问需先通过蓝牙授权，控制台仅供本机调试",
-    "升级时验证发布签名，防止写入未授权固件",
-    "保存和移除组件时检查存储卡与文件版本"
+    "修复重试登记小组件后未推进图库版本与状态通知的问题",
+    "延续 0.5.4 的 RSA 升级验签与局域网蓝牙授权保护"
   ],
   "project": "LumenFolio",
-  "imageId": "ad0b67c016181414ed4f424f9fa4355c1cf9a0be75b16ba3aebe7239e4bc80a9",
+  "imageId": "f1b9d8e5fd13750850801bc238088f77a7ad79d2a682da038a68df9bea70a04d",
   "size": 2297856,
-  "sha256": "3f812a7105e72c460bba800370297762e3cfe6dcc0dee045573b85a6733fcc2b"
+  "sha256": "5a06d4e86db9b83bfbb30a2cb149a510e75e295e735d8ada3e6fa4fc1c6554dd"
 }
