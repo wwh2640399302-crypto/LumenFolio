@@ -15,7 +15,7 @@ const { readStorage } = require("../../frame/storage")
 const { fetchThumbnailWithRetry } = require("../../frame/thumb-loader")
 
 const { types, readWidgetList } = require("../../frame/widget-list")
-const { storageSnapshot, sameStorage, checkWidgetTarget } = require("../../frame/widget-target")
+const { storageSnapshot, sameStorage, isFreshStorage, checkWidgetTarget } = require("../../frame/widget-target")
 
 function describeDate(dateText) {
   const target = Math.floor(Date.parse(`${dateText}T00:00:00Z`) / 86400000)
@@ -74,6 +74,11 @@ Page({
     if (this.owner && this.owner !== session) {
       this.buffer = null
       this.cachedIdentity = ""
+      this.listSession = null
+      this.listStorage = null
+      this.playlistSession = null
+      this.playlistStorage = null
+      this.weatherPreviewStorage = null
       this.cancelPending()
       removeFile(this.weatherThumbPath)
       this.weatherThumbPath = ""
@@ -83,7 +88,9 @@ Page({
     if (this.pageHidden) return
     this.pageSession = session
     this.setData({ connected: !!session })
-    if (!this.data.kind) {
+    const freshList = Boolean(session && this.data.itemsReady && this.listSession === session &&
+      isFreshStorage(this.listStorage, session.lastStatus))
+    if (!this.data.kind && !freshList) {
       let identity = session?.identity || ""
       if (!identity) {
         const saved = readStorage("lastFrame", null)
@@ -102,8 +109,14 @@ Page({
       this.preview()
     }
     if (!session || this.data.diskBusy || this.data.cardMissing) return
-    if (this.data.kind === "weather") this.syncPlaylist()
-    else if (!this.data.kind) this.loadItems()
+    if (this.data.kind === "weather") {
+      if (!(this.playlistSession === session && this.data.playlist &&
+          isFreshStorage(this.playlistStorage, session.lastStatus))) {
+        this.syncPlaylist()
+      }
+    } else if (!this.data.kind && !freshList) {
+      this.loadItems()
+    }
   },
 
   onHide() {
@@ -119,6 +132,7 @@ Page({
   },
 
   clearWeatherThumb() {
+    this.weatherPreviewStorage = null
     if (this.weatherThumbPath) {
       removeFile(this.weatherThumbPath)
       this.weatherThumbPath = ""
@@ -190,6 +204,7 @@ Page({
       const items = await readWidgetList(session, current)
       if (!current() || !items) return
       if (!sameStorage(storage, session.lastStatus)) throw new Error("存储已变化，请重新读取组件")
+      this.listSession = session
       this.listStorage = storage
       this.cachedIdentity = session.identity || ""
       saveWidgets(session, items)
@@ -239,7 +254,10 @@ Page({
       locatedPlace: "",
       weatherPlaceLabel: "",
     })
-    this.loadItems()
+    if (!(this.data.itemsReady && this.listSession === this.pageSession &&
+        isFreshStorage(this.listStorage, this.pageSession?.lastStatus))) {
+      this.loadItems()
+    }
   },
 
   choose(event) {
@@ -771,10 +789,13 @@ Page({
     const session = workspace.current()
     if (!session || this.data.diskBusy || this.data.cardMissing) return
     const ticket = this.playlistTicket = (this.playlistTicket || 0) + 1
+    const snap = rule ? null : storageSnapshot(session.lastStatus)
     this.setData({ playlistBusy: true, playlistError: "" })
     try {
       const playlist = await session.playlist(rule)
       if (session !== workspace.current() || ticket !== this.playlistTicket) return
+      this.playlistSession = session
+      this.playlistStorage = snap
       const weatherReady = Boolean(playlist.weather && playlist.weather.location_configured &&
         location.isValidCoordinate(playlist.weather.latitude, playlist.weather.longitude))
       const weatherVisible = Boolean(weatherReady && playlist.weather.configured && playlist.weather.enabled)
@@ -793,7 +814,11 @@ Page({
       if (playlist.weather && playlist.weather.busy) this.watchWeather(session)
       else {
         this.setData({ weatherBusy: false })
-        if (weatherVisible) this.loadWeatherPreview(session)
+        if (weatherVisible) {
+          if (!(this.data.weatherPreview && !rule && isFreshStorage(this.weatherPreviewStorage, session.lastStatus))) {
+            this.loadWeatherPreview(session)
+          }
+        }
       }
     } catch (error) {
       if (ticket === this.playlistTicket) {
@@ -1082,6 +1107,7 @@ Page({
     }
     const signal = this.weatherPreviewSignal = { aborted: false }
     const ticket = this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
+    const snap = storageSnapshot(session.lastStatus)
     this.setData({ weatherPreviewLoading: true, weatherPreviewError: "" })
     try {
       const thumb = await fetchThumbnailWithRetry(session, {
@@ -1108,6 +1134,7 @@ Page({
         return
       }
       this.weatherThumbPath = path
+      this.weatherPreviewStorage = snap
       this.setData({ weatherPreview: path, weatherPreviewLoading: false, weatherPreviewError: "" })
     } catch (error) {
       if (!signal.aborted && this.weatherPreviewTicket === ticket && this.pageSession === session) {

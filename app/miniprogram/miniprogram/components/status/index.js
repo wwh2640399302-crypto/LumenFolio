@@ -50,6 +50,10 @@ Component({
   },
 
   lifetimes: {
+    attached() {
+      // 首帧渲染前先对齐会话状态，避免新打开菜单页先闪一帧「未连接」。
+      this.syncFromSession()
+    },
     detached() {
       this.visible = false
       this.detachHints()
@@ -187,7 +191,7 @@ Component({
       }
       const view = this.describeState(session, conn)
       const last = session ? session.lastStatus : null
-      this.setData({
+      const next = {
         connected: view.connected,
         state: view.state,
         refreshing: conn.phase === "connecting" || Boolean(this.data.refreshing && view.connected),
@@ -196,7 +200,12 @@ Component({
         hintScroll: Boolean(view.hint && view.hint.length > 12),
         batteryText: session ? formatBattery(last, true) : "",
         environmentText: session && last ? formatEnvironment(last) : "",
-      })
+      }
+      const patch = {}
+      for (const key of Object.keys(next)) {
+        if (this.data[key] !== next[key]) patch[key] = next[key]
+      }
+      if (Object.keys(patch).length > 0) this.setData(patch)
     },
 
     async tapStatus() {

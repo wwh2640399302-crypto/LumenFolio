@@ -20,6 +20,7 @@ const { withTimeout } = require("../../frame/async")
 const { readStorage, writeStorage, removeStorage } = require("../../frame/storage")
 const { subscribeSession, unsubscribePage } = require("../../frame/page-session")
 const { bumpWifiToken, submitWifiForm } = require("../../frame/wifi-form")
+const { storageSnapshot, isFreshStorage } = require("../../frame/widget-target")
 const memoFont = require("../../frame/memo-font")
 
 function bluetoothMacFromIdentity(identity) {
@@ -93,7 +94,7 @@ Page({
     deviceNameBusy: false,
     deviceNameError: "",
     deviceNameMessage: "",
-    footerText: "Rev 0.6.6 Designed by HankW & Dengdxx",
+    footerText: "Rev 0.6.7 Designed by HankW & Dengdxx",
   },
 
   onShow() {
@@ -125,9 +126,13 @@ Page({
     })
     if (this.owner !== session) {
       this.owner = session
+      this.playlistSession = null
+      this.playlistStorage = null
+      this.wifiSession = null
       this.wifiToken = (this.wifiToken || 0) + 1
       this.image = null
       this.setData({
+        playlist: null, playlistError: "", resetMessage: "",
         selected: "", version: "", progress: "", error: "",
         deviceName: "", deviceNameEditing: false, deviceNameDraft: "", deviceNameBusy: false,
         deviceNameError: "", deviceNameMessage: "",
@@ -176,14 +181,22 @@ Page({
       this.refreshUpgradeLock(null)
       return
     }
-    this.setData({ playlist: null, playlistError: "", resetMessage: "" })
-    this.syncPlaylist()
+    if (!(this.data.playlist && this.playlistSession === session &&
+        isFreshStorage(this.playlistStorage, session.lastStatus))) {
+      this.setData({ playlistError: "", resetMessage: "" })
+      this.syncPlaylist()
+    } else if (this.data.resetMessage) {
+      this.setData({ resetMessage: "" })
+    }
     if (session.openFirmware) {
       session.openFirmware = false
       this.setData({ openSection: "ota" }, () => wx.pageScrollTo({ selector: "#ota", duration: 200 }))
     }
-    if (connectionKind === "bluetooth") this.loadWifi()
-    else {
+    if (connectionKind === "bluetooth") {
+      const needWifi = !this.data.wifi || this.wifiSession !== session ||
+        Boolean(this.data.wifiError) || this.data.openSection === "wifi" || this.data.openSection === "usb"
+      if (needWifi) this.loadWifi()
+    } else {
       this.applyWifi(null, {
         wifiError: "",
         wifiMessage: "",
@@ -487,11 +500,14 @@ Page({
     const session = workspace.current()
     if (!session || this.data.diskBusy) return
     const ticket = this.playlistTicket = (this.playlistTicket || 0) + 1
+    const snap = rule ? null : storageSnapshot(session.lastStatus)
     this.setData({ playlistBusy: true, playlistError: "" })
     this.refreshUpgradeLock()
     try {
       const playlist = await withTimeout(session.playlist(rule), 10000, "读取相框设置超时，请重试")
       if (session !== workspace.current() || ticket !== this.playlistTicket) return
+      this.playlistSession = session
+      this.playlistStorage = snap
       this.setData({
         playlist,
         duration: durationLabel(playlist.minutes),
@@ -651,6 +667,7 @@ Page({
       const wifi = await session.wifiStatus()
       if (this.data.wifiDirty) return
       if (token !== this.wifiToken || session !== workspace.current()) return
+      this.wifiSession = session
       this.applyWifi(wifi, {
         wifiSsid: wifi.ssid || "",
         wifiError: "",

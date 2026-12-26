@@ -12,6 +12,7 @@ const { userMessage } = require("../../frame/errors")
 const { readGallery, saveGallery, sessionScope, thumbCacheKey } = require("../../frame/gallery-cache")
 const { subscribeSession, subscribeConnector, unsubscribePage } = require("../../frame/page-session")
 const { fetchThumbnailWithRetry } = require("../../frame/thumb-loader")
+const { storageSnapshot, isFreshStorage } = require("../../frame/widget-target")
 const memoFont = require("../../frame/memo-font")
 
 function realRule(picture) {
@@ -74,11 +75,18 @@ Page({
       }, { guardHidden: true })
       const conn = typeof connector.getState === "function" ? connector.getState() : { connecting: false, hasHistory: false }
       this.setData({ connBusy: Boolean(conn.connecting), hasHistory: Boolean(conn.hasHistory) })
+      const resumingPreview = Boolean(this.resumingPreview)
+      this.resumingPreview = false
+      this.previewingImage = false
       const session = workspace.current()
       const previousSession = this.cachedSession
+      const keepExpanded = resumingPreview && !this.data.diskBusy &&
+        session?.lastStatus?.mounted !== false &&
+        Boolean(this.data.selected && this.data.preview) &&
+        session === previousSession
       const checkGeneration = Boolean(session && previousSession === session &&
         typeof session.checkStorageGeneration === "function")
-      this.showSession(session, checkGeneration)
+      if (!keepExpanded) this.showSession(session, checkGeneration)
       if (checkGeneration) this.checkStorageGeneration(session)
     } finally {
       this.inShow = false
@@ -109,6 +117,8 @@ Page({
     this.unmounted = status.mounted === false
     this.version = version
     if (this.data.diskBusy || status.mounted === false) {
+      this.loadedStorage = null
+      this.loadedSession = null
       this.cancelPrefetch()
       this.cancelThumb()
       this.resetDragState()
@@ -141,10 +151,14 @@ Page({
         if (changed) this.queueRefresh(session)
         return
       }
+      const fresh = this.loadedSession === session && !this.data.snapshot &&
+        isFreshStorage(this.loadedStorage, session.lastStatus)
       if (changed) await this.refresh(false, true)
-      else if (!this.loadingSession && !this.refreshPending) await this.refresh()
+      else if (!fresh && !this.loadingSession && !this.refreshPending) await this.refresh()
     } catch {
-      if (session === workspace.current() && !this.pageHidden && !this.data.busy &&
+      const fresh = this.loadedSession === session && !this.data.snapshot &&
+        isFreshStorage(this.loadedStorage, session.lastStatus)
+      if (!fresh && session === workspace.current() && !this.pageHidden && !this.data.busy &&
           !this.data.orderBusy && !this.loadingSession && !this.refreshPending) {
         await this.refresh()
       }
@@ -158,6 +172,8 @@ Page({
       } : {}
     const changedSession = this.cachedSession !== session
     if (changedSession) {
+      this.loadedStorage = null
+      this.loadedSession = null
       this.cancelPrefetch()
       this.cancelThumb()
       this.previewRequest += 1
@@ -200,9 +216,10 @@ Page({
       return
     }
     this.focusCurrent(session)
-    // 同一会话已经在拉列表时不要再发一次：冷启动时旧页面还没回包，
-    // 新页面会重复请求 /frames 与 /frames/storage，蓝桥只有一条通道时后一条会挤掉前一条。
-    if (!skipRefresh && this.loadingSession !== session && !this.refreshPending) this.refresh()
+    const fresh = this.loadedSession === session && !this.data.snapshot &&
+      isFreshStorage(this.loadedStorage, session.lastStatus)
+    // 同一会话已经在拉列表或代次未变时不要重复请求，避免每次切回都闪进度条。
+    if (!skipRefresh && !fresh && this.loadingSession !== session && !this.refreshPending) this.refresh()
   },
 
   focusCurrent(session) {
@@ -239,7 +256,13 @@ Page({
 
   enlarge() {
     const path = this.data.preview
-    if (path) wx.previewImage({ current: path, urls: [path] })
+    if (!path) return
+    this.previewingImage = true
+    wx.previewImage({
+      current: path,
+      urls: [path],
+      fail: () => { this.previewingImage = false },
+    })
   },
 
   /**
@@ -480,7 +503,10 @@ Page({
   },
 
   onHide() {
-    this.holdPreview("")
+    const keepPreview = Boolean(this.previewingImage && this.data.selected && this.data.preview)
+    this.previewingImage = false
+    this.resumingPreview = keepPreview
+    if (!keepPreview) this.holdPreview("")
     live.detach(this)
     clearTimeout(this.alignTimer)
     clearTimeout(this.refreshTimer)
@@ -704,6 +730,7 @@ Page({
     try {
       await session.playlist({ order: next.map((item) => item.id) })
       if (session !== workspace.current()) return
+      this.loadedStorage = null
       saveGallery(session, this.data)
       wx.showToast({ title: "播放顺序已更新", icon: "none" })
     } catch (error) {
@@ -784,6 +811,7 @@ Page({
 
   async refreshWifi(session, owner = session, force = false) {
     const key = this.refreshPending
+    const snap = storageSnapshot(owner.lastStatus)
     const [storage, page] = await Promise.all([
       force ? session.refreshStorage() : session.storage(),
       force ? session.refreshPictures(this.data.source) : session.pictures(this.data.source),
@@ -791,6 +819,8 @@ Page({
     if (owner !== workspace.current() || key !== this.refreshPending || this.data.diskBusy || this.unmounted) return
     const pictures = grouped(page.pictures.map((picture) => present(picture, this.data.source)))
     if (!page.next) this.pruneThumbCache(owner, pictures)
+    this.loadedSession = owner
+    this.loadedStorage = snap
     this.setData({
       snapshot: false, sd: storage.sd, sdMounted: storage.sdMounted,
       pictures,
@@ -807,6 +837,7 @@ Page({
    */
   async refreshBluetooth(session, force = false) {
     const key = this.refreshPending
+    const snap = storageSnapshot(session.lastStatus)
     const active = () => session === workspace.current() && key === this.refreshPending && !this.data.diskBusy && !this.unmounted
     const page = force
       ? await session.refreshPictures(this.data.source)
@@ -814,6 +845,8 @@ Page({
     if (!active()) return
     const pictures = grouped(page.pictures.map((picture) => present(picture, this.data.source)))
     if (!page.next) this.pruneThumbCache(session, pictures)
+    this.loadedSession = session
+    this.loadedStorage = snap
     this.setData({
       snapshot: false, pictures,
       next: page.next,

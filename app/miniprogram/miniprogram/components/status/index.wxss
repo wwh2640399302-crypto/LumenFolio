@@ -23,6 +23,7 @@
 .status-copy {
   flex: 1;
   min-width: 0;
+  min-height: 88rpx;
   text-align: right;
   transition: opacity 0.15s ease;
 }

@@ -12,6 +12,19 @@ function sameStorage(snapshot, status) {
   return Object.keys(current).every(key => snapshot[key] == null || snapshot[key] === current[key])
 }
 
+/** 仅当五个存储代次标记全部已知且与当前状态一致时，才允许跳过重新拉取。 */
+function isFreshStorage(snapshot, status) {
+  return Boolean(
+    snapshot &&
+    snapshot.identity != null &&
+    snapshot.card != null &&
+    snapshot.usb != null &&
+    snapshot.generation != null &&
+    snapshot.version != null &&
+    sameStorage(snapshot, status)
+  )
+}
+
 /** 在写入或删除前重新核对目标。服务端再次比较同一组代次，封住传输通道切换期间的窗口。 */
 async function checkWidgetTarget(session, snapshot, id, revision, editing) {
   const status = await session.status()
@@ -39,4 +52,4 @@ async function checkWidgetTarget(session, snapshot, id, revision, editing) {
     revision || (editing ? "existing" : "new")].join("/")
 }
 
-module.exports = { storageSnapshot, sameStorage, checkWidgetTarget }
+module.exports = { storageSnapshot, sameStorage, isFreshStorage, checkWidgetTarget }

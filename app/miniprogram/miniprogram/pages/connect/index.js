@@ -208,6 +208,7 @@ Page({
         return
       }
       this.owner = session
+      this.wifiLoadedFor = null
       bumpWifiToken(this)
       if (!session) {
         this.attempt = null
@@ -265,7 +266,7 @@ Page({
     }
     if (firstOpen) writeStorage("lf-guide-seen", true)
     if ((current || hasHistory) && typeof memoFont.requestMemoSong === "function") memoFont.requestMemoSong()
-    if (currentKind === "bluetooth") this.loadDeviceWifi()
+    if (currentKind === "bluetooth" && (this.wifiLoadedFor !== current || !this.data.wifi)) this.loadDeviceWifi()
     if (!current && !this.attempt && savedFrame) {
       if (hasGlobalConnector()) {
         const state = connector.getState()
@@ -507,6 +508,7 @@ Page({
         wifiBrief: wifiBrief(wifi),
         wifiLoading: false,
       })
+      this.wifiLoadedFor = session
       return wifi
     } catch (error) {
       if (session !== workspace.current()) return null
