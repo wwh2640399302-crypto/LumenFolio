@@ -115,7 +115,6 @@ Page({
       this.unsubSong = null
     }
     this.cancelPending()
-    this.clearWeatherThumb()
     this.buffer = null
   },
 
@@ -127,6 +126,15 @@ Page({
     if (this.data.weatherPreview) this.setData({ weatherPreview: "" })
   },
 
+  cancelSave() {
+    if (this.saveSignal) {
+      this.saveSignal.aborted = true
+      this.saveSignal.cancel?.()
+      this.saveSignal = null
+      this.setData({ busy: false, uploadPercent: -1, progress: "" })
+    }
+  },
+
   cancelPending() {
     this.listTicket = (this.listTicket || 0) + 1
     this.fontTicket = (this.fontTicket || 0) + 1
@@ -135,12 +143,7 @@ Page({
       this.weatherPreviewSignal.cancel?.()
       this.weatherPreviewSignal = null
     }
-    if (this.saveSignal) {
-      this.saveSignal.aborted = true
-      this.saveSignal.cancel?.()
-      this.saveSignal = null
-      this.setData({ busy: false, uploadPercent: -1, progress: "" })
-    }
+    this.cancelSave()
     this.setData({ itemsLoading: false, itemsReady: false, playlistBusy: false, weatherBusy: false, weatherPreviewLoading: false, fontLoading: false })
     this.pageSession = null
     this.playlistTicket = (this.playlistTicket || 0) + 1
@@ -203,6 +206,7 @@ Page({
   },
 
   back() {
+    this.cancelSave()
     this.weatherTicket = (this.weatherTicket || 0) + 1
     this.playlistTicket = (this.playlistTicket || 0) + 1
     this.fontTicket = (this.fontTicket || 0) + 1
@@ -255,6 +259,7 @@ Page({
   },
 
   open(kind, item) {
+    this.cancelSave()
     this.editor = null
     this.editStorage = (item || kind === "calendar") ? this.listStorage : storageSnapshot(this.pageSession?.lastStatus)
     this.editRevision = item?.revision
@@ -1127,6 +1132,8 @@ Page({
     const next = { ...rule, ...change }
     this.setData({ playlistBusy: true, error: "" })
     try {
+      await checkWidgetTarget(session, this.editStorage, next.id, this.editRevision, true)
+      if (session !== workspace.current() || ticket !== this.playlistTicket) return
       await session.playlist({ id: next.id, enabled: next.enabled, minutes: next.minutes })
       if (session === workspace.current() && ticket === this.playlistTicket) {
         this.setData({ editingRule: { ...next, label: durationLabel(next.minutes) } })
@@ -1182,7 +1189,7 @@ Page({
       } else {
         await session.remove("sd", id)
       }
-      if (session !== workspace.current()) return
+      if (session !== workspace.current() || ticket !== this.fontTicket || id !== this.data.editing) return
       wx.showToast({ title: "已从相框移除", icon: "none" })
       this.back()
     } catch (error) {

@@ -36,6 +36,7 @@ test("等待字体即锁定保存，切换文稿后旧任务无法提交", async
   const save = page.save()
   assert.equal(page.data.busy, true)
   page.back()
+  assert.equal(page.data.busy, false)
   page.open("memo", { id: "LF-memo-2222222222222.bin", body: "B" })
   release(true)
   await save
@@ -62,8 +63,11 @@ test("提交组件前比对设备、卡号、挂载代次、USB 写入及版本"
   const session = { status: async () => status, widgets: async () => ({ widgets: [{ id, exists: true, revision: "a" }] }) }
   assert.equal(await checkWidgetTarget(session, before, id, "a", true), "12/3/2/8/a")
   await assert.rejects(checkWidgetTarget(session, before, id, "b", true), /组件已变化/)
+  session.status = async () => ({ ...status, gallery_version: 9 })
+  assert.equal(await checkWidgetTarget(session, before, id, "a", true), "12/3/2/9/a")
+  await assert.rejects(checkWidgetTarget(session, before, id, null, true), /存储已变化/)
   for (const change of [{ identity: "B" }, { card_id: 13 }, { usb_revision: 4 },
-    { storage_generation: 3 }, { gallery_version: 9 }, { mounted: false }]) {
+    { storage_generation: 3 }, { mounted: false }]) {
     session.status = async () => ({ ...status, ...change })
     await assert.rejects(checkWidgetTarget(session, before, id, "a", true), /存储已变化/)
   }

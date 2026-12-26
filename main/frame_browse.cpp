@@ -634,9 +634,15 @@ bool widget_target_matches(httpd_req_t *request, const char *name, bool deleting
     const bool exists = board_sd_frame_metadata(name, card, file);
     if (!strcmp(expected, "new")) {
         // 出厂空月历使用固定文件名，首次填写允许替换空模板。
-        return !deleting && (!exists || !playlist_widget_readable(name));
+        if (deleting) return false;
+        if (!exists) {
+            char path[BOARD_SD_FRAME_PATH_BYTES];
+            return board_sd_resolve_frame_path(name, path, sizeof(path)) == ESP_ERR_NOT_FOUND;
+        }
+        return lumenfolio::storage::same_name(name, "LF-calendar.bin") &&
+               board_sd_is_component_frame(name) && !playlist_widget_readable(name);
     }
-    if (!strcmp(expected, "existing")) return true;
+    if (!strcmp(expected, "existing")) return exists || deleting;
     if (!exists) return false;
     char revision[64];
     format_revision(revision, card.mfg_id, card.serial, file);

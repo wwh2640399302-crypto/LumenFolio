@@ -15,17 +15,26 @@ function sameStorage(snapshot, status) {
 /** 在写入或删除前重新核对目标。服务端再次比较同一组代次，封住传输通道切换期间的窗口。 */
 async function checkWidgetTarget(session, snapshot, id, revision, editing) {
   const status = await session.status()
-  if (!sameStorage(snapshot, status)) throw new Error("相框或存储已变化，请返回组件列表重新打开")
-  if (revision) {
+  // 修改轮播规则也会改变图库版本。能核对单文件时允许无关清单变更。
+  const verifyFile = revision && typeof session.widgets === "function"
+  const bound = snapshot && verifyFile ? { ...snapshot, version: undefined } : snapshot
+  if (!sameStorage(bound, status)) throw new Error("相框或存储已变化，请返回组件列表重新打开")
+  if (verifyFile) {
     const list = await session.widgets().catch(error => {
       if (error.status !== 404) throw error
       return null
     })
-    if (!list) return null
+    if (!list) {
+      if (status.build >= 5004 || !sameStorage(snapshot, status)) throw new Error("无法核实组件版本，请重新打开")
+      return null
+    }
     const current = list.widgets.find(item => item.id === id)
     if (!current?.exists || current.revision !== revision) throw new Error("组件已变化，请返回列表重新打开")
   }
-  if ([status.card_id, status.usb_revision, status.storage_generation, status.gallery_version].some(value => value == null)) return null
+  if ([status.card_id, status.usb_revision, status.storage_generation, status.gallery_version].some(value => value == null)) {
+    if (status.build >= 5004) throw new Error("相框存储状态不完整，请刷新后重试")
+    return null
+  }
   return [status.card_id, status.usb_revision, status.storage_generation, status.gallery_version,
     revision || (editing ? "existing" : "new")].join("/")
 }
