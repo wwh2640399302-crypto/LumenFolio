@@ -36,6 +36,7 @@
 #include "request_auth.h"
 #include "device_status.h"
 #include "display_reference.h"
+#include "display_batch.h"
 #include "embedded_frame.h"
 #include "driver/gpio.h"
 #include "driver/usb_serial_jtag.h"
@@ -88,6 +89,8 @@ constexpr const char *kTag = "LumenFolio";
 constexpr uint32_t kIdleSleepMs = 2 * 60 * 1000;
 constexpr uint32_t kTimerAutoSleepMs = 15 * 1000;
 
+using display_request = lumenfolio::DisplayRequest;
+lumenfolio::CompletedDisplay s_completed_display;
 constexpr size_t kDisplayQueueSize = 8;
 constexpr size_t kTransferHistory = 16;
 
@@ -232,7 +235,7 @@ const char *display_state_name()
 {
     switch (s_display_state) {
     case display_state::starting: return "starting";
-    case display_state::idle:     return "idle";
+    case display_state::idle:     return app_display_busy() ? "busy" : "idle";
     case display_state::busy:     return "busy";
     default:                      return "dead";
     }
@@ -840,6 +843,7 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_onl
     if (transfer_id != 0) {
         update_transfer(transfer_id, transfer_stage::spi, "正在读取并准备画面");
     }
+    const uint32_t gallery_version = app_gallery_version();
     const esp_err_t err = board_sd_load_frame(path);
     if (err == ESP_OK) {
         begin_frame_refresh(sd_name);
@@ -852,7 +856,7 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_onl
     if (is_weather) {
         weather_finish(shown ? "天气已上屏" : "天气送屏失败");
     }
-    playlist_shown(sd_name, shown);
+    playlist_shown(sd_name, shown, !local_only && gallery_version == app_gallery_version());
     if (shown) {
         {
             std::lock_guard lock(s_frame_mutex);
@@ -868,17 +872,15 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_onl
                 ESP_LOGI(kTag, "用户画面已替代恢复出厂单次画面");
             }
         }
+        if (!local_only && !is_weather) {
+            strlcpy(s_completed_display.name, sd_name, sizeof(s_completed_display.name));
+            s_completed_display.gallery_version = gallery_version;
+            s_completed_display.finished_us = esp_timer_get_time();
+        }
         return ESP_OK;
     }
     return err != ESP_OK ? err : ESP_FAIL;
 }
-
-/** @brief 队列按值保存目标，显示任务不借用 HTTP 请求缓冲。 */
-struct display_request {
-    display_cmd cmd;
-    char sd_name[BOARD_SD_FRAME_NAME_BYTES];
-    uint32_t transfer_id;
-};
 
 /** @brief 只刷指定来源，读取失败时保留屏幕现有画面。 */
 esp_err_t show_picked_frame(const display_request &request, std::unique_lock<std::mutex> *storage_lock = nullptr)
@@ -1501,7 +1503,10 @@ void display_task(void *)
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
+        // 取走最后一条命令后队列暂时为空，状态查询仍应看到任务正在准备画面。
+        if (woke || uxQueueMessagesWaiting(s_cmds)) s_display_activating.store(true);
         while (xQueueReceive(s_cmds, &request, pdMS_TO_TICKS(woke ? 20 : 0)) == pdTRUE) {
+            if (!woke) s_display_activating.store(true);
             woke = true;
             if (request.cmd != display_cmd::refresh || !s_wake.timer) {
                 s_interactive_wake.store(true);
@@ -1511,19 +1516,29 @@ void display_task(void *)
             } else if (request.cmd == display_cmd::prev) {
                 --step;
             } else if (request.cmd != display_cmd::refresh) {
+                if (request.preserves_upload(picked)) continue;
                 if (picked.cmd == display_cmd::pick_sd &&
-                    lumenfolio::storage::same_name(picked.sd_name, kWeatherFile)) {
+                    lumenfolio::storage::same_name(picked.sd_name, kWeatherFile) &&
+                    request.cmd != display_cmd::weather &&
+                    !lumenfolio::storage::same_name(request.sd_name, kWeatherFile)) {
                     weather_finish("已切换到其他画面");
                 }
                 update_transfer(picked.transfer_id, transfer_stage::failed, "显示请求被后续命令替代");
-                if (request.cmd == display_cmd::weather) {
+                picked = request;
+                if (picked.cmd == display_cmd::weather) {
                     picked.cmd = display_cmd::pick_sd;
                     strlcpy(picked.sd_name, kWeatherFile, sizeof(picked.sd_name));
-                    picked.transfer_id = request.transfer_id;
-                } else {
-                    picked = request;
                 }
             }
+        }
+
+        // 先取本轮最后一次点选，再查是否已经完成。刷 A 时先点 B 再点 A 也应停在 A。
+        if (s_completed_display.covers(picked, app_gallery_version())) {
+            ESP_LOGI(kTag, "同一画面已在本轮刷新完成，合并点选");
+            s_display_activating.store(false);
+            app_status_changed();
+            app_wake_guard();
+            continue;
         }
 
         // 同一轮最多翻一张。按键抖动、唤醒补投和命令叠加都不能一次跨多张。
@@ -1539,8 +1554,6 @@ void display_task(void *)
             otaStatus_t ota = {};
             otaUpdateGetStatus(&ota);
             if (ota_phase_busy(ota.phase)) continue;
-        } else {
-            s_display_activating.store(true);
         }
         if (!external_power()) (void)sample_power_sync();
         // 手动指令和上传优先，只有空闲的显示任务可以启动自动刷新。
@@ -1559,6 +1572,9 @@ void display_task(void *)
             continue;
         }
         if (!woke) {
+            // 采样期间可能已有按键、点选或上传到达，此时尚未消费定时插播。
+            if (board_keys_has_pending() || uxQueueMessagesWaiting(s_cmds) ||
+                s_frame_transfer_count.load() || weather_busy()) continue;
             s_display_state = display_state::busy;
             if (!playlist_next(picked.sd_name, sizeof(picked.sd_name))) {
                 s_display_state = display_state::idle;
@@ -1572,23 +1588,16 @@ void display_task(void *)
         s_display_state = display_state::busy;
         s_display_activating.store(false);
         const DisplayKeyLock key_lock;
-        // 丢弃从本轮取键到锁定之间到达的翻页边沿，仅保留 KEY3 供下一轮重刷。
-        bool keep_aux = false;
+        // 取键与锁键之间的重刷短按由本轮满足，不再回投。长按配对由按键任务独立处理。
         while (keys && xQueueReceive(keys, &key, 0) == pdTRUE) {
-            if (key.key == BOARD_KEY_AUX) keep_aux = true;
-        }
-        if (keep_aux && keys) {
             s_interactive_wake.store(true);
-            const board_key_event_t aux = {BOARD_KEY_AUX};
-            xQueueSendToFront(keys, &aux, 0);
-            app_wake_display();
         }
 
         if (picked.cmd != display_cmd::refresh) {
             const bool is_weather =
                 lumenfolio::storage::same_name(picked.sd_name, kWeatherFile);
             const esp_err_t err = show_picked_frame(picked, &storage_lock);
-            if (automatic && s_wake.timer && !s_interactive_wake.load() && !keep_aux &&
+            if (automatic && s_wake.timer && !s_interactive_wake.load() &&
                 (!s_cmds || uxQueueMessagesWaiting(s_cmds) == 0) &&
                 s_frame_transfer_count.load() == 0) {
                 s_idle_since_us = esp_timer_get_time() - int64_t(kTimerAutoSleepMs) * 1000;
@@ -1635,7 +1644,7 @@ static esp_err_t post_display(display_cmd cmd, const char *sd_name, uint32_t tra
         s_display_submit_count.fetch_sub(1);
         return ESP_ERR_INVALID_STATE;
     }
-    display_request request = {cmd, {}, transfer_id};
+    display_request request = {cmd, {}, transfer_id, esp_timer_get_time()};
     if (cmd == display_cmd::pick_sd) {
         if (sd_name == nullptr || strlen(sd_name) >= sizeof(request.sd_name)) {
             s_display_submit_count.fetch_sub(1);

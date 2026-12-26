@@ -19,6 +19,7 @@
 #include "board_sleep.h"
 #include "cJSON.h"
 #include "display_reference.h"
+#include "display_batch.h"
 #include "embedded_frame.h"
 #include "epd_frame.h"
 #include "factory_reset.cpp"
@@ -1668,6 +1669,56 @@ void test_weather_interval()
     }
 }
 
+void test_display_coalescing()
+{
+    using lumenfolio::CompletedDisplay;
+    using lumenfolio::DisplayRequest;
+    const CompletedDisplay shown{"图A.bin", 42, 1000};
+    const DisplayRequest repeated{display_cmd::pick_sd, "图a.BIN", 0, 998};
+    const DisplayRequest upload{display_cmd::pick_sd, "图A.bin", 7, 997};
+    const DisplayRequest other{display_cmd::pick_sd, "图B.bin", 0, 999};
+    check(shown.covers(repeated, 42), "merge same image requested during refresh across transports");
+    check(!shown.covers(other, 42), "different target remains queued");
+    check(!shown.covers(repeated, 43), "gallery change forces reread");
+    check(!shown.covers(upload, 42), "new upload keeps its own completion");
+    check(repeated.preserves_upload(upload), "later pick keeps upload tracking");
+    check(!other.preserves_upload(upload), "different target supersedes upload");
+    check(!upload.preserves_upload(repeated), "upload supersedes earlier pick");
+    auto retry = repeated;
+    retry.submitted_us = 1001;
+    check(!shown.covers(retry, 42), "idle same-image refresh remains available");
+    check(!retry.preserves_upload(repeated), "last pick timestamp wins across completion");
+    check(!CompletedDisplay{}.covers(repeated, 42), "failed first display cannot swallow retry");
+    check(!shown.covers({display_cmd::refresh, {}, 0, 998}, 42), "explicit refresh is independent");
+}
+
+void test_daily_display_overlap()
+{
+    Fixture fixture;
+    for (const char *name : {"a.bin", "b.bin", "c.bin"}) write_bytes(test_path(name), photo_frame());
+    const int minute = static_cast<int>(((std::time(nullptr) + 28800) % 86400) / 60);
+    write_playlist(R"({"enabled":true,"minutes":5,"order":["a.bin","b.bin","c.bin"],"photos":{"c.bin":{"enabled":false,"minutes":0,"daily_minute":)" +
+                   std::to_string(minute) + R"(}}})");
+    load_playlist();
+    playlist_shown("a.bin", true);
+    check(playlist_due(), "manual different image preserves due insertion");
+    playlist_shown("c.bin", false);
+    check(playlist_due(), "failed manual refresh preserves due insertion");
+    playlist_shown("c.bin", true, false);
+    check(playlist_due(), "stale content cannot consume insertion");
+    playlist_shown("C.BIN", true);
+    check(!playlist_due(), "successful same-image refresh consumes insertion once");
+
+    load_playlist();
+    playlist_resume("a.bin", 0);
+    char name[BOARD_SD_FRAME_NAME_BYTES]{};
+    check(playlist_next(name, sizeof(name)) && !strcmp(name, "c.bin"), "insert excluded image");
+    playlist_shown(name, true);
+    check(!playlist_due(), "inserted image gets its full interval");
+    hostAdvanceSeconds(301);
+    check(playlist_next(name, sizeof(name)) && !strcmp(name, "b.bin"), "resume original rotation cursor");
+}
+
 void test_failed_rotation()
 {
     Fixture fixture;
@@ -2350,6 +2401,8 @@ int main(int argc, char **argv)
         {"city_slots", test_city_slots},
         {"large_playlist", test_large_playlist},
         {"weather_interval", test_weather_interval},
+        {"display_coalescing", test_display_coalescing},
+        {"daily_display_overlap", test_daily_display_overlap},
         {"failed_rotation", test_failed_rotation},
         {"sd_hotplug_state_machine", test_sd_hotplug_state_machine},
         {"thumb_append_stamp_validation", test_thumb_append_stamp_validation},

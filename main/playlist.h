@@ -81,8 +81,11 @@ int playlist_snapshot(char *shown, char *next, size_t size);
 uint32_t playlist_sleep_seconds();
 /** @brief 在显示任务空闲时选取下一张启用的照片。 */
 bool playlist_next(char *name, size_t size);
-/** @brief 物理刷新结束后重新起算，失败时延迟重试。 */
-void playlist_shown(const char *name, bool success);
+/**
+ * @brief 物理刷新结束后重新起算，失败时延迟重试。
+ * @param latest_content 同一内容成功刷完可同时满足到期插播，恢复快照和读图后有变更时传 false。
+ */
+void playlist_shown(const char *name, bool success, bool latest_content = true);
 /** @brief 首次保存组件用户数据后登记显式轮播规则；已有规则不被覆盖。 */
 esp_err_t playlist_register_widget(const char *name);
 /** @brief 从配置、显示引用与 SD 卡移除一个用户组件；系统模板和天气受保护。 */

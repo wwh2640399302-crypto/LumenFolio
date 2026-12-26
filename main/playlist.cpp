@@ -2140,9 +2140,15 @@ bool playlist_next(char *name, size_t size)
     return false;
 }
 
-void playlist_shown(const char *name, bool success)
+void playlist_shown(const char *name, bool success, bool latest_content)
 {
     std::lock_guard lock(config_lock);
+    // 手动显示或普通轮播跨过同图插播时刻时，复用本次成功结果，仍按原操作更新游标。
+    if (success && latest_content && name && daily_due && daily_due <= time(nullptr) &&
+        lumenfolio::storage::same_name(name, daily_name)) {
+        daily_consumed = daily_due;
+        plan_daily_locked();
+    }
     if (success) {
         failures = 0;
         midnight_retry = 0;
