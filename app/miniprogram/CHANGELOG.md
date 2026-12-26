@@ -1,5 +1,10 @@
 # 版本记录
 
+## 0.6.8（2026-12-26）
+
+- 同步内置 **`0.5.5`（`build 5005`）签名固件 OTA 包**（含 `f44d314` `playlist_register_widget()` 补发 `app_gallery_changed()` 通知）；实机 Board1 已通过 **Wi-Fi OTA**（`192.168.1.105`）在约 44 秒内完成 `0.5.4 → 0.5.5` 上传、重启自检并确认至 `ota_1`（`image_id` 精确匹配，`pending_verify: false`）。
+- 主包 `LFTitle` 补齐 `0.5.5` 更新说明新增的 `延` 字（共 `830` 字形，`460.0 KiB`）。
+
 ## 0.6.7（2026-12-26）
 
 - 修复切换底部菜单时顶部 `<status-info />` 状态栏闪烁：`attached` 阶段即对齐当前会话状态（消除首帧「未连接」），`syncFromSession()` 仅下发变化字段，并预留 `.status-copy` 两行最小高度避免温湿度行有无引起上下抖动。
