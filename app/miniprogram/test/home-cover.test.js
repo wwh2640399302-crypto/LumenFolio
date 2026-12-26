@@ -86,7 +86,7 @@ test("未打开图库时补图，重启、离线和重连均复用；USB 写入�
     getFileSystemManager: () => ({
       accessSync(path) { if (!files.has(path)) throw Error("missing") },
       writeFile({ filePath, success }) { files.add(filePath); success() },
-      unlink({ filePath }) { files.delete(filePath) },
+      unlink({ filePath, success }) { files.delete(filePath); success?.() },
       readdir({ success }) { success({ files: [...files].map(path => path.slice(6)) }) },
     }),
   }
@@ -144,7 +144,7 @@ test("首页最多保留 16 张小图，写入失败保留旧文件，重置只�
     env: { USER_DATA_PATH: "local" },
     getStorageSync: key => store[key],
     setStorageSync: (key, value) => { store[key] = value },
-    getFileSystemManager: () => ({ unlink: ({ filePath }) => removed.push(filePath) }),
+    getFileSystemManager: () => ({ unlinkSync: filePath => removed.push(filePath) }),
   }
   const path = index => "local/frame-thumb-1-" + index + ".bmp"
   try {

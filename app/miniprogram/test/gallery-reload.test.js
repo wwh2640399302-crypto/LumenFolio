@@ -141,6 +141,7 @@ async function testReloadKeepsUnchangedThumbnails() {
 
   // 缩略图缓存按版本号复用：清单没变时不能把旧缓存清掉。
   page.thumbCache = new Map([["38:44:be:cf:25:88::a.bin::", "thumb-a.bmp"]])
+  require("../miniprogram/frame/thumb").saveThumbIndex(page.thumbCache)
   page.pruneThumbCache(session, [{ id: "a.bin", name: "a.bin" }])
   assert.equal(page.thumbCache.size, 1, "an unchanged picture must keep its thumbnail cache")
 

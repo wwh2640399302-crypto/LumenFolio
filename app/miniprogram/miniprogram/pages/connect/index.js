@@ -468,7 +468,6 @@ Page({
   },
 
   onUnload() {
-    if (this.coverCache) require("../../frame/thumb").removeFile(this.coverCache.path)
     this.onHide()
     if (this.unsubscribe) this.unsubscribe()
   },
@@ -782,10 +781,6 @@ Page({
     if (event.currentTarget.dataset.path !== this.data.liveImage) return
     if (!this.brokenImages) this.brokenImages = new Set()
     this.brokenImages.add(this.data.liveImage)
-    if (this.coverCache?.path === this.data.liveImage) {
-      require("../../frame/thumb").removeFile(this.coverCache.path)
-      this.coverCache = null
-    }
     this.setData({ liveImage: "" })
     if (!this.hidden) {
       if (event.currentTarget.dataset.path === this.portrait?.small) this.coverFailures++

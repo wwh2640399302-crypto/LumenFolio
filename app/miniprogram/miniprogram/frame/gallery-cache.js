@@ -84,15 +84,15 @@ async function cacheUpload(session, id, receipt, frame) {
       receipt.usb_revision == null || session.closed) return
   const data = require("./dither").frameThumbnail(frame)
   if (!data) return
-  const { bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex, cacheThumbnail } = require("./thumb")
+  const { bmpFromThumb, writeThumbnail, cacheThumbnail } = require("./thumb")
   const bmp = bmpFromThumb(data, 600, 800)
-  const path = await writeThumbnail(bmp, { kind: "thumb", autoReclaim: true })
   const picture = { id, revision: receipt.revision }
   const key = thumbCacheKey({ identity, usb: receipt.usb_revision }, picture)
-  if (session.closed || session.identity !== identity || !cacheThumbnail(loadThumbIndex(), key, path)) {
-    removeFile(path)
-    return
-  }
+  await writeThumbnail(bmp, {
+    kind: "thumb", autoReclaim: true,
+    commit: path => !session.closed && session.identity === identity && cacheThumbnail(null, key, path),
+  })
+  if (session.closed || session.identity !== identity) return
   try {
     wx.setStorageSync(uploadedPrefix + identity, {
       ...picture, version: receipt.gallery_version, card: receipt.card_id, usb: receipt.usb_revision,

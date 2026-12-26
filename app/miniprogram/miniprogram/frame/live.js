@@ -1,5 +1,5 @@
 const { uploadedPicture, readGallery, readCurrent, thumbCacheKey } = require("./gallery-cache")
-const { findThumb, findCover, saveCover, bmpFromThumb, writeThumbnail, removeFile } = require("./thumb")
+const { findThumb, findCover, saveCover, bmpFromThumb, writeThumbnail } = require("./thumb")
 
 function diskBusy(status) {
   return !!status && ["connected", "ejecting"].includes(status.usb_state)
@@ -115,11 +115,9 @@ async function fetchCover(session, id, signal) {
 function syncCover(page, session, status, card, patch) {
   const { id, key } = card
   const blocked = !id || patch.diskBusy || status?.mounted === false
-  const cache = page.coverCache
-  const cached = cache && cache.key === key ? cache.path : ""
   const path = page.brokenImages?.has(card.image) ? "" : card.image
-  if (!blocked && !path && !cached && card.small === undefined) card.small = findCover(key)
-  const small = cached || card.small || ""
+  if (!blocked && !path && card.small === undefined) card.small = findCover(key)
+  const small = card.small || ""
   patch.liveImage = blocked ? "" : path || (page.brokenImages?.has(small) ? "" : small)
   if (page.coverKey !== key || page.coverSession !== session) {
     cancelCover(page)
@@ -140,14 +138,11 @@ function syncCover(page, session, status, card, patch) {
       const response = await fetchCover(session, id, signal)
       if (signal.aborted) return
       if (response.status !== 200) throw new Error("缩略图读取失败 " + response.status)
-      const file = await writeThumbnail(bmpFromThumb(response.body, 60, 80), { kind: "cover", autoReclaim: true })
-      if (signal.aborted) {
-        removeFile(file)
-        return
-      }
-      if (page.coverCache) removeFile(page.coverCache.path)
-      // 存储配额不足时仍可在本页查看，卸载时仅回收临时文件。
-      page.coverCache = saveCover(session.identity, key, file) ? null : { key, path: file }
+      const file = await writeThumbnail(bmpFromThumb(response.body, 60, 80), {
+        kind: "cover", autoReclaim: true,
+        commit: path => !signal.aborted && saveCover(session.identity, key, path),
+      })
+      if (signal.aborted) return
       card.small = file
       page.setData({ liveImage: file, coverRetry: false })
     } catch (error) {

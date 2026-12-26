@@ -1,6 +1,6 @@
 const live = require("../../frame/live")
 const { durationLabel, chooseDuration } = require("../../frame/duration")
-const { MAX_THUMB_CACHE, cacheThumbnail, removeCachedThumbs, bmpFromThumb, writeThumbnail, removeFile, loadThumbIndex } = require("../../frame/thumb")
+const { MAX_THUMB_CACHE, cacheThumbnail, removeCachedThumbs, bmpFromThumb, writeThumbnail, loadThumbIndex } = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
 const connector = require("../../frame/connector")
 const { normalizeFrameName, isProtectedFrameName, frameNameError } = require("../../frame/protocol")
@@ -297,9 +297,14 @@ Page({
     const received = Date.now()
     const bmp = bmpFromThumb(thumb.data, thumb.width, thumb.height)
     const decoded = Date.now()
+    const store = autoReclaim => writeThumbnail(bmp, {
+      kind: "thumb", autoReclaim,
+      exclude: new Set([this.data.preview, this.thumbPath].filter(Boolean)),
+      commit: path => current() && this.saveThumbCache(key, path),
+    })
     let path
     try {
-      path = await writeThumbnail(bmp, { kind: "thumb", exclude: new Set([this.data.preview, this.thumbPath].filter(Boolean)) })
+      path = await store(false)
     } catch (error) {
       const { isQuotaError } = require("../../frame/errors")
       if (!isQuotaError(error)) throw error
@@ -307,21 +312,13 @@ Page({
       this.prefetchFull = true
       if (!current() || (signal && this.data.selected !== item.id)) throw error
       await this.evictOldThumbs()
-      path = await writeThumbnail(bmp, {
-        kind: "thumb",
-        autoReclaim: true,
-        exclude: new Set([this.data.preview, this.thumbPath].filter(Boolean)),
-      })
+      path = await store(true)
     }
-    if (!current()) {
-      removeFile(path)
-      return
-    }
+    if (!current()) return
     console.log("[thumb]", item.id, {
       bytes: thumb.data.byteLength, netMs: received - start, bmpMs: decoded - received,
       writeMs: Date.now() - decoded, totalMs: Date.now() - start,
     })
-    this.saveThumbCache(key, path)
     return path
   },
 
@@ -534,9 +531,9 @@ Page({
 
   saveThumbCache(key, path) {
     if (!this.thumbCache) this.hydrateThumbCache()
-    if (!cacheThumbnail(this.thumbCache, key, path, this.thumbPath)) {
-      this.prefetchFull = true
-    }
+    const saved = cacheThumbnail(this.thumbCache, key, path, this.thumbPath)
+    if (!saved) this.prefetchFull = true
+    return saved
   },
 
   noop() {},
