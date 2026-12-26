@@ -236,6 +236,9 @@ test("gallery/widgets/firmware: 代次未变时切回页面跳过重复刷新和
   }
   wPage.bindSession(gallerySession)
   assert.equal(wLoadCalls, 0)
+  wPage.onHide()
+  wPage.onShow()
+  assert.equal(wLoadCalls, 0)
   wPage.back()
   assert.equal(wLoadCalls, 0)
   gallerySession.lastStatus = { ...status, gallery_version: 9 }

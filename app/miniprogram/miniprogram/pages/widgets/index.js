@@ -158,7 +158,7 @@ Page({
       this.weatherPreviewSignal = null
     }
     this.cancelSave()
-    this.setData({ itemsLoading: false, itemsReady: false, playlistBusy: false, weatherBusy: false, weatherPreviewLoading: false, fontLoading: false })
+    this.setData({ itemsLoading: false, playlistBusy: false, weatherBusy: false, weatherPreviewLoading: false, fontLoading: false })
     this.pageSession = null
     this.playlistTicket = (this.playlistTicket || 0) + 1
     this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
