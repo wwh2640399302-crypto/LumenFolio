@@ -147,17 +147,21 @@
         </view>
         <view class="guide-stage stage-{{guideTab}}" aria-label="相框结构动态示意图">
           <view class="guide-rig">
-            <view class="frame-stand"></view>
             <view class="guide-body">
-              <view class="frame-face">
-                <view class="paper-landscape"><view class="paper-sun"></view></view>
-              </view>
-              <view class="rear-shell">
-                <view class="mini-cluster"><view></view><view></view><view></view></view>
-                <view class="stand-seam"></view>
-                <view class="rear-light {{guideTab === 'lights' ? 'led-' + activeLight : ''}}">
-                  <view class="rear-light-halo"></view>
+              <view class="frame-shadow"></view>
+              <view class="frame-case">
+                <view class="frame-core"></view>
+                <view class="frame-edge"></view>
+                <view class="frame-face">
+                  <view class="paper-landscape"><view class="paper-sun"></view></view>
                 </view>
+                <view class="rear-shell">
+                  <view class="mini-cluster"><view></view><view></view><view></view></view>
+                  <view class="rear-light {{guideTab === 'lights' ? 'led-' + activeLight : ''}}">
+                    <view class="rear-light-halo"></view>
+                  </view>
+                </view>
+                <view class="frame-stand"></view>
               </view>
             </view>
           </view>
@@ -180,22 +184,24 @@
             </view>
           </view>
         </view>
-        <block wx:if="{{guideTab === 'keys'}}">
-          <view wx:if="{{afterReset}}" class="notice-banner">请先在手机系统蓝牙中忽略旧相框，再重新配对。</view>
-          <view wx:else class="guide-text">白色慢闪时可配对；再按重刷键若白色双闪，请先断开已连接的手机。</view>
-        </block>
-        <block wx:elif="{{guideTab === 'lights'}}">
-          <view class="light-picker">
-            <button wx:for="{{guideLights}}" wx:key="id" class="light-chip {{activeLight === item.id ? 'active' : ''}}" hover-class="tap-pressed" hover-stay-time="90" data-id="{{item.id}}" bindtap="selectGuideLight">
-              <text class="lamp {{item.lamp}}"></text>
-              <text>{{item.short}}</text>
-            </button>
+        <view class="guide-extras {{guideTab === 'lights' ? 'show-lights' : ''}}">
+          <view class="guide-notes" wx:if="{{guideTab === 'keys'}}">
+            <view wx:if="{{afterReset}}" class="notice-banner">请先在手机系统蓝牙中忽略旧相框，再重新配对。</view>
+            <view wx:else class="guide-text">白色慢闪时可配对；再按重刷键若白色双闪，请先断开已连接的手机。</view>
           </view>
-        </block>
-        <block wx:else>
-          <view class="guide-text">取景选图 → 裁剪 → 六色预览 → 发送</view>
-          <view class="guide-text">同一局域网下，优先通过 Wi-Fi 传图。</view>
-        </block>
+          <view class="guide-notes" wx:elif="{{guideTab === 'photos'}}">
+            <view class="guide-text">取景选图 → 裁剪 → 六色预览 → 发送</view>
+            <view class="guide-text">同一局域网下，优先通过 Wi-Fi 传图。</view>
+          </view>
+          <view class="light-reveal" aria-hidden="{{guideTab !== 'lights'}}">
+            <view class="light-picker">
+              <button wx:for="{{guideLights}}" wx:key="id" class="light-chip {{activeLight === item.id ? 'active' : ''}}" hover-class="tap-pressed" hover-stay-time="90" data-id="{{item.id}}" bindtap="selectGuideLight">
+                <text class="lamp {{item.lamp}}"></text>
+                <text>{{item.short}}</text>
+              </button>
+            </view>
+          </view>
+        </view>
         <block wx:if="{{connected}}">
           <button class="sheet-primary tone-mint" hover-class="tap-pressed" hover-stay-time="90" bindtap="resumeCurrent">去取景</button>
           <button class="pill-action guide-wifi" wx:if="{{currentKind === 'bluetooth' && !wifiLoading && wifi && !wifi.configured}}" bindtap="openDeviceWifi">设置网络</button>
