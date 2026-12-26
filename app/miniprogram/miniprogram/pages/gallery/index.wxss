@@ -291,6 +291,13 @@
   font-weight: 800;
   line-height: 1.2;
   box-shadow: 0 6rpx 0 #161616;
+  transition: transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.16s ease;
+}
+
+.sheet-primary:not([disabled]):active,
+.sheet-primary.tap-pressed {
+  transform: translateY(4rpx) !important;
+  box-shadow: 0 2rpx 0 #161616 !important;
 }
 
 .sheet-secondary {
@@ -395,6 +402,11 @@
   .sheet-primary {
     border-color: #F4EEE2;
     box-shadow: 0 6rpx 0 #F4EEE2;
+  }
+
+  .sheet-primary:not([disabled]):active,
+  .sheet-primary.tap-pressed {
+    box-shadow: 0 2rpx 0 #F4EEE2 !important;
   }
 
   .sheet-secondary {

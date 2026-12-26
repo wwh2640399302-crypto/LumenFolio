@@ -14,8 +14,8 @@
     <view class="row-between">
       <view class="heading">3 : 4 画幅</view>
       <view class="row" wx:if="{{picture}}">
-        <button class="chip {{previewMode ? '' : 'selected'}}" data-mode="crop" bindtap="setMode" disabled="{{busy}}">取景</button>
-        <button class="chip {{previewMode ? 'selected' : ''}}" data-mode="preview" bindtap="setMode" disabled="{{busy}}">六色预览</button>
+        <button class="chip {{previewMode ? '' : 'selected'}}" hover-class="tap-pressed" hover-stay-time="90" data-mode="crop" bindtap="setMode" disabled="{{busy}}">取景</button>
+        <button class="chip {{previewMode ? 'selected' : ''}}" hover-class="tap-pressed" hover-stay-time="90" data-mode="preview" bindtap="setMode" disabled="{{busy}}">六色预览</button>
       </view>
       <view class="badge" wx:else>等待选图</view>
     </view>
@@ -58,7 +58,7 @@
       </view>
       <view class="tone-drawer stack" wx:if="{{toolbarPanel === 'tone'}}">
         <view class="row tone-preset-row">
-          <button wx:for="{{tonePresets}}" wx:key="id" class="chip {{tone === item.id ? 'selected' : ''}}" data-tone="{{item.id}}" bindtap="selectTone" disabled="{{busy}}">{{item.name}}</button>
+          <button wx:for="{{tonePresets}}" wx:key="id" class="chip {{tone === item.id ? 'selected' : ''}}" hover-class="tap-pressed" hover-stay-time="90" data-tone="{{item.id}}" bindtap="selectTone" disabled="{{busy}}">{{item.name}}</button>
         </view>
         <view class="tone-custom-panel" wx:if="{{tone === 'custom'}}">
           <view class="row-between tone-custom-head">
@@ -122,7 +122,7 @@
         />
         <view class="error-banner" wx:if="{{photoNameError}}">{{photoNameError}}</view>
       </view>
-      <button class="task-bar tone-mint upload-cta" wx:if="{{picture}}" bindtap="upload" disabled="{{busy || diskBusy || liveBusy || !picture || !sdMounted || photoNameError}}">
+      <button class="task-bar tone-mint upload-cta" hover-class="tap-pressed" hover-stay-time="90" wx:if="{{picture}}" bindtap="upload" disabled="{{busy || diskBusy || liveBusy || !picture || !sdMounted || photoNameError}}">
         <view class="check-circle solid">
           <view class="line-icon sm icon-upload"></view>
         </view>

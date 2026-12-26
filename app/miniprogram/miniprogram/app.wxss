@@ -502,7 +502,12 @@ button:not([disabled]):active,
 
 .bento-tile.active-tile.tap-pressed {
   box-shadow: 0 2rpx 0 #161616 !important;
-  transform: translateY(2rpx) scale(0.985) !important;
+  transform: translateY(2rpx) !important;
+}
+
+.task-bar.selected-bar.tap-pressed {
+  box-shadow: 0 2rpx 0 #161616 !important;
+  transform: translateY(2rpx) !important;
 }
 
 button {
@@ -565,12 +570,19 @@ button[disabled] {
   background: #FFFDF8 !important;
   border: 4rpx solid #161616 !important;
   border-radius: 999rpx;
+  transition: transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.14s ease, background-color 0.2s ease;
 }
 
 .chip.selected {
   color: #161616 !important;
   background: #B4E8D2 !important;
   box-shadow: 0 4rpx 0 #161616;
+}
+
+.chip.selected:not([disabled]):active,
+.chip.selected.tap-pressed {
+  transform: translateY(2rpx) !important;
+  box-shadow: 0 2rpx 0 #161616 !important;
 }
 
 .badge {
@@ -817,8 +829,16 @@ button[disabled] {
     box-shadow: 0 8rpx 0 #F4EEE2;
   }
 
+  .bento-tile.active-tile.tap-pressed {
+    box-shadow: 0 2rpx 0 #F4EEE2 !important;
+  }
+
   .task-bar.selected-bar {
     box-shadow: 0 7rpx 0 #F4EEE2;
+  }
+
+  .task-bar.selected-bar.tap-pressed {
+    box-shadow: 0 2rpx 0 #F4EEE2 !important;
   }
 
   .bento-tag,
@@ -850,6 +870,11 @@ button[disabled] {
 
   .chip.selected {
     box-shadow: 0 4rpx 0 #F4EEE2;
+  }
+
+  .chip.selected:not([disabled]):active,
+  .chip.selected.tap-pressed {
+    box-shadow: 0 2rpx 0 #F4EEE2 !important;
   }
 
   .pill-action.yellow,

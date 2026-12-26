@@ -214,7 +214,7 @@
       />
       <view class="error-banner" wx:if="{{error}}">{{error}}</view>
       <view class="lock-reason" wx:if="{{!error && !renameBusy && (liveBusy || !canRename)}}">{{liveBusy ? liveActivity : '请输入照片名称'}}</view>
-      <button class="sheet-primary tone-mint" bindtap="confirmRename" disabled="{{busy || orderBusy || diskBusy || liveBusy || !canRename}}">
+      <button class="sheet-primary tone-mint" hover-class="tap-pressed" hover-stay-time="90" bindtap="confirmRename" disabled="{{busy || orderBusy || diskBusy || liveBusy || !canRename}}">
         <view class="line-icon sm icon-check"></view>
         <text>{{busy || orderBusy ? '正在保存…' : '保存名称'}}</text>
       </button>

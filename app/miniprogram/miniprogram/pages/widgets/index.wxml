@@ -194,7 +194,7 @@
       <view class="field-group" wx:if="{{kind === 'memo'}}">
         <view class="field-label">纸张样式</view>
         <view class="row memo-styles">
-          <button wx:for="{{memoLayouts}}" wx:key="id" class="chip {{memoStyle.id === item.id ? 'selected' : ''}}" data-layout="{{item.id}}" bindtap="chooseMemoStyle" disabled="{{busy}}">{{item.name}}</button>
+          <button wx:for="{{memoLayouts}}" wx:key="id" class="chip {{memoStyle.id === item.id ? 'selected' : ''}}" hover-class="tap-pressed" hover-stay-time="90" data-layout="{{item.id}}" bindtap="chooseMemoStyle" disabled="{{busy}}">{{item.name}}</button>
         </view>
         <block wx:if="{{memoStyle.id === 'plan'}}">
           <view class="field-label">计划事项</view>
@@ -223,8 +223,8 @@
             </button>
           </view>
           <view class="row memo-fonts" wx:if="{{formatPanel === 'font'}}">
-            <button class="chip {{!formats.song ? 'selected' : ''}}" data-key="song" data-song="0" bindtap="setMemoFont" disabled="{{busy || fontLoading}}">黑体</button>
-            <button class="chip {{formats.song ? 'selected' : ''}}" data-key="song" data-song="1" bindtap="setMemoFont" disabled="{{busy || fontLoading}}">思源宋体</button>
+            <button class="chip {{!formats.song ? 'selected' : ''}}" hover-class="tap-pressed" hover-stay-time="90" data-key="song" data-song="0" bindtap="setMemoFont" disabled="{{busy || fontLoading}}">黑体</button>
+            <button class="chip {{formats.song ? 'selected' : ''}}" hover-class="tap-pressed" hover-stay-time="90" data-key="song" data-song="1" bindtap="setMemoFont" disabled="{{busy || fontLoading}}">思源宋体</button>
           </view>
           <slider wx:elif="{{formatPanel === 'size'}}" min="32" max="72" step="2" show-value activeColor="#249970" value="{{formats.size || style.size}}" data-key="size" bindchange="setMemoFont" disabled="{{busy}}" />
           <view class="row memo-colors" wx:elif="{{formatPanel === 'color'}}">

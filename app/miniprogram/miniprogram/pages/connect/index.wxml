@@ -62,7 +62,7 @@
   </button>
 
   <view class="bento-grid">
-    <view class="bento-tile tone-blue {{!connected ? 'primary-tile' : ''}} {{step === 'connect' || step === 'bluetooth' || step === 'wifi' ? 'active-tile' : ''}}" hover-class="tap-pressed" hover-stay-time="110" bindtap="openConnect">
+    <view class="bento-tile tone-blue {{step === 'connect' || step === 'bluetooth' || step === 'wifi' ? 'active-tile' : ''}}" hover-class="tap-pressed" hover-stay-time="110" bindtap="openConnect">
       <view class="bento-top">
         <view class="line-icon icon-link"></view>
         <view class="tile-pill" wx:if="{{!connected && !busy}}">{{hasHistory ? '重连' : '配对'}}</view>
@@ -134,7 +134,7 @@
             </button>
           </view>
         </view>
-        <button class="sheet-primary tone-mint" bindtap="applyTone">应用配色</button>
+        <button class="sheet-primary tone-mint" hover-class="tap-pressed" hover-stay-time="90" bindtap="applyTone">应用配色</button>
       </block>
       <block wx:if="{{step === 'guide'}}">
         <view class="row-between">
@@ -186,7 +186,7 @@
         </block>
         <block wx:elif="{{guideTab === 'lights'}}">
           <view class="light-picker">
-            <button wx:for="{{guideLights}}" wx:key="id" class="light-chip {{activeLight === item.id ? 'active' : ''}}" data-id="{{item.id}}" bindtap="selectGuideLight">
+            <button wx:for="{{guideLights}}" wx:key="id" class="light-chip {{activeLight === item.id ? 'active' : ''}}" hover-class="tap-pressed" hover-stay-time="90" data-id="{{item.id}}" bindtap="selectGuideLight">
               <text class="lamp {{item.lamp}}"></text>
               <text>{{item.short}}</text>
             </button>
@@ -197,10 +197,10 @@
           <view class="guide-text">同一局域网下，优先通过 Wi-Fi 传图。</view>
         </block>
         <block wx:if="{{connected}}">
-          <button class="sheet-primary tone-mint" bindtap="resumeCurrent">去取景</button>
+          <button class="sheet-primary tone-mint" hover-class="tap-pressed" hover-stay-time="90" bindtap="resumeCurrent">去取景</button>
           <button class="pill-action guide-wifi" wx:if="{{currentKind === 'bluetooth' && !wifiLoading && wifi && !wifi.configured}}" bindtap="openDeviceWifi">设置网络</button>
         </block>
-        <button wx:else class="sheet-primary tone-mint" bindtap="openConnect">连接相框</button>
+        <button wx:else class="sheet-primary tone-mint" hover-class="tap-pressed" hover-stay-time="90" bindtap="openConnect">连接相框</button>
       </block>
       <block wx:if="{{step === 'connect'}}">
         <view class="row-between">
@@ -272,7 +272,7 @@
         />
         <view class="sheet-target" wx:if="{{targetLabel}}">目标：{{targetLabel}}</view>
         <view class="error-banner" wx:if="{{error}}">{{error}}</view>
-        <button class="sheet-primary tone-mint" bindtap="connectWifi" disabled="{{busy || !targetLabel}}">
+        <button class="sheet-primary tone-mint" hover-class="tap-pressed" hover-stay-time="90" bindtap="connectWifi" disabled="{{busy || !targetLabel}}">
           <view class="line-icon sm icon-check"></view>
           <text>{{busy ? '正在探测相框…' : '连接相框'}}</text>
         </button>
@@ -368,7 +368,7 @@
         <view class="muted">手机与相框在同一局域网时，传图自动使用 Wi-Fi。</view>
         <view class="error-banner" wx:if="{{wifiError}}">{{wifiError}}</view>
         <view class="notice-banner" wx:if="{{wifiMessage}}">{{wifiMessage}}</view>
-        <button class="sheet-primary tone-blue" bindtap="saveDeviceWifi" disabled="{{wifiBusy || !wifiSsid}}">
+        <button class="sheet-primary tone-blue" hover-class="tap-pressed" hover-stay-time="90" bindtap="saveDeviceWifi" disabled="{{wifiBusy || !wifiSsid}}">
           <view class="line-icon sm icon-check"></view>
           <text>{{wifiBusy ? '正在保存…' : '保存并连接'}}</text>
         </button>

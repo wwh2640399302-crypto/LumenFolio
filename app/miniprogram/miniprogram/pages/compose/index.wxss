@@ -119,7 +119,6 @@
   font-weight: 800;
   line-height: 1;
   white-space: nowrap;
-  box-shadow: 0 3rpx 0 #161616;
 }
 
 .compose-bar .tool {
@@ -285,6 +284,12 @@
   box-shadow: 0 6rpx 0 #161616;
 }
 
+.upload-cta:not([disabled]):active,
+.upload-cta.tap-pressed {
+  transform: translateY(4rpx) !important;
+  box-shadow: 0 2rpx 0 #161616 !important;
+}
+
 @media (prefers-color-scheme: dark) {
   .compose-bar {
     border-color: #F4EEE2;
@@ -295,7 +300,6 @@
     border-color: #F4EEE2;
     background: #6B5A22;
     color: #F4EEE2;
-    box-shadow: 0 3rpx 0 #F4EEE2;
   }
 
   .compose-bar .tool {
@@ -345,6 +349,11 @@
 
   .upload-cta {
     box-shadow: 0 6rpx 0 #F4EEE2;
+  }
+
+  .upload-cta:not([disabled]):active,
+  .upload-cta.tap-pressed {
+    box-shadow: 0 2rpx 0 #F4EEE2 !important;
   }
 }
 

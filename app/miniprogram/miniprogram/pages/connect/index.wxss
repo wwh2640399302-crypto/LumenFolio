@@ -92,9 +92,10 @@
   transition: transform 0.18s ease, box-shadow 0.18s ease;
 }
 
-.sheet-primary:not([disabled]):active {
-  transform: translateY(4rpx);
-  box-shadow: 0 2rpx 0 #161616;
+.sheet-primary:not([disabled]):active,
+.sheet-primary.tap-pressed {
+  transform: translateY(4rpx) !important;
+  box-shadow: 0 2rpx 0 #161616 !important;
 }
 
 .scan-status {
@@ -153,8 +154,9 @@
     box-shadow: 0 6rpx 0 #F4EEE2;
   }
 
-  .sheet-primary:not([disabled]):active {
-    box-shadow: 0 2rpx 0 #F4EEE2;
+  .sheet-primary:not([disabled]):active,
+  .sheet-primary.tap-pressed {
+    box-shadow: 0 2rpx 0 #F4EEE2 !important;
   }
 
   .icon-link {
@@ -197,9 +199,6 @@
   width: 19rpx;
   height: 19rpx;
 }
-.primary-tile {
-  box-shadow: 0 6rpx 0 #161616;
-}
 .tile-pill {
   padding: 4rpx 16rpx;
   border-radius: 999rpx;
@@ -213,9 +212,6 @@
   .cover-refresh-badge {
     border-color: rgba(244, 238, 226, 0.8);
     background: rgba(27, 36, 46, 0.88);
-  }
-  .primary-tile {
-    box-shadow: 0 6rpx 0 #F4EEE2;
   }
   .tile-pill {
     border-color: #F4EEE2;
@@ -326,13 +322,18 @@
   font-size: 25rpx;
   font-weight: 700;
   line-height: 1.2 !important;
-  box-shadow: 0 3rpx 0 #161616;
-  transition: background-color 0.2s ease, transform 0.16s ease;
+  transition: background-color 0.2s ease, transform 0.16s ease, box-shadow 0.16s ease;
 }
 .light-chip::after { border: 0; }
 .light-chip.active {
   background: #BDECD6;
   color: #161616;
+  box-shadow: 0 3rpx 0 #161616;
+}
+.light-chip.active:not([disabled]):active,
+.light-chip.active.tap-pressed {
+  transform: translateY(2rpx) !important;
+  box-shadow: 0 1rpx 0 #161616 !important;
 }
 
 /* 统一 3D 线稿舞台：按键（背面全景）→ 指示灯（背面拉近）→ 传照片（正面轴测）。 */
@@ -629,7 +630,6 @@
     background: #131921;
     color: #F4EEE2;
     border-color: #F4EEE2;
-    box-shadow: 0 3rpx 0 #F4EEE2;
   }
   .frame-stand { background: #d8d4c8; border-color: #191d23; }
   .frame-stand::after { background: #283b4b; }
@@ -637,6 +637,8 @@
   .key-detail { color: #f4eee2; }
   .callout-card { background: rgba(24, 33, 44, 0.92); border-color: #f4eee2; color: #f4eee2; }
   .light-chip.active { background: #7EC9A6; color: #161616; border-color: #f4eee2; box-shadow: 0 3rpx 0 #f4eee2; }
+  .light-chip.active:not([disabled]):active,
+  .light-chip.active.tap-pressed { box-shadow: 0 1rpx 0 #f4eee2 !important; }
   .rear-key .icon-reset {
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23161616' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 12a8 8 0 1 1-3.1-6.3'/%3E%3Cpath d='M20 3v5h-5'/%3E%3Cpath d='M12 9v4h4'/%3E%3C/svg%3E");
   }
