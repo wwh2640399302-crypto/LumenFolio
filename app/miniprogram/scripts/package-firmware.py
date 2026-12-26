@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -21,16 +22,38 @@ def require(condition, message):
         raise SystemExit(message)
 
 
-def generate():
+def unpack_release(tag):
+    """发布已在本机签名并随小程序入库的同一份镜像，CI 只持有公钥。"""
+    version = json.loads((ROOT / "main/release.json").read_text("utf-8"))["version"]
+    require(tag == "firmware-v" + version, "发布标签与固件版本不匹配")
+    parts = []
+    for name in ("ota-a", "ota-b"):
+        module = (APP / name / "image.js").read_text("utf-8")
+        parts.append(json.loads(module.removeprefix("module.exports = ")))
+    image = zlib.decompress(base64.b64decode("".join(parts), validate=True))
+    return image
+
+
+def generate(image):
     info = json.loads((ROOT / "main/release.json").read_text("utf-8"))
-    image = (RELEASE / "LumenFolio.bin").read_bytes()
     config = (RELEASE / "sdkconfig").read_text("utf-8")
     require("CONFIG_COMPILER_OPTIMIZATION_SIZE=y" in config, "请选择 release 构建")
     require(len(image) >= 288, "固件文件不完整")
     require("CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y" in config, "缺少 OTA 回滚保护")
     require(image[0] == 0xE9 and image[12:14] == b"\x09\x00" and
             image[32:36] == b"\x32\x54\xcd\xab", "需要 ESP32-S3 应用镜像")
-    require(image[23] == 1 and hashlib.sha256(image[:-32]).digest() == image[-32:],
+    require("CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=y" in config,
+            "Release 需要开启 OTA 签名校验，请更新已有 release 配置")
+    require(len(image) % 4096 == 0 and image[-4096:-4094] == bytes([0xE7, 2]),
+            "缺少 ESP32-S3 RSA 签名扇区")
+    public_key = Path(__file__).with_name("ota-public.pem")
+    with tempfile.TemporaryDirectory() as folder:
+        candidate = Path(folder) / "LumenFolio.bin"
+        candidate.write_bytes(image)
+        subprocess.run([sys.executable, "-m", "espsecure", "verify-signature", "--version", "2",
+                        "--keyfile", str(public_key), str(candidate)], check=True)
+    payload = image[:-4096]
+    require(image[23] == 1 and hashlib.sha256(payload[:-32]).digest() == payload[-32:],
             "ESP-IDF 镜像摘要无效")
     version = image[48:80].split(b"\0")[0].decode()
     require(image[80:112].split(b"\0")[0] == b"LumenFolio", "项目名称不匹配")
@@ -57,20 +80,28 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="只检查已生成的发布文件")
     parser.add_argument("--build", action="store_true", help="先在 ESP-IDF 环境中构建 release")
+    parser.add_argument("--export-tag", help="校验并还原标签对应的已签名发布镜像")
     args = parser.parse_args()
+    if args.export_tag:
+        args.check = True
     if args.build:
         require("IDF_PATH" in os.environ, "请先加载 ESP-IDF 开发环境")
         idf = Path(os.environ["IDF_PATH"]) / "tools/idf.py"
         subprocess.run([sys.executable, str(idf), "--preset", "release", "build"], cwd=ROOT, check=True)
-    for path, body in generate().items():
+    binary = RELEASE / "LumenFolio.bin"
+    image = unpack_release(args.export_tag) if args.export_tag else binary.read_bytes()
+    for path, body in generate(image).items():
         if args.check:
-            require(path.exists() and path.read_text("utf-8") == body, f"需要重新生成 {path.name}")
+            if not args.export_tag or path == MANIFEST:
+                require(path.exists() and path.read_text("utf-8") == body, f"需要重新生成 {path.name}")
         else:
             path.parent.mkdir(exist_ok=True)
             temp = path.with_suffix(".tmp")
             temp.write_bytes(body.encode())
             temp.replace(path)
         print(path.relative_to(ROOT), len(body.encode()))
+    if args.export_tag:
+        (RELEASE / "published.bin").write_bytes(image)
 
 
 if __name__ == "__main__":

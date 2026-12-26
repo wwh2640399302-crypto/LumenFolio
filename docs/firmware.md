@@ -10,6 +10,10 @@ Debug 用于 USB 烧录和调试，生成 `build/debug/LumenFolio.bin`。
 idf.py --preset debug build
 ```
 
+发布私钥默认位于仓库外的 ../private/LumenFolio-ota.pem。已有 release 配置须启用 CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT、CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT 和 CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES，设置对应的 CONFIG_SECURE_BOOT_SIGNING_KEY。妥善离线备份原密钥，换密钥需要重新有线部署。开发调试可使用 debug 配置。软件验签不启用硬件 Secure Boot。
+
+CI 使用临时密钥验证 Release 能否编译。发布标签 firmware-vX.Y.Z 必须对应已经提交的小程序固件分包与清单。发布任务用仓库内的公钥验证分包，发布同一份已签名的镜像。
+
 Release 用于日常 OTA，应从干净的工作树构建。它在 `sdkconfig.defaults` 的基础上应用 `sdkconfig.release.defaults` 的体积优化设置，生成 `build/release/LumenFolio.bin`。
 
 ```bash

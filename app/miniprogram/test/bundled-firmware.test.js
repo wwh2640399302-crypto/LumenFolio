@@ -35,7 +35,8 @@ function bundledImage() {
 test("内置分包解压结果匹配完整摘要、发布清单和项目镜像头", () => {
   const image = bundledImage()
   for (const key of Object.keys(source)) assert.deepEqual(release[key], source[key])
-  assert.equal(inspectFirmware(image).imageId, release.imageId)
+  assert.equal(inspectFirmware(image, { requireChecksum: true }).imageId, release.imageId)
+  assert.deepEqual([...new Uint8Array(image, image.byteLength - 4096, 2)], [0xe7, 2])
   assert.equal(inspectFirmware(image).version, release.version)
   assert.equal(createHash("sha256").update(new Uint8Array(image)).digest("hex"), release.sha256)
   assert.throws(() => unpack(require("../miniprogram/ota-b/image"), require("../miniprogram/ota-a/image")))

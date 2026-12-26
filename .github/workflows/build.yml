@@ -17,27 +17,25 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - id: firmware-version
-        shell: bash
-        run: |
-          version="${GITHUB_SHA:0:7}"
-          if [[ "$GITHUB_REF" == refs/tags/firmware-v* ]]; then
-            version="${GITHUB_REF_NAME#firmware-}"
-            if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || (( ${#version} > 31 )); then
-              echo 'Firmware version must have the form firmware-vMAJOR.MINOR.PATCH' >&2
-              exit 1
-            fi
-          fi
-          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
       - uses: espressif/esp-idf-ci-action@v1
         with:
           esp_idf_version: v6.1
           target: esp32s3
-          command: idf.py --preset release -D PROJECT_VER=${{ steps.firmware-version.outputs.version }} build
+          command: |
+            set -e
+            mkdir -p ../private
+            python -m espsecure generate-signing-key --version 2 ../private/LumenFolio-ota.pem
+            idf.py --preset release build
+            if [ "$GITHUB_REF_TYPE" = tag ]; then
+              python app/miniprogram/scripts/package-firmware.py --export-tag "$GITHUB_REF_NAME"
+              mkdir -p build/published
+              mv build/release/published.bin build/published/LumenFolio.bin
+            fi
       - uses: actions/upload-artifact@v7
+        if: startsWith(github.ref, 'refs/tags/firmware-v')
         with:
           name: firmware
-          path: build/release/LumenFolio.bin
+          path: build/published/LumenFolio.bin
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v7

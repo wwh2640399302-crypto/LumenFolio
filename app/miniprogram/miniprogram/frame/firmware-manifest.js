@@ -1,15 +1,15 @@
 module.exports = {
-  "name": "0.5.3-Release",
-  "version": "0.5.3",
-  "build": 5003,
+  "name": "0.5.4-Release",
+  "version": "0.5.4",
+  "build": 5004,
   "hardware": "Board1",
   "notes": [
-    "修复充电与按键中断抖动，降低误关机与卡顿",
-    "优化 BLE 广播、状态通知与传输超时",
-    "修复 Wi-Fi 重试、存储读取与 OTA 边界问题"
+    "局域网访问需先通过蓝牙授权，控制台仅供本机调试",
+    "升级时验证发布签名，防止写入未授权固件",
+    "保存和移除组件时检查存储卡与文件版本"
   ],
   "project": "LumenFolio",
-  "imageId": "280965e93f99bbfebcb7bf0f36739348fe075e36f0c2fdf26a2ba7ade7827622",
-  "size": 2283680,
-  "sha256": "35304d3f5c87c86ff1211b734810a2ca8f5a878dfb51f7f9196f4dfc52597120"
+  "imageId": "ad0b67c016181414ed4f424f9fa4355c1cf9a0be75b16ba3aebe7239e4bc80a9",
+  "size": 2297856,
+  "sha256": "3f812a7105e72c460bba800370297762e3cfe6dcc0dee045573b85a6733fcc2b"
 }

@@ -11,6 +11,7 @@ __pycache__/
 .pytest_cache/
 
 # ESP-IDF
+LumenFolio-ota.pem
 build/
 managed_components/
 sdkconfig.old

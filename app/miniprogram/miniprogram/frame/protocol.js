@@ -96,8 +96,12 @@ function inspectFirmware(buffer, options = {}) {
       throw new Error("固件缺少完整性校验信息，无法安全升级")
     }
     const { sha256 } = require("./sha256")
-    const payload = bytes.slice(0, bytes.length - 32)
-    const expected = Array.from(bytes.subarray(bytes.length - 32), b => b.toString(16).padStart(2, "0")).join("")
+    // ESP-IDF 签名镜像在应用摘要后附加一个 4 KiB 扇区。签名信任由相框校验。
+    const block = bytes.length - 4096
+    const signed = block >= 320 && block % 4096 === 0 && bytes[block] === 0xe7 && bytes[block + 1] === 2
+    const end = signed ? block : bytes.length
+    const payload = bytes.slice(0, end - 32)
+    const expected = Array.from(bytes.subarray(end - 32, end), b => b.toString(16).padStart(2, "0")).join("")
     if (sha256(payload.buffer) !== expected) {
       throw new Error("固件校验和无效，文件可能已损坏或传输不完整")
     }
