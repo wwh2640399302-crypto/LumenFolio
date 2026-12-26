@@ -1,14 +1,14 @@
 module.exports = {
-  "name": "0.5.5-Release",
-  "version": "0.5.5",
-  "build": 5005,
+  "name": "0.5.6-Release",
+  "version": "0.5.6",
+  "build": 5006,
   "hardware": "Board1",
   "notes": [
-    "修复重试登记小组件后未推进图库版本与状态通知的问题",
-    "延续 0.5.4 的 RSA 升级验签与局域网蓝牙授权保护"
+    "修复蓝牙和 Wi-Fi 同时点选同一张照片时重复刷新的问题",
+    "同一张画面刷新完成时，合并已到时间的每日插播"
   ],
   "project": "LumenFolio",
-  "imageId": "f1b9d8e5fd13750850801bc238088f77a7ad79d2a682da038a68df9bea70a04d",
+  "imageId": "335e33c8ada08e81e5919dae6da5db9d29cbebc5915f3c2514f6442069370c21",
   "size": 2297856,
-  "sha256": "5a06d4e86db9b83bfbb30a2cb149a510e75e295e735d8ada3e6fa4fc1c6554dd"
+  "sha256": "dee8059a1ef4af6d0487ae635491755994decd58c390dfa80f24588b803db14b"
 }
