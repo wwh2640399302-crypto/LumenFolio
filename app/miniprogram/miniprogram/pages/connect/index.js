@@ -349,6 +349,7 @@ Page({
         let next
         try {
           next = create()
+          if (saved.identity && next !== current) next.expectedIdentity = saved.identity
           // 电池浅睡下蓝牙建连加首包读取常超过 3.5 秒；仅局域网探活保持 3.5 秒快失败。
           const status = await withTimeout(
             next.status(next.link.kind === "bluetooth" ? 12000 : 3500),

@@ -1,6 +1,7 @@
 /** 当前小程序只保留一台相框会话。页面切换不重新连接。 */
 
 const { updateInfo } = require("./firmware")
+const { readStorage, writeStorage } = require("./storage")
 let session = null
 let badgeVisible = false
 const listeners = new Set()
@@ -46,13 +47,13 @@ function open(next) {
   }
   if (next && next.identity) {
     next.syncClock().catch(() => {})
-    const previous = wx.getStorageSync("lastFrame") || {}
+    const previous = readStorage("lastFrame") || {}
     const deviceId = next.link.kind === "bluetooth" ? next.link.deviceId :
       (previous.identity === next.identity ? previous.deviceId : "")
     const deviceName = next.lastStatus && typeof next.lastStatus.device_name === "string" && next.lastStatus.device_name.trim()
       ? next.lastStatus.device_name.trim()
       : next.link.name
-    wx.setStorageSync("lastFrame", { identity: next.identity, deviceId, name: deviceName })
+    writeStorage("lastFrame", { identity: next.identity, deviceId, name: deviceName })
   }
   notify()
   if (connectorHook && typeof connectorHook.onSessionChanged === "function") {

@@ -9,9 +9,9 @@ const { FrameLink, textBytes } = require("./link")
 const weatherService = require("./weather")
 const { updateInfo } = require("./firmware")
 const localCache = require("./local-cache")
-const { readStorage, writeStorage, removeStorage } = require("./storage")
+const { readStorage, writeStorage } = require("./storage")
+const { rememberedAddress, rememberAddress, forgetAddress } = require("./address-book")
 
-const STORAGE = "lumenfolio-frame"
 let uploadFileSeq = 0
 
 function widgetHeaders(guard) {
@@ -239,9 +239,9 @@ class FrameSession {
     if (!name) return
     if (this.link.kind === "bluetooth") this.link.name = name
     if (!this.identity || typeof wx === "undefined" || !wx.getStorageSync) return
-    const saved = wx.getStorageSync("lastFrame")
+    const saved = readStorage("lastFrame")
     if (saved && saved.identity === this.identity && saved.name !== name) {
-      try { wx.setStorageSync("lastFrame", { ...saved, name }) } catch {}
+      writeStorage("lastFrame", { ...saved, name })
     }
   }
 
@@ -357,7 +357,8 @@ class FrameSession {
       const expected = identityFromBluetooth(this.link.deviceId)
       if (reported && expected && reported !== expected) throw new Error("连上了另一台相框")
     }
-    if (this.identity && reported && this.identity !== reported) throw new Error("相框地址已变化，请重新连接")
+    const expected = this.identity || this.expectedIdentity
+    if (expected && reported !== expected) throw new Error("相框身份已变化，请重新连接")
     this.identity = reported
     this.reportRequestOutcome(true)
     return this.recordStatus({ ...status, summary: formatStatus(status), identity: reported })
@@ -443,6 +444,7 @@ class FrameSession {
         const address = rememberedAddress(this.identity)
         if (!address) throw error
         const candidate = FrameSession.wifi(address)
+        candidate.expectedIdentity = this.identity
         const status = await candidate.status(1200).catch(() => null)
         if (!status) throw error
         return this.acceptLan(candidate, status, generation)
@@ -466,6 +468,7 @@ class FrameSession {
         throw new Error(wifi.configured === false ? "相框尚未配网，请先配置 Wi-Fi" : "相框 Wi-Fi 未就绪")
       }
       const next = FrameSession.wifi(wifi.ip)
+      next.expectedIdentity = this.identity
       // STA 刚拿到 DHCP 地址时首包 ARP/TCP 可能轻微抖动，给一次快速重试避免丢弃已连上的 Wi-Fi。
       let status
       try {
@@ -1196,54 +1199,6 @@ class FrameSession {
       if (response.status < 200 || response.status >= 300) throw fail(response.status, response.body, "没有确认新固件")
     })
   }
-}
-
-const ADDRESSES = "lumenfolio-frame-addresses"
-
-function readAddressMap() {
-  const saved = readStorage(ADDRESSES, null)
-  return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {}
-}
-
-function rememberedAddress(identity = "") {
-  const key = String(identity || "")
-  const map = readAddressMap()
-  if (key) {
-    if (typeof map[key] === "string" && map[key]) return map[key]
-    // 旧版本只存过一个地址，无法归属到具体设备；已有按设备记录时不再借用。
-    if (Object.keys(map).length) return ""
-  }
-  const legacy = readStorage(STORAGE, "")
-  return typeof legacy === "string" ? legacy : ""
-}
-
-function rememberAddress(identity, address) {
-  if (address === undefined) {
-    writeStorage(STORAGE, String(identity || ""))
-    return
-  }
-  const key = String(identity || "")
-  const value = String(address || "").trim()
-  if (!value) return
-  if (!key) {
-    writeStorage(STORAGE, value)
-    return
-  }
-  const map = readAddressMap()
-  map[key] = value
-  writeStorage(ADDRESSES, map)
-  writeStorage(STORAGE, value)
-}
-
-function forgetAddress(identity) {
-  const key = String(identity || "")
-  if (!key) return
-  const map = readAddressMap()
-  const previous = map[key]
-  if (previous === undefined) return
-  delete map[key]
-  writeStorage(ADDRESSES, map)
-  if (readStorage(STORAGE, "") === previous) removeStorage(STORAGE)
 }
 
 function writeUploadFile(path, data) {

@@ -13,11 +13,12 @@ function installWx(storage, files) {
     getStorageInfoSync: () => ({ keys: Object.keys(storage) }),
     getFileSystemManager: () => ({
       readdirSync: () => files.slice(),
-      unlink: ({ filePath }) => {
+      unlink: ({ filePath, success }) => {
         removedFiles.push(filePath)
         const name = filePath.split("/").pop()
         const index = files.indexOf(name)
         if (index >= 0) files.splice(index, 1)
+        success?.()
       },
     }),
   }
@@ -154,4 +155,34 @@ test("Wi-Fi 上传遇到本地文件配额时清理预览缓存并重试", async
   assert.match(removed[1], /^\/user\/lumen-upload-\d+-\d+\.bin$/)
   assert.equal(removed.length, 2)
   assert.deepEqual(files, ["keep.txt"])
+})
+
+test("只重置目标设备，保留其他相框的历史、地址和缓存", () => {
+  const storage = {
+    lastFrame: { identity: "B" },
+    "lumenfolio-frame-addresses": { A: "a", B: "b" },
+    "lf-gallery-v1:A": { pictures: [] },
+    "lf-gallery-v1:B": { pictures: [] },
+    "lf-covers-v1": [{ identity: "B", key: "item", path: "/user/frame-thumb-1-1.bmp" }],
+  }
+  installWx(storage, ["frame-thumb-1-1.bmp"])
+  clearMiniProgramCaches({ targetIdentity: "A" })
+  assert.deepEqual(storage.lastFrame, { identity: "B" })
+  assert.deepEqual(storage["lumenfolio-frame-addresses"], { B: "b" })
+  assert.equal(storage["lf-gallery-v1:A"], undefined)
+  assert.ok(storage["lf-gallery-v1:B"])
+  assert.equal(storage["lf-covers-v1"].length, 1)
+})
+
+test("旧地址指向另一相框时，在处理恢复出厂标记前终止", async () => {
+  const storage = { lastFrame: { identity: "bb:bb:bb:bb:bb:bb" } }
+  installWx(storage, [])
+  const session = new FrameSession({ kind: "wifi", request: async () => ({
+    status: 200, body: Buffer.from(JSON.stringify({ id: storage.lastFrame.identity,
+      display_result: "factory-reset-ok", factory_reset_epoch: 1 })),
+  }) })
+  session.expectedIdentity = "aa:aa:aa:aa:aa:aa"
+  await assert.rejects(session.status(), /身份/)
+  assert.ok(storage.lastFrame)
+  assert.equal(session.lastStatus, null)
 })

@@ -42,7 +42,7 @@ function allocateRingPath(kind = "thumb", extraProtected = new Set()) {
   const state = readRingState()
   const key = kind in RING_LIMITS ? kind : "thumb"
   const occupied = new Set()
-  if (key !== "weather") {
+  if (key !== "weather" && typeof wx.getStorageSync === "function") {
     // 读取失败时停止写入，不能把未知索引当成空缓存。
     const entries = wx.getStorageSync(key === "cover" ? COVER_STORAGE : THUMB_CACHE_STORAGE)
     if (Array.isArray(entries)) {
@@ -178,6 +178,7 @@ function fileExists(path) {
 const COVER_STORAGE = "lf-covers-v1"
 
 function coverEntries(strict = false) {
+  if (typeof wx === "undefined" || typeof wx.getStorageSync !== "function") return []
   try {
     const entries = wx.getStorageSync(COVER_STORAGE)
     const root = wx.env.USER_DATA_PATH + "/"

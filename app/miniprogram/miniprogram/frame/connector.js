@@ -324,6 +324,7 @@ function createConnector(deps = {}) {
     let next = null
     try {
       next = create()
+      if (saved?.identity) next.expectedIdentity = saved.identity
       const isBle = next.link && next.link.kind === "bluetooth"
       const status = await withTimeout(
         next.status(isBle ? BLE_STATUS_TIMEOUT_MS : WIFI_STATUS_TIMEOUT_MS),
@@ -334,7 +335,7 @@ function createConnector(deps = {}) {
         await next.close?.().catch(() => {})
         return { stale: true, session: null, error: null }
       }
-      if (saved && saved.identity && status && status.identity && status.identity !== saved.identity) {
+      if (saved?.identity && status?.identity !== saved.identity) {
         throw new Error("设备不匹配")
       }
       return { stale: false, session: next, error: null }
