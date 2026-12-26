@@ -54,6 +54,7 @@ function allocateRingPath(kind = "thumb", extraProtected = new Set()) {
     const slot = (state[key] + offset) % slots
     const path = root + "/frame-thumb-" + spec.bucket + "-" + slot + ".bmp"
     if (occupied.has(path) || isProtectedFile(path, extraProtected)) continue
+    pendingDelete.delete(path)
     state[key] = (slot + 1) % spec.count
     saveRingState(state)
     return path
@@ -116,7 +117,6 @@ let cacheVersion = 0
 
 function retainFile(path) {
   if (!path) return
-  pendingDelete.delete(path)
   activeFiles.set(path, (activeFiles.get(path) || 0) + 1)
 }
 
@@ -289,8 +289,8 @@ function cacheThumbnail(index, key, path, displayed) {
   const retained = new Set(next.values())
   for (const oldPath of previousPaths) {
     if (retained.has(oldPath) || oldPath === path) continue
-    if (oldPath === displayed || isProtectedFile(oldPath)) pendingDelete.add(oldPath)
-    else removeFile(oldPath)
+    if (isProtectedFile(oldPath)) pendingDelete.add(oldPath)
+    else if (oldPath !== displayed) removeFile(oldPath)
   }
   if (index) {
     index.clear()
@@ -316,17 +316,7 @@ function removeCachedThumbs(predicate, index = null, matchPath = "") {
     removed.add(path)
     changed = true
   }
-  if (changed) {
-    const committed = persisted.size
-      ? saveThumbIndex(persisted)
-      : (() => {
-          if (typeof wx !== "undefined" && typeof wx.removeStorageSync === "function") {
-            try { wx.removeStorageSync(THUMB_CACHE_STORAGE); return true } catch { return false }
-          }
-          return saveThumbIndex(persisted)
-        })()
-    if (!committed) return false
-  }
+  if (changed && !saveThumbIndex(persisted)) return false
   if (index) {
     index.clear()
     for (const [key, path] of persisted) index.set(key, path)

@@ -49,3 +49,19 @@ test("在途写入独占槽位，全部占用时拒绝覆盖", async t => {
   assert.equal(new Set(await Promise.all(jobs)).size, 6)
   assert.equal(files.size, 6)
 })
+
+test("淘汰首页正在展示的图库图时，直到离页才允许回收", async t => {
+  const files = runtime(t)
+  const write = key => thumb.writeThumbnail(key, { commit: path => thumb.cacheThumbnail(null, key, path) })
+  const active = await write("active")
+  thumb.retainFile(active)
+  try {
+    for (let i = 0; i < 6; i++) await write(String(i))
+    assert.equal(files.get(active), "active")
+    await assert.rejects(write("blocked"), /正在使用/)
+  } finally {
+    thumb.releaseFile(active)
+  }
+  assert.equal(files.has(active), false)
+  await write("available")
+})

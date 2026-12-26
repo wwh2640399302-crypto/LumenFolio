@@ -1,5 +1,5 @@
 const { uploadedPicture, readGallery, readCurrent, thumbCacheKey } = require("./gallery-cache")
-const { findThumb, findCover, saveCover, bmpFromThumb, writeThumbnail } = require("./thumb")
+const { findThumb, findCover, saveCover, bmpFromThumb, writeThumbnail, retainFile, releaseFile } = require("./thumb")
 
 function diskBusy(status) {
   return !!status && ["connected", "ejecting"].includes(status.usb_state)
@@ -111,6 +111,14 @@ async function fetchCover(session, id, signal) {
   return session.link.request("GET", "/frame/thumb", { query, timeout: 12000, signal })
 }
 
+/** 首页可以直接借用图库缩略图，离页前避免文件被周转槽复用。 */
+function holdCover(page, path) {
+  if (page.heldCover === path) return
+  releaseFile(page.heldCover)
+  page.heldCover = path
+  retainFile(path)
+}
+
 /** 离页、切图或电脑占卡后丢弃旧结果。 */
 function syncCover(page, session, status, card, patch) {
   const { id, key } = card
@@ -119,6 +127,7 @@ function syncCover(page, session, status, card, patch) {
   if (!blocked && !path && card.small === undefined) card.small = findCover(key)
   const small = card.small || ""
   patch.liveImage = blocked ? "" : path || (page.brokenImages?.has(small) ? "" : small)
+  holdCover(page, patch.liveImage)
   if (page.coverKey !== key || page.coverSession !== session) {
     cancelCover(page)
     page.coverKey = key
@@ -143,6 +152,7 @@ function syncCover(page, session, status, card, patch) {
         commit: path => !signal.aborted && saveCover(session.identity, key, path),
       })
       if (signal.aborted) return
+      holdCover(page, file)
       card.small = file
       page.setData({ liveImage: file, coverRetry: false })
     } catch (error) {
@@ -199,6 +209,7 @@ function observe(page, workspace, home = false) {
 }
 
 function detach(page) {
+  holdCover(page, "")
   cancelCover(page)
   page.portrait = null
   page.coverSession = null

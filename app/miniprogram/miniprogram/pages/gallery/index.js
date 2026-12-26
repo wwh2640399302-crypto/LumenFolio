@@ -1,6 +1,9 @@
 const live = require("../../frame/live")
 const { durationLabel, chooseDuration } = require("../../frame/duration")
-const { MAX_THUMB_CACHE, cacheThumbnail, removeCachedThumbs, bmpFromThumb, writeThumbnail, loadThumbIndex } = require("../../frame/thumb")
+const {
+  MAX_THUMB_CACHE, cacheThumbnail, removeCachedThumbs, bmpFromThumb, writeThumbnail,
+  loadThumbIndex, retainFile, releaseFile, getCacheVersion,
+} = require("../../frame/thumb")
 const workspace = require("../../frame/workspace")
 const connector = require("../../frame/connector")
 const { normalizeFrameName, isProtectedFrameName, frameNameError } = require("../../frame/protocol")
@@ -91,7 +94,7 @@ Page({
     if (!status || !session) return
     // 上传或全局缓存回收后重读索引，避免把旧索引写回覆盖新缩略图。
     const uploadKey = session.readState?.uploadKey
-    const cacheVer = require("../../frame/thumb").getCacheVersion()
+    const cacheVer = getCacheVersion()
     if (uploadKey !== this.uploadKey || cacheVer !== this.thumbCacheVersion) {
       this.uploadKey = uploadKey
       this.thumbCacheVersion = cacheVer
@@ -176,13 +179,16 @@ Page({
       (!session || !session.lastStatus || (saved.usb || 0) === (session.lastStatus.usb_revision || 0))
     this.cacheOwner = session || (usable ? { identity: saved.identity, usb: saved.usb } : null)
     const pictures = usable ? grouped(saved.pictures.map(item => present(item, "sd"))) : []
+    const retainedPicture = pictures.find(item => item.id === retain.selected)
+    const keepPreview = retainedPicture && this.thumbCache?.get(thumbCacheKey(this.cacheOwner, retainedPicture)) === retain.preview
+    this.holdPreview(keepPreview ? retain.preview : "")
     const showSaved = changedSession || !session || !this.data.pictures.length || this.data.snapshot
     this.setData({
       connected: Boolean(session), selected: "", preview: "", previewLoading: false,
       previewError: "", renameOpen: false, renameValue: "", renameBusy: false, error: "",
       // 同一次绘制中切换清单与只读标记，避免已命中缓存时先绘制空列表。
       ...(changedSession ? { sd: "", sdMounted: false, busy: false, orderBusy: false } : {}),
-      ...(usable && pictures.some(item => item.id === retain.selected) ? retain : {}),
+      ...(keepPreview ? retain : {}),
       ...(showSaved ? {
         pictures, snapshot: Boolean(pictures.length), next: "",
         snapshotTime: usable ? new Date(saved.updated).toLocaleString() : "",
@@ -466,7 +472,15 @@ Page({
     wx.switchTab({ url: "/pages/widgets/index" })
   },
 
+  holdPreview(path) {
+    if (this.thumbPath === path) return
+    releaseFile(this.thumbPath)
+    this.thumbPath = path
+    retainFile(path)
+  },
+
   onHide() {
+    this.holdPreview("")
     live.detach(this)
     clearTimeout(this.alignTimer)
     clearTimeout(this.refreshTimer)
@@ -488,26 +502,26 @@ Page({
   onUnload() {
     this.onHide()
     this.resetDragState()
-    this.thumbPath = ""
+    this.holdPreview("")
   },
 
   hydrateThumbCache() {
     this.thumbCache = loadThumbIndex()
-    this.thumbCacheVersion = require("../../frame/thumb").getCacheVersion()
-    this.thumbPath = ""
+    this.thumbCacheVersion = getCacheVersion()
+    this.holdPreview("")
   },
 
   clearPictureCache(id) {
     if (!this.thumbCache) this.thumbCache = loadThumbIndex()
     const prefix = `${sessionScope(workspace.current())}::${id}::`
     removeCachedThumbs((key) => key.startsWith(prefix), this.thumbCache)
-    this.thumbPath = ""
+    this.holdPreview("")
   },
 
   clearThumbCache() {
     if (!this.thumbCache) this.thumbCache = loadThumbIndex()
     removeCachedThumbs(() => true, this.thumbCache)
-    this.thumbPath = ""
+    this.holdPreview("")
   },
 
   pruneThumbCache(session, pictures) {
@@ -519,20 +533,21 @@ Page({
 
   /** 先等待孤立文件与旧缩略图释放后再重试写入，保留正在显示和上传的文件。 */
   async evictOldThumbs() {
-    const { reclaimThumbSpace, loadThumbIndex: reload, getCacheVersion } = require("../../frame/thumb")
+    const { reclaimThumbSpace } = require("../../frame/thumb")
     const exclude = new Set()
     if (this.data.preview) exclude.add(this.data.preview)
     if (this.thumbPath) exclude.add(this.thumbPath)
     const extraCandidates = this.thumbCache ? [...this.thumbCache.values()] : []
     await reclaimThumbSpace(exclude, undefined, extraCandidates)
-    this.thumbCache = reload()
+    this.thumbCache = loadThumbIndex()
     this.thumbCacheVersion = getCacheVersion()
   },
 
   saveThumbCache(key, path) {
     if (!this.thumbCache) this.hydrateThumbCache()
     const saved = cacheThumbnail(this.thumbCache, key, path, this.thumbPath)
-    if (!saved) this.prefetchFull = true
+    if (saved) this.thumbCacheVersion = getCacheVersion()
+    else this.prefetchFull = true
     return saved
   },
 
@@ -847,11 +862,13 @@ Page({
     if (!picture) return
     const request = ++this.previewRequest
     if (this.data.selected === id) {
+      this.holdPreview("")
       this.setData({ selected: "", preview: "", previewLoading: false, previewError: "", rule: null, error: "" })
       this.prefetchThumbs()
       return
     }
     const key = thumbCacheKey(session || this.cacheOwner, picture)
+    if (this.thumbCacheVersion !== getCacheVersion()) this.hydrateThumbCache()
     const current = () => this.previewRequest === request && !this.pageHidden && session === workspace.current()
     const cached = () => this.thumbCache && this.thumbCache.get(key)
     const hitPath = cached()
@@ -861,7 +878,7 @@ Page({
     if (hitPath) {
       this.thumbCache.delete(key)
       this.thumbCache.set(key, hitPath)
-      this.thumbPath = hitPath
+      this.holdPreview(hitPath)
       console.log("[thumb] cache-hit", id)
       this.prefetchThumbs()
       return
@@ -889,7 +906,7 @@ Page({
       const signal = { id, aborted: false }
       const path = cached() || await this.fetchThumb(session, picture, signal)
       if (!current() || !path) return
-      this.thumbPath = path
+      this.holdPreview(path)
       this.setData({ preview: path, previewLoading: false, previewCanRetry: false })
     } catch (error) {
       const wasActive = current()
@@ -957,7 +974,7 @@ Page({
         const signal = { id, aborted: false }
         const path = this.thumbCache.get(key) || await this.fetchThumb(session, picture, signal)
         if (this.previewRequest === request && !this.pageHidden && session === workspace.current() && path) {
-          this.thumbPath = path
+          this.holdPreview(path)
           this.setData({ preview: path, previewLoading: false })
         }
       } catch (error) {
@@ -1199,7 +1216,7 @@ Page({
         const prefix = `${sessionScope(session)}::${removedId}::`
         removeCachedThumbs((key) => key.startsWith(prefix), this.thumbCache)
       }
-      this.thumbPath = ""
+      this.holdPreview("")
       this.setData({ selected: "", preview: "", previewLoading: false, busy: false })
       await this.refresh()
     } catch (error) {
