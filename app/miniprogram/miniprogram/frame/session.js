@@ -9,6 +9,7 @@ const { FrameLink, textBytes } = require("./link")
 const weatherService = require("./weather")
 const { updateInfo } = require("./firmware")
 const localCache = require("./local-cache")
+const { rememberKey, identityError } = require("./lan-auth")
 const { readStorage, writeStorage } = require("./storage")
 const { rememberedAddress, rememberAddress, forgetAddress } = require("./address-book")
 
@@ -344,6 +345,7 @@ class FrameSession {
 
   async status(timeout) {
     let response
+    this.link.expectedIdentity = this.identity || this.expectedIdentity
     try {
       response = await this.link.request("GET", "/ota/status", { timeout })
     } catch (error) {
@@ -357,11 +359,13 @@ class FrameSession {
       const expected = identityFromBluetooth(this.link.deviceId)
       if (reported && expected && reported !== expected) throw new Error("连上了另一台相框")
     }
-    const expected = this.identity || this.expectedIdentity
-    if (expected && reported !== expected) throw new Error("相框身份已变化，请重新连接")
+    const expected = this.identity || this.expectedIdentity || this.link.lanIdentity
+    if (expected && reported !== expected) throw identityError()
     this.identity = reported
     this.reportRequestOutcome(true)
-    return this.recordStatus({ ...status, summary: formatStatus(status), identity: reported })
+    const recorded = this.recordStatus({ ...status, summary: formatStatus(status), identity: reported })
+    if (this.link.kind === "bluetooth" && !this.closed) rememberKey(reported, response)
+    return recorded
   }
 
   /** 可信蓝牙改名；固件返回 device_name，并同步到当前会话和历史记录。 */
@@ -445,8 +449,9 @@ class FrameSession {
         if (!address) throw error
         const candidate = FrameSession.wifi(address)
         candidate.expectedIdentity = this.identity
-        const status = await candidate.status(1200).catch(() => null)
-        if (!status) throw error
+        const status = await candidate.status(1200).catch(probeError => {
+          throw probeError.identityMismatch ? probeError : error
+        })
         return this.acceptLan(candidate, status, generation)
       }
       if (this.closed || this.link.closed || generation !== this.lanGeneration) throw new Error("连接已关闭")
@@ -1105,7 +1110,10 @@ class FrameSession {
     this.upgrading = true
     try {
       progress("正在选择传输通道…")
-      const channel = await this.transport()
+      // 首次迁移时旧固件不能交付局域网密钥，必须在蓝牙链路上完成重启确认。
+      const migrate = !(this.lastStatus?.build >= 5004)
+      if (migrate && this.link.kind === "wifi") throw new Error("本次升级请通过蓝牙连接相框")
+      const channel = migrate ? this : await this.transport()
       if (this.closed) throw new Error("连接已变化，请重新选择相框")
       const version = await channel.sendFirmware(image, progress, target, this)
       if (channel !== this && !this.closed) {

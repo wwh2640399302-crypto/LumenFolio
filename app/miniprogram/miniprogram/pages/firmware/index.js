@@ -295,6 +295,7 @@ Page({
 
   upgradeLockReason(status = this.pageSession?.lastStatus) {
     if (!this.pageSession) return "未连接相框"
+    if (this.pageSession.link?.kind === "wifi" && !(status?.build >= 5004)) return "本次升级请通过蓝牙连接相框"
     return this.maintenanceLockReason(status)
   },
 

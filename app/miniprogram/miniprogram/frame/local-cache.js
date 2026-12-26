@@ -28,6 +28,7 @@ function clearMiniProgramCaches(options = {}) {
     if (!preserveResetEpochs) removeStorage(resetEpochKey(targetIdentity))
     return
   }
+  require("./lan-auth").clearKeys()
   const keys = new Set(KNOWN_KEYS)
   try {
     const info = wx.getStorageInfoSync && wx.getStorageInfoSync()

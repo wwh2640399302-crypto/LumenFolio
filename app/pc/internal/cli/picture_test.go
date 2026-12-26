@@ -71,6 +71,10 @@ func TestFrameCommandPostsCurrentPicture(t *testing.T) {
 	}
 	var got []byte
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ota/status" && r.Method == http.MethodGet {
+			fmt.Fprintf(w, `{"project":"LumenFolio","version":"0.5.3","running_partition":"ota_0","image_id":"%s"}`, strings.Repeat("ab", 32))
+			return
+		}
 		if r.URL.Path != "/frame/transfer" {
 			t.Errorf("请求路径错误：%s", r.URL.Path)
 		}

@@ -45,6 +45,8 @@ char s_identity[18];
 
 }  // namespace
 
+const char *deviceStatusIdentity() { return s_identity; }
+
 void deviceStatusInit()
 {
     uint8_t mac[6] = {};

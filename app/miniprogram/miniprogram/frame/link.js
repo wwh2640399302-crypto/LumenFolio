@@ -8,6 +8,7 @@
 
 const { binaryHeaders, decodeHttp, decodeText, isComplete, requestPath } = require("./http")
 const { withTimeout } = require("./async")
+const { lanRequest } = require("./lan-auth")
 
 const SERVICE = "9FA16700-7E6B-4D75-89C4-5C79B25EAC01"
 const WRITE = "9FA16701-7E6B-4D75-89C4-5C79B25EAC01"
@@ -485,7 +486,9 @@ class FrameLink {
       .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
       .join("&")
     const url = `${this.base()}${path}${query ? `?${query}` : ""}`
-    if (this.kind === "wifi") return wifiRequest(method, url, options)
+    if (this.kind === "wifi") {
+      return lanRequest(this, method, url, options, wifiRequest, opts => wifiRequest(method, url, opts))
+    }
     // 开发工具的蓝牙桥按设备串行：多个 FrameSession 指向同一台相框时，
     // 共用一条队列，读写才不会交错。
     const queue = isDevtools() ? bridgeDeviceQueue(this.deviceId) : this.queue
@@ -527,7 +530,8 @@ class FrameLink {
       .filter(([, value]) => value !== undefined && value !== "")
       .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
       .join("&")
-    return wifiUpload(`${this.base()}${path}${query ? `?${query}` : ""}`, filePath, options)
+    const url = `${this.base()}${path}${query ? `?${query}` : ""}`
+    return lanRequest(this, "POST", url, options, wifiRequest, opts => wifiUpload(url, filePath, opts))
   }
 
   /** 本地桥长轮询只等通知，不持有 GATT 请求锁。旧桥继续用定时状态读取。 */

@@ -22,6 +22,9 @@
  */
 void deviceStatusInit();
 
+/** @brief 与状态 JSON 一致的基 MAC，初始化失败返回空串。 */
+const char *deviceStatusIdentity();
+
 /** @brief 记录最近一次电池采样。 */
 void deviceStatusSetPower(const board_power_sample_t &sample);
 

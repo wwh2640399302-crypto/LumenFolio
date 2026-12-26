@@ -33,6 +33,7 @@
 #include "board_wifi.h"
 #include "device_name.h"
 #include "device_name_http.h"
+#include "request_auth.h"
 #include "device_status.h"
 #include "display_reference.h"
 #include "embedded_frame.h"
@@ -57,7 +58,6 @@
 #include "epd_fb.h"
 #include "epd_frame.h"
 #include "esp_heap_caps.h"
-#include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
 #include "esp_pm.h"
@@ -1275,45 +1275,6 @@ void serial_cmd_task(void *)
             if (line[0] != '!') usb_serial_jtag_write_bytes(&ch, 1, 0);
         }
     }
-}
-
-/**
- * @brief HTTP 控制台：GET /console?cmd=<命令>。
- *
- * 和串口共用 console_execute()，回执文本也完全一样。
- */
-esp_err_t handle_http_console(httpd_req_t *request)
-{
-    char query[160] = {};
-    char cmd[96] = {};
-
-    httpd_resp_set_type(request, "text/plain");
-    if (httpd_req_get_url_query_str(request, query, sizeof(query)) != ESP_OK ||
-        httpd_query_key_value(query, "cmd", cmd, sizeof(cmd)) != ESP_OK) {
-        return httpd_resp_sendstr(request, "用法：/console?cmd=<命令>，命令表见 cmd=help\n");
-    }
-
-    char out[512] = {};
-    console_execute(cmd, out, sizeof(out));
-    return httpd_resp_sendstr(request, out);
-}
-
-// 路由结构必须活到 HTTP 服务结束，所以放静态存储，启动时填一次。
-httpd_uri_t s_uri_console;
-
-void register_console_route()
-{
-    s_uri_console = {};
-    s_uri_console.uri = "/console";
-    s_uri_console.method = HTTP_GET;
-    s_uri_console.handler = handle_http_console;
-
-    const esp_err_t err = otaServiceRegisterHandler(&s_uri_console);
-    if (err != ESP_OK) {
-        ESP_LOGE(kTag, "控制台接口注册失败：%s", esp_err_to_name(err));
-        return;
-    }
-    ESP_LOGI(kTag, "控制台：串口按行输入，HTTP 用 GET /console?cmd=<命令>");
 }
 
 bool factory_reset_screen_power_safe();
@@ -2607,6 +2568,7 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     otaServiceSetMaintenanceCheck(storage_write_locked_for_ota);
+    otaServiceSetAuthorize(app_authorize_request);
     ESP_ERROR_CHECK(otaServiceStart());
     esp_err_t load_error = ESP_OK;
     const esp_err_t playlist = playlist_init(!storage_recovery_pending, &load_error);
@@ -2630,7 +2592,6 @@ extern "C" void app_main(void)
             ESP_LOGE(kTag, "电池采样任务创建失败");
         }
     }
-    register_console_route();
     const esp_err_t browse = app_register_frame_browse();
     if (browse != ESP_OK) {
         ESP_LOGE(kTag, "画面浏览接口注册失败：%s", esp_err_to_name(browse));

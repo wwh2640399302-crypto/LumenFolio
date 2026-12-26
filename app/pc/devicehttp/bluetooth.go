@@ -100,7 +100,7 @@ func (t transport) CloseIdleConnections() { t.wifi.CloseIdleConnections() }
 func (t transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	host := req.URL.Hostname()
 	if !IsBluetooth(host) {
-		return t.wifi.RoundTrip(req)
+		return t.lanRoundTrip(req)
 	}
 	value, ok := bluetoothTargets.Load(host)
 	if !ok {
@@ -109,7 +109,12 @@ func (t transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, errors.New("蓝牙相框已断开，请重新连接")
 	}
-	return value.(*bluetoothTarget).roundTrip(req)
+	response, err := value.(*bluetoothTarget).roundTrip(req)
+	if err == nil && response.StatusCode == http.StatusOK && req.URL.Path == "/ota/status" {
+		rememberLANKey(response.Header.Get("X-Lumen-Key"))
+		response.Header.Del("X-Lumen-Key")
+	}
+	return response, err
 }
 
 // roundTrip 在响应体关闭前独占相框。同一链路每次只处理一个 HTTP 请求，

@@ -42,6 +42,7 @@ function forgetAddress(identity) {
   const key = String(identity || "")
   if (!key) return
   const map = readAddressMap()
+  require("./lan-auth").forgetKey(key)
   const previous = map[key]
   if (previous === undefined) return
   delete map[key]

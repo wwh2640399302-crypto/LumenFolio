@@ -3,11 +3,17 @@ package mobilepanel
 import (
 	"context"
 
+	"lumenfolio/devicehttp"
 	"lumenfolio/frame"
 	"lumenfolio/frameclient"
 	"lumenfolio/gallery"
 	"lumenfolio/ota"
 )
+
+// SetCredentialDirectory 由 Android 在首次建连前指定私有存储目录。
+func SetCredentialDirectory(path string) {
+	devicehttp.SetCredentialDirectory(path)
+}
 
 // DeviceSession 是一台相框的会话句柄。
 //

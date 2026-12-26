@@ -115,7 +115,7 @@ bool reset_nvs_entry(const char *namespace_name, const char *key, bool preserve_
         return strncmp(key, "sta.", 4) == 0;
     }
     if (strcmp(namespace_name, "device") == 0) {
-        return strcmp(key, "state") == 0;
+        return strcmp(key, "state") == 0 || strcmp(key, "lan_key") == 0;
     }
     return false;
 }

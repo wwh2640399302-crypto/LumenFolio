@@ -32,6 +32,7 @@ const (
 
 // otaStatus 是设备 /ota/status 与 OTA 接口返回的 JSON 状态。
 type otaStatus struct {
+	Build            int    `json:"build,omitempty"`
 	Phase            string `json:"phase"`             // 设备 OTA 状态机阶段，如 idle、reboot_pending、rollback_failed
 	Ready            bool   `json:"ready"`             // 基础启动和自检流程已返回，不代表传感器全部正常或通过飞行验证
 	PendingVerify    bool   `json:"pending_verify"`    // 新固件是否等待确认
@@ -57,6 +58,7 @@ type otaStatus struct {
 
 // otaImage 是从应用镜像头提取的标识信息。
 type otaImage struct {
+	Signed  bool
 	Project string // 工程名
 	Version string // 版本字符串
 	ImageID string // 镜像标识的十六进制串
@@ -102,6 +104,13 @@ func readOTAImage(source io.ReaderAt, size int64) (otaImage, error) {
 		if value < 32 || value == 127 {
 			return otaImage{}, errors.New("镜像版本含有不合法的 HTTP 头字符")
 		}
+	}
+	if size >= 8192 && size%4096 == 0 {
+		var block [2]byte
+		if _, err := source.ReadAt(block[:], size-4096); err != nil {
+			return otaImage{}, err
+		}
+		image.Signed = block == [2]byte{0xe7, 2}
 	}
 	return image, nil
 }
@@ -376,6 +385,9 @@ func upgrade(ctx context.Context, host string, port int, source io.ReaderAt, siz
 	status, err := getOTAStatus(ctx, client, base)
 	if err != nil {
 		return err
+	}
+	if image.Signed && status.Build < 5004 && !devicehttp.IsBluetooth(host) {
+		return errors.New("首次升级到签名固件请使用蓝牙连接，以便重启后确认")
 	}
 	if status.Project != image.Project {
 		return fmt.Errorf("设备工程名 %q 与镜像工程名 %q 不一致", status.Project, image.Project)

@@ -63,6 +63,10 @@ internal class SelectedFirmware(val name: String, val version: String, val data:
 internal data class FirmwareFeedback(val message: String, val fraction: Float? = null, val error: Boolean = false)
 
 internal class FrameUploadViewModel(application: Application) : AndroidViewModel(application) {
+    init {
+        Mobilepanel.setCredentialDirectory(application.noBackupFilesDir.absolutePath)
+    }
+
     private val preferences = application.getSharedPreferences("lumenfolio", Context.MODE_PRIVATE)
     private val contentResolver = application.contentResolver
 

@@ -81,7 +81,7 @@ static esp_err_t sendStatus(httpd_req_t *request)
 {
     otaStatus_t status;
     otaUpdateGetStatus(&status);
-    char version[193], project[193], running[103], boot[103], next[103], response[1280];
+    char version[193], project[193], running[103], boot[103], next[103], response[2048];
     jsonString(version, status.version); jsonString(project, status.project);
     jsonString(running, status.runningPartition); jsonString(boot, status.bootPartition);
     jsonString(next, status.updatePartition);
@@ -269,8 +269,26 @@ static esp_err_t configureSocket(httpd_handle_t hd, int sockfd)
     return ESP_OK;
 }
 
+enum { kMaxHandlers = 32 };
+static httpd_uri_t protectedRoutes[kMaxHandlers];
+static size_t routeCount;
+static bool (*authorizeRequest)(httpd_req_t *);
+
+void otaServiceSetAuthorize(bool (*authorize)(httpd_req_t *)) { authorizeRequest = authorize; }
+
+/** @brief 所有路由包括 OTA 共用同一个鉴权入口。未读完请求体时关闭连接。 */
+static esp_err_t dispatch(httpd_req_t *request)
+{
+    const httpd_uri_t *route = request->user_ctx;
+    if (!authorizeRequest(request)) return ESP_FAIL;
+    request->user_ctx = route->user_ctx;
+    return route->handler(request);
+}
+
 esp_err_t otaServiceStart(void)
 {
+    if (!authorizeRequest || server) return ESP_ERR_INVALID_STATE;
+    routeCount = 0;
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = OTA_HTTP_PORT;
     config.core_id = OTA_TASK_CORE;
@@ -281,8 +299,7 @@ esp_err_t otaServiceStart(void)
     config.send_wait_timeout = 8;
     config.recv_wait_timeout = 10;
     config.open_fn = configureSocket;
-    // OTA 3 条、画面浏览 12 条、控制台 1 条、Wi-Fi 配置 2 条、轮播/天气 4 条、恢复出厂 1 条，再留余量。
-    config.max_uri_handlers = 28;
+    config.max_uri_handlers = kMaxHandlers;
     /* 空闲连接可由新连接回收，避免 OTA 客户端断线后端口被长期占用。 */
     config.lru_purge_enable = true;
     esp_err_t error = httpd_start(&server, &config);
@@ -293,7 +310,7 @@ esp_err_t otaServiceStart(void)
         {.uri = "/ota/confirm", .method = HTTP_POST, .handler = confirm},
     };
     for (unsigned i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
-        error = httpd_register_uri_handler(server, &routes[i]);
+        error = otaServiceRegisterHandler(&routes[i]);
         if (error != ESP_OK) { httpd_stop(server); server = NULL; return error; }
     }
     return ESP_OK;
@@ -313,5 +330,12 @@ esp_err_t otaServiceRegisterHandler(const httpd_uri_t *uri)
     if (server == NULL || uri == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
-    return httpd_register_uri_handler(server, uri);
+    if (!uri->handler || routeCount >= kMaxHandlers) return ESP_ERR_INVALID_ARG;
+    protectedRoutes[routeCount] = *uri;
+    httpd_uri_t wrapper = *uri;
+    wrapper.user_ctx = &protectedRoutes[routeCount];
+    wrapper.handler = dispatch;
+    const esp_err_t result = httpd_register_uri_handler(server, &wrapper);
+    if (result == ESP_OK) ++routeCount;
+    return result;
 }

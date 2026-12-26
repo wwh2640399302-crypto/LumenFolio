@@ -55,6 +55,11 @@ func runFrame(ctx context.Context, host string, args []string, out, errOut io.Wr
 		return 1
 	}
 	defer session.Close()
+	// 命令行首次传图也要像桌面端一样，先取得当前地址的授权挑战。
+	if _, err := session.Status(ctx); err != nil {
+		fmt.Fprintln(errOut, err)
+		return 1
+	}
 	reply, err := picture.Send(ctx, session, *alg, src, panel.NewCrop(src.Bounds()))
 	if err != nil {
 		fmt.Fprintln(errOut, err)

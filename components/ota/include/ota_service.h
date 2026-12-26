@@ -19,6 +19,9 @@
 extern "C" {
 #endif
 
+/** @brief 在启动前指定统一入口。返回 false 表示已发送拒绝响应并需关闭连接。 */
+void otaServiceSetAuthorize(bool (*authorize)(httpd_req_t *));
+
 /** @brief OTA HTTP 服务端口。 */
 #define OTA_HTTP_PORT 8080
 
