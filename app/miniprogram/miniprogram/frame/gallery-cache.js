@@ -1,3 +1,5 @@
+const { storageSnapshot, sameStorage } = require("./widget-target")
+
 function localDateTag() {
   const now = new Date()
   const y = now.getFullYear()
@@ -49,15 +51,18 @@ function readGallery(identity) {
   return null
 }
 
-function saveGallery(session, data) {
+/** 仅已核实的列表携带完整存储标记。本地乐观修改在相框确认前只用于预览。 */
+function saveGallery(session, data, storage = null) {
   if (!session || !session.identity) return
   const { identity, lastStatus } = session
+  if (storage && !sameStorage(storage, lastStatus)) return
   const pictures = data.pictures.map(({ id, name, revision, title, enabled, minutes, daily_minute }) =>
     ({ id, name, revision, title, enabled, minutes, daily_minute }))
   try {
     wx.setStorageSync(prefix + identity, {
-      identity, pictures, version: lastStatus?.gallery_version, updated: Date.now(), current: lastStatus && lastStatus.current_frame,
-      card: lastStatus && lastStatus.card_id, usb: lastStatus && lastStatus.usb_revision, next: data.next || "",
+      ...storageSnapshot(lastStatus), identity, generation: storage?.generation,
+      pictures, next: data.next || "", sd: data.sd, sdMounted: data.sdMounted,
+      updated: Date.now(), current: lastStatus?.current_frame,
     })
   } catch {}
 }
@@ -125,7 +130,7 @@ function saveWidgets(session, items) {
   if (!session || !session.identity || !Array.isArray(items)) return
   const { identity, lastStatus } = session
   const snapshot = items.map((item) => ({
-    id: item.id, kind: item.kind, title: item.title, label: item.label, hint: item.hint,
+    id: item.id, revision: item.revision, kind: item.kind, title: item.title, label: item.label, hint: item.hint,
     icon: item.icon, rule: item.rule || null, registered: Boolean(item.registered),
     carousel: Boolean(item.carousel), template: Boolean(item.template),
     body: item.body, date: item.date, target: item.target, layout: item.layout,
@@ -133,9 +138,7 @@ function saveWidgets(session, items) {
   }))
   try {
     wx.setStorageSync(widgetsPrefix + identity, {
-      identity, items: snapshot, version: lastStatus?.gallery_version,
-      card: lastStatus && lastStatus.card_id, usb: lastStatus && lastStatus.usb_revision,
-      updated: Date.now(),
+      ...storageSnapshot(lastStatus), identity, items: snapshot, updated: Date.now(),
     })
   } catch {}
 }

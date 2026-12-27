@@ -12,7 +12,7 @@ const { userMessage } = require("../../frame/errors")
 const { readGallery, saveGallery, sessionScope, thumbCacheKey } = require("../../frame/gallery-cache")
 const { subscribeSession, subscribeConnector, unsubscribePage } = require("../../frame/page-session")
 const { fetchThumbnailWithRetry } = require("../../frame/thumb-loader")
-const { storageSnapshot, isFreshStorage } = require("../../frame/widget-target")
+const { storageSnapshot, sameStorage, sameVolume, isFreshStorage } = require("../../frame/widget-target")
 const memoFont = require("../../frame/memo-font")
 
 function realRule(picture) {
@@ -112,7 +112,8 @@ Page({
       }
     }
     const version = status.gallery_version
-    const changed = (this.version != null && version !== this.version) ||
+    const volumeChanged = this.loadedStorage && !sameVolume(this.loadedStorage, session)
+    const changed = volumeChanged || (this.version != null && version !== this.version) ||
       (this.unmounted && status.mounted === true)
     this.unmounted = status.mounted === false
     this.version = version
@@ -124,6 +125,15 @@ Page({
       this.resetDragState()
       this.setData({ snapshot: true, renameOpen: false, sd: "", sdMounted: false })
       return
+    }
+    if (volumeChanged) {
+      this.loadedStorage = null
+      this.loadedSession = null
+      this.cancelPrefetch()
+      this.cancelThumb()
+      this.holdPreview("")
+      this.previewRequest += 1
+      this.setData({ snapshot: true, pictures: [], selected: "", preview: "", sd: "", next: "", renameOpen: false })
     }
     if (!wasLocked && !changed) return
     if (session !== this.cachedSession || this.pageHidden) return
@@ -189,16 +199,22 @@ Page({
       this.renameRequest = null
       this.cachedSession = session
     }
-    const saved = readGallery(session && session.identity)
-    const card = session && session.lastStatus && session.lastStatus.card_id
-    const usable = saved && (!card || !saved.card || card === saved.card) &&
-      (!session || !session.lastStatus || (saved.usb || 0) === (session.lastStatus.usb_revision || 0))
+    const status = session?.lastStatus
+    const changedStorage = this.loadedStorage && !sameStorage(this.loadedStorage, status)
+    const showSaved = changedSession || changedStorage || !session || !this.data.pictures.length || this.data.snapshot
+    const saved = showSaved && readGallery(session && session.identity)
+    const usable = sameVolume(saved, session)
+    const verified = Boolean(showSaved && usable && status?.mounted && !this.data.diskBusy &&
+      saved.sdMounted && saved.sd && isFreshStorage(saved, status))
+    if (showSaved) {
+      this.loadedSession = verified ? session : null
+      this.loadedStorage = usable && session ? { ...storageSnapshot(status), version: saved.version } : null
+    }
     this.cacheOwner = session || (usable ? { identity: saved.identity, usb: saved.usb } : null)
     const pictures = usable ? grouped(saved.pictures.map(item => present(item, "sd"))) : []
     const retainedPicture = pictures.find(item => item.id === retain.selected)
     const keepPreview = retainedPicture && this.thumbCache?.get(thumbCacheKey(this.cacheOwner, retainedPicture)) === retain.preview
     this.holdPreview(keepPreview ? retain.preview : "")
-    const showSaved = changedSession || !session || !this.data.pictures.length || this.data.snapshot
     this.setData({
       connected: Boolean(session), selected: "", preview: "", previewLoading: false,
       previewError: "", renameOpen: false, renameValue: "", renameBusy: false, error: "",
@@ -206,7 +222,8 @@ Page({
       ...(changedSession ? { sd: "", sdMounted: false, busy: false, orderBusy: false } : {}),
       ...(keepPreview ? retain : {}),
       ...(showSaved ? {
-        pictures, snapshot: Boolean(pictures.length), next: "",
+        pictures, snapshot: !verified && Boolean(pictures.length), next: verified ? saved.next : "",
+        ...(verified ? { sd: saved.sd, sdMounted: true } : {}),
         snapshotTime: usable ? new Date(saved.updated).toLocaleString() : "",
       } : {}),
     })
@@ -219,6 +236,7 @@ Page({
     const fresh = this.loadedSession === session && !this.data.snapshot &&
       isFreshStorage(this.loadedStorage, session.lastStatus)
     // 同一会话已经在拉列表或代次未变时不要重复请求，避免每次切回都闪进度条。
+    if (verified && changedSession) this.prewarm()
     if (!skipRefresh && !fresh && this.loadingSession !== session && !this.refreshPending) this.refresh()
   },
 
@@ -397,7 +415,10 @@ Page({
           const model = await channel.widget(item.id).catch(() => null)
           if (this.pageHidden || session !== workspace.current() || this.data.busy) break
           const index = this.data.pictures.indexOf(item)
-          if (index >= 0 && model && model.title) this.setData({ [`pictures[${index}].title`]: model.title })
+          if (index >= 0 && model && model.title) {
+            this.setData({ [`pictures[${index}].title`]: model.title })
+            if (!this.data.snapshot) saveGallery(session, this.data, this.loadedStorage)
+          }
           if (this.data.previewLoading) break
         }
         const key = thumbCacheKey(session, item)
@@ -460,7 +481,7 @@ Page({
       const session = workspace.current()
       if (session) {
         if (id) this.retryOpenById(id)
-        else await this.refresh(false, true)
+        else if (this.data.snapshot && !this.refreshPending) await this.refresh(false, true)
       }
     } finally {
       if (!this.pageHidden) this.setData({ connBusy: false })
@@ -759,13 +780,15 @@ Page({
           try {
             await this.refreshWifi(lan, session, force)
             if (this.refreshPending !== refreshKey) return
-            session.setWifiWarmState("ready", lan.link.host)
+            if (session.lanSession === lan) session.setWifiWarmState("ready", lan.link.host)
             return
           } catch {
             if (this.refreshPending !== refreshKey) return
-            session.lanSession = null
-            session.lastLanOkAt = 0
-            session.setWifiWarmState("idle")
+            if (session.lanSession === lan) {
+              session.lanSession = null
+              session.lastLanOkAt = 0
+              session.setWifiWarmState("idle")
+            }
           }
         }
         await this.refreshBluetooth(session, force)
@@ -817,6 +840,10 @@ Page({
       force ? session.refreshPictures(this.data.source) : session.pictures(this.data.source),
     ])
     if (owner !== workspace.current() || key !== this.refreshPending || this.data.diskBusy || this.unmounted) return
+    if (!sameStorage(snap, owner.lastStatus)) {
+      this.storageRefreshPending = true
+      return
+    }
     const pictures = grouped(page.pictures.map((picture) => present(picture, this.data.source)))
     if (!page.next) this.pruneThumbCache(owner, pictures)
     this.loadedSession = owner
@@ -827,7 +854,7 @@ Page({
       next: page.next,
       ...this.selectionFor(owner, pictures),
     })
-    saveGallery(owner, this.data)
+    saveGallery(owner, this.data, snap)
     this.focusCurrent(owner)
   },
 
@@ -843,6 +870,10 @@ Page({
       ? await session.refreshPictures(this.data.source)
       : await session.pictures(this.data.source)
     if (!active()) return
+    if (!sameStorage(snap, session.lastStatus)) {
+      this.storageRefreshPending = true
+      return
+    }
     const pictures = grouped(page.pictures.map((picture) => present(picture, this.data.source)))
     if (!page.next) this.pruneThumbCache(session, pictures)
     this.loadedSession = session
@@ -856,7 +887,10 @@ Page({
     this.focusCurrent(session)
     try {
       const storage = force ? await session.refreshStorage() : await session.storage()
-      if (active()) this.setData({ sd: storage.sd, sdMounted: storage.sdMounted })
+      if (active() && sameStorage(snap, session.lastStatus)) {
+        this.setData({ sd: storage.sd, sdMounted: storage.sdMounted })
+        saveGallery(session, this.data, snap)
+      }
     } catch (error) {
       if (active()) this.setData({ error: userMessage(error, "读取相框容量失败，请检查连接后重试。") })
     }
@@ -872,8 +906,12 @@ Page({
     try {
       const page = await session.pictures(source, next)
       if (!active() || this.data.diskBusy || this.unmounted || this.data.next !== next) return
+      if (this.loadedStorage && !sameStorage(this.loadedStorage, session.lastStatus)) {
+        this.queueRefresh(session)
+        return
+      }
       this.setData({ pictures: grouped(this.data.pictures.concat(page.pictures.map((picture) => present(picture, source)))), next: page.next })
-      saveGallery(session, this.data)
+      saveGallery(session, this.data, this.loadedStorage)
       if (page.next === next) session.focusFrame = ""
     } catch (error) {
       if (active()) this.setData({ error: userMessage(error, "加载更多图片失败，请检查相框连接后重试。") })
@@ -1134,6 +1172,7 @@ Page({
         renameValue: "",
         renameBusy: false,
       })
+      this.loadedStorage = null
       saveGallery(session, this.data)
       wx.showToast({ title: "已重命名", icon: "none" })
       this.prefetchThumbs()
@@ -1184,6 +1223,7 @@ Page({
       const pictures = grouped(this.data.pictures.map(item => item.id === id ? present({ ...item, ...update }, "sd") : item))
       const selected = pictures.find((item) => item.id === this.data.selected)
       this.setData({ pictures, rule: selected ? selected.rule : null, scheduleError: "" })
+      this.loadedStorage = null
       saveGallery(session, this.data)
     } catch (error) {
       if (session !== workspace.current()) return

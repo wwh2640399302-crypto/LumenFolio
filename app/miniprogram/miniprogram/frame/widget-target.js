@@ -12,6 +12,16 @@ function sameStorage(snapshot, status) {
   return Object.keys(current).every(key => snapshot[key] == null || snapshot[key] === current[key])
 }
 
+/** 设备、卡和挂载记录匹配时，可先展示旧列表。图库版本变化仍需核对文件。 */
+function sameVolume(snapshot, session) {
+  if (!snapshot) return false
+  if (!session) return true
+  if (!session.identity || snapshot.identity !== session.identity) return false
+  const status = session.lastStatus
+  if (!status) return true
+  return sameStorage({ ...snapshot, version: undefined }, { ...status, identity: status.identity || session.identity })
+}
+
 /** 仅当五个存储代次标记全部已知且与当前状态一致时，才允许跳过重新拉取。 */
 function isFreshStorage(snapshot, status) {
   return Boolean(
@@ -52,4 +62,4 @@ async function checkWidgetTarget(session, snapshot, id, revision, editing) {
     revision || (editing ? "existing" : "new")].join("/")
 }
 
-module.exports = { storageSnapshot, sameStorage, isFreshStorage, checkWidgetTarget }
+module.exports = { storageSnapshot, sameStorage, sameVolume, isFreshStorage, checkWidgetTarget }

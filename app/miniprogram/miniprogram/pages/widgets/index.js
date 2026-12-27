@@ -7,7 +7,7 @@ const location = require("../../frame/location")
 const cityLabels = require("../../frame/city-label")
 const memoFont = require("../../frame/memo-font")
 const { ensureMemoSong, isMemoSongReady } = memoFont
-const { readWidgets, saveWidgets } = require("../../frame/gallery-cache")
+const { readWidgets, saveWidgets, forgetWidgets } = require("../../frame/gallery-cache")
 const { userMessage } = require("../../frame/errors")
 const { createUploadProgress } = require("../../frame/progress")
 const { subscribeSession, unsubscribePage } = require("../../frame/page-session")
@@ -15,7 +15,7 @@ const { readStorage } = require("../../frame/storage")
 const { fetchThumbnailWithRetry } = require("../../frame/thumb-loader")
 
 const { types, readWidgetList } = require("../../frame/widget-list")
-const { storageSnapshot, sameStorage, isFreshStorage, checkWidgetTarget } = require("../../frame/widget-target")
+const { storageSnapshot, sameStorage, sameVolume, isFreshStorage, checkWidgetTarget } = require("../../frame/widget-target")
 
 function isDarkTheme() {
   try {
@@ -73,7 +73,7 @@ Page({
 
   onFrameStatus(session, status, wasLocked) {
     const changed = this.data.itemsReady && !sameStorage(this.listStorage, status)
-    if (changed) this.setData({ itemsReady: false })
+    if (changed || this.data.diskBusy) this.setData({ itemsReady: false })
     const restored = this.missingCard && status?.mounted === true
     this.missingCard = status?.mounted === false
     if (session && (wasLocked || restored || changed) && !this.data.diskBusy && !this.missingCard && this.pageSession === session) {
@@ -85,7 +85,6 @@ Page({
   bindSession(session) {
     if (this.owner && this.owner !== session) {
       this.buffer = null
-      this.cachedIdentity = ""
       this.listSession = null
       this.listStorage = null
       this.playlistSession = null
@@ -100,21 +99,18 @@ Page({
     if (this.pageHidden) return
     this.pageSession = session
     this.setData({ connected: !!session })
-    const freshList = Boolean(session && this.data.itemsReady && this.listSession === session &&
+    let freshList = Boolean(session && this.data.itemsReady && this.listSession === session &&
       isFreshStorage(this.listStorage, session.lastStatus))
     if (!this.data.kind && !freshList) {
-      let identity = session?.identity || ""
-      if (!identity) {
-        const saved = readStorage("lastFrame", null)
-        identity = saved && saved.identity ? saved.identity : ""
-      }
-      if (identity && (this.cachedIdentity !== identity || !this.data.items.length)) {
-        const cached = readWidgets(identity)
-        this.cachedIdentity = identity
-        if (cached && cached.items.length && (!session || sameStorage(cached, session.lastStatus))) {
-          this.setData({ items: cached.items, itemsReady: false })
-        } else this.setData({ items: [], itemsReady: false })
-      }
+      const identity = session ? session.identity : readStorage("lastFrame", null)?.identity
+      const cached = identity && readWidgets(identity)
+      const status = session?.lastStatus
+      const compatible = sameVolume(cached, session)
+      freshList = Boolean(compatible && status?.mounted && !this.data.diskBusy &&
+        isFreshStorage(cached, status))
+      this.listStorage = compatible ? { ...storageSnapshot(status), version: cached.version } : null
+      this.listSession = freshList ? session : null
+      this.setData({ items: compatible ? cached.items : [], itemsReady: freshList })
     }
     if (this.data.kind && this.data.kind !== "weather") {
       if (!this.editStorage?.identity && !this.data.editing && session) this.editStorage = storageSnapshot(session.lastStatus)
@@ -204,22 +200,43 @@ Page({
 
   goGallery() { wx.switchTab({ url: "/pages/gallery/index" }) },
 
-  /** 以卡上内容为准，换手机后也能恢复编辑。 */
-  async loadItems() {
+  /** 本机写入后，状态轮询可能尚未返回新版目录。强制重读改过的正文。 */
+  invalidateList(session, id) {
+    forgetWidgets(session.identity)
+    if (this.owner !== session) return
+    this.listTicket = (this.listTicket || 0) + 1
+    const items = id ? this.data.items.map(item =>
+      item.id === id ? { ...item, revision: "" } : item) : this.data.items
+    this.setData({ items, itemsReady: false, itemsLoading: false })
+  },
+
+  /** 读取期间换卡或版本变化时，只自动重试一次。 */
+  async loadItems(retry = true) {
     const session = this.pageSession
-    if (!session) return
+    if (!session || this.data.diskBusy || this.data.cardMissing) return
     const ticket = this.listTicket = (this.listTicket || 0) + 1
     const storage = storageSnapshot(session.lastStatus)
-    this.setData({ itemsLoading: true, itemsReady: false, error: "" })
+    const reuse = sameVolume(this.listStorage, session)
+    const previous = reuse ? this.data.items : []
+    this.setData({ itemsLoading: true, itemsReady: false, error: "", ...(!reuse ? { items: [] } : {}) })
     try {
       const current = () => session === this.pageSession && ticket === this.listTicket
-      const items = await readWidgetList(session, current)
+      const items = await readWidgetList(session, current, previous)
       if (!current() || !items) return
-      if (!sameStorage(storage, session.lastStatus)) throw new Error("存储已变化，请重新读取组件")
+      if (!sameStorage(storage, session.lastStatus)) {
+        if (this.data.diskBusy || this.data.cardMissing || this.data.kind) return
+        if (retry) return this.loadItems(false)
+        throw new Error("相框内容正在变化，请稍后重新读取组件")
+      }
       this.listSession = session
       this.listStorage = storage
-      this.cachedIdentity = session.identity || ""
-      saveWidgets(session, items)
+      // 天气设置暂时读取失败时，保留其余组件，下一次进入再核对。
+      if (items.some(item => item.kind === "weather" && !item.rule)) {
+        this.listSession = null
+        forgetWidgets(session.identity)
+      } else {
+        saveWidgets(session, items)
+      }
       this.setData({ items, itemsReady: true })
     } catch (error) {
       if (session === this.pageSession && ticket === this.listTicket) {
@@ -650,6 +667,7 @@ Page({
           progress: sent >= total ? "正在等待相框上屏…" : step.text,
         })
       }, signal)
+      this.invalidateList(session, id)
       if (!active()) return
       this.editRevision = result?.revision
       this.editStorage = { ...this.editStorage, version: result?.gallery_version }
@@ -680,8 +698,9 @@ Page({
         progress: "已更新相框，可在图库调整顺序与停留时间。",
       })
     } catch (error) {
-      if (!active()) return
       const persisted = Boolean(error && error.saved === true)
+      if (persisted) this.invalidateList(session, id)
+      if (!active()) return
       this.setData({
         editing: persisted ? id : previousEditing,
         uploadPercent: -1,
@@ -805,6 +824,7 @@ Page({
     this.setData({ playlistBusy: true, playlistError: "" })
     try {
       const playlist = await session.playlist(rule)
+      if (rule) this.invalidateList(session)
       if (session !== workspace.current() || ticket !== this.playlistTicket) return
       this.playlistSession = session
       this.playlistStorage = snap
@@ -1172,6 +1192,7 @@ Page({
       await checkWidgetTarget(session, this.editStorage, next.id, this.editRevision, true)
       if (session !== workspace.current() || ticket !== this.playlistTicket) return
       await session.playlist({ id: next.id, enabled: next.enabled, minutes: next.minutes })
+      this.invalidateList(session)
       if (session === workspace.current() && ticket === this.playlistTicket) {
         this.setData({ editingRule: { ...next, label: durationLabel(next.minutes) } })
       }
@@ -1226,6 +1247,7 @@ Page({
       } else {
         await session.remove("sd", id)
       }
+      this.invalidateList(session, id)
       if (session !== workspace.current() || ticket !== this.fontTicket || id !== this.data.editing) return
       wx.showToast({ title: "已从相框移除", icon: "none" })
       this.back()

@@ -208,6 +208,44 @@ async function testPreviewQuotaRecovery() {
   assert.equal(downloads, 2)
 }
 
+async function testVerifiedListOnReconnect() {
+  installRuntime()
+  const { saveGallery } = require("../miniprogram/frame/gallery-cache")
+  const { storageSnapshot } = require("../miniprogram/frame/widget-target")
+  const session = makeSession()
+  session.lastStatus = {
+    identity: session.identity, mounted: true, storage_generation: 0,
+    card_id: 42, usb_revision: 0, gallery_version: 8,
+  }
+  const data = {
+    pictures: [{ id: "a.bin", enabled: true, minutes: 5, daily_minute: 0, revision: "r1" }],
+    next: "a.bin", sd: "1 / 8 GB", sdMounted: true,
+  }
+  const snap = storageSnapshot(session.lastStatus)
+  saveGallery(session, data, snap)
+  const page = makePage(loadGalleryPage(session))
+  calls.length = 0
+  page.onShow()
+  assert.equal(page.data.busy, false)
+  assert.equal(page.data.snapshot, false)
+  assert.equal(page.data.pictures[0].rule.dailyTime, "00:00")
+  assert.equal(page.data.sd, data.sd)
+  assert.equal(page.data.next, data.next)
+  assert.deepEqual(calls, [])
+  page.onHide()
+
+  session.lastStatus.gallery_version += 1
+  saveGallery(session, { ...data, pictures: [] }, snap)
+  const stale = makePage(loadGalleryPage(session))
+  stale.showSession(session, true)
+  assert.equal(stale.data.snapshot, true)
+  assert.equal(stale.data.pictures.length, 1)
+  assert.equal(stale.data.next, "")
+  session.lastStatus.card_id += 1
+  stale.showSession(session, true)
+  assert.equal(stale.data.pictures.length, 0)
+}
+
 async function testOfflineSnapshot() {
   installRuntime()
   const session = makeSession()
@@ -232,6 +270,7 @@ async function testOfflineSnapshot() {
 }
 
 Promise.resolve()
+  .then(testVerifiedListOnReconnect)
   .then(testOfflineSnapshot)
   .then(testReloadReadsTheListAgain)
   .then(testReloadKeepsUnchangedThumbnails)
