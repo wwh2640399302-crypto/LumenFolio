@@ -50,9 +50,9 @@ function initialData() {
     playlist: null, playlistBusy: false, playlistError: "", weatherBusy: false,
     weatherError: "", weatherLabel: "", editingPlace: false, locating: false,
     cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1, searchingCity: false,
-    locatedPlace: "", weatherPlaceLabel: "",
+    weatherPlaceLabel: "",
     weatherPreview: "", weatherPreviewLoading: false, weatherPreviewError: "",
-    weatherNotice: "", weatherReady: false, weatherVisible: false,
+    weatherReady: false, weatherVisible: false,
   }
 }
 
@@ -263,7 +263,6 @@ Page({
       cityResults: [],
       selectedPlace: null,
       selectedIndex: -1,
-      locatedPlace: "",
       weatherPlaceLabel: "",
     })
     if (!(this.data.itemsReady && this.listSession === this.pageSession &&
@@ -309,7 +308,7 @@ Page({
       date, dateRelation: kind === "countdown" ? describeDate(date) : "",
       editingPlace: false, locating: false, searchingCity: false,
       cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1,
-      locatedPlace: "", weatherPlaceLabel: "",
+      weatherPlaceLabel: "",
       weatherReady: Boolean(item && item.location_configured &&
         location.isValidCoordinate(item.latitude, item.longitude)),
     }, () => {
@@ -709,7 +708,7 @@ Page({
     const ticket = this.locationTicket = (this.locationTicket || 0) + 1
     this.citySearchTicket = (this.citySearchTicket || 0) + 1
     this.setData({
-      weatherError: "", weatherNotice: "", locatedPlace: "", locating: true,
+      weatherError: "", locating: true,
       cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1, searchingCity: false,
     })
     const current = () => session === this.pageSession && workspace.current() === session &&
@@ -727,7 +726,7 @@ Page({
           longitude: result.longitude,
           label: placeText,
         }
-        this.setData({ locatedPlace: placeText })
+        this.setData({ locating: false })
         return candidate
       })
       .then((candidate) => {
@@ -736,7 +735,7 @@ Page({
         return new Promise((resolve) => {
           wx.showModal({
             title: "确认天气位置",
-            content: `${label}\n确认后将写入相框`,
+            content: `在相框上显示「${label}」的天气吗？`,
             confirmText: "保存位置",
             cancelText: "重新选择",
             success: ({ confirm }) => {
@@ -753,8 +752,7 @@ Page({
                   selectedPlace: null,
                   selectedIndex: -1,
                   searchingCity: false,
-                  locatedPlace: "",
-                  weatherError: "已取消保存，请搜索并选择城市后保存位置。",
+                  weatherError: "",
                 })
                 resolve()
                 return
@@ -777,14 +775,13 @@ Page({
       .catch((error) => {
         if (!current()) return
         this.citySearchTicket = (this.citySearchTicket || 0) + 1
-      this.setData({
+        this.setData({
           editingPlace: true,
           cityQuery: "",
           cityResults: [],
           selectedPlace: null,
           selectedIndex: -1,
           searchingCity: false,
-          locatedPlace: "",
           weatherError: userMessage(
             error,
             "未能获取当前位置，请允许定位后重试；也可以直接输入城市名称。",
@@ -821,7 +818,7 @@ Page({
         weatherLabel: playlist.weather ? durationLabel(playlist.weather.minutes) : "",
         editingPlace: false, searchingCity: false,
         cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1,
-        locatedPlace: "", weatherPlaceLabel,
+        weatherPlaceLabel,
         weatherReady,
         weatherVisible,
       })
@@ -965,7 +962,7 @@ Page({
       this.citySearchTicket = (this.citySearchTicket || 0) + 1
       this.setData({
         editingPlace: false, cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1,
-        locating: false, searchingCity: false, locatedPlace: "", weatherError: "",
+        locating: false, searchingCity: false, weatherError: "",
       })
       return
     }
@@ -977,7 +974,6 @@ Page({
       selectedPlace: null,
       selectedIndex: -1,
       searchingCity: false,
-      locatedPlace: "",
       weatherError: "",
     })
   },
@@ -1009,7 +1005,7 @@ Page({
     const ticket = this.citySearchTicket = (this.citySearchTicket || 0) + 1
     this.setData({
       searchingCity: true, weatherError: "", cityResults: [],
-      selectedPlace: null, selectedIndex: -1, locatedPlace: "",
+      selectedPlace: null, selectedIndex: -1,
     })
     return session.searchWeatherCity(query)
       .then((places) => {
@@ -1045,7 +1041,6 @@ Page({
     this.setData({
       selectedIndex: index,
       selectedPlace: place,
-      locatedPlace: place.label || "",
       weatherError: "",
     })
   },

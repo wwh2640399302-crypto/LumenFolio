@@ -73,8 +73,7 @@
   gap: 16rpx;
   width: 100%;
 }
-.city-search-row .city-search-input,
-.city-search-row .city-search-btn {
+.city-search-row .city-search-input {
   flex: 1 1 0;
   width: 0;
   min-width: 0;
@@ -85,12 +84,19 @@
   padding: 0 30rpx;
   font-size: 28rpx;
 }
-.city-search-btn {
+.city-search-row .city-search-btn {
+  flex: 0 0 164rpx;
+  width: 164rpx;
+  height: 96rpx;
+  margin: 0;
   padding: 0 16rpx;
   border-radius: 999rpx;
   font-size: 28rpx;
   line-height: 88rpx;
 }
+.city-progress { gap: 20rpx; }
+.city-progress .loading-text { flex: none; }
+.city-progress .loading-bar-shell { flex: 1; min-width: 0; }
 .place-location-btn {
   width: 100%;
 }

@@ -87,18 +87,14 @@
         <view class="lock-reason" wx:if="{{diskBusy || playlistBusy || busy}}">
           {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : playlistBusy ? '正在同步天气设置' : '相框正在执行其他任务'}}
         </view>
-        <view class="notice-banner" wx:if="{{locatedPlace}}">已选地点：{{locatedPlace}}</view>
         <view class="field-group">
           <view class="field-label">城市名称</view>
           <view class="row city-search-row">
-            <input class="field capsule-field city-search-input" placeholder-class="field-placeholder" placeholder="输入城市" maxlength="24" value="{{cityQuery}}" bindinput="changeCityQuery" bindconfirm="searchCity" confirm-type="search" disabled="{{playlistBusy || busy || locating}}" />
-            <button class="quiet city-search-btn" bindtap="searchCity" disabled="{{playlistBusy || busy || locating || searchingCity || !cityQuery}}">{{searchingCity ? '查询中…' : '查询'}}</button>
+            <input class="field capsule-field city-search-input" placeholder-class="field-placeholder" placeholder="输入城市或区县" maxlength="24" value="{{cityQuery}}" bindinput="changeCityQuery" bindconfirm="searchCity" confirm-type="search" disabled="{{playlistBusy || busy || locating}}" />
+            <button class="quiet city-search-btn" bindtap="searchCity" disabled="{{playlistBusy || busy || locating || searchingCity || !cityQuery}}">查询</button>
           </view>
         </view>
-        <view class="loading-bar-shell" wx:if="{{locating || searchingCity}}"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
-        <view class="lock-reason" wx:if="{{!cityQuery && !searchingCity}}">第一步：输入城市名称并点击查询</view>
         <view class="city-results" wx:if="{{cityResults.length}}">
-          <view class="muted">请选择匹配的城市</view>
           <view wx:for="{{cityResults}}" wx:key="key" class="field capsule-field row-between city-result {{selectedIndex == index ? 'selected' : ''}}" data-index="{{index}}" bindtap="chooseCity">
             <view class="city-result-text">
               <view class="capsule-value">{{item.label}}</view>
@@ -106,12 +102,18 @@
             <view class="city-result-check" wx:if="{{selectedIndex == index}}">已选</view>
           </view>
         </view>
-        <button class="quiet place-location-btn" bindtap="detectLocation" disabled="{{playlistBusy || busy || locating || searchingCity}}">{{locating ? '正在重新定位…' : (weatherReady ? '重新获取位置' : '获取当前位置')}}</button>
+        <button class="quiet place-location-btn" bindtap="detectLocation" disabled="{{playlistBusy || busy || locating || searchingCity}}">{{weatherReady ? '重新获取位置' : '获取当前位置'}}</button>
+        <view class="row city-progress" wx:if="{{locating || searchingCity}}">
+          <text class="loading-text">{{locating ? '正在定位' : '正在查询城市'}}</text>
+          <view class="loading-bar-shell section-loading"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
+        </view>
+        <view class="lock-reason" wx:elif="{{!selectedPlace && !weatherError && !playlistBusy && !busy && !diskBusy}}">
+          {{cityResults.length ? '请选择要显示天气的城市' : cityQuery ? '点「查询」查找城市' : '搜索城市或使用当前位置'}}
+        </view>
         <view class="place-actions">
           <button class="quiet" bindtap="editPlace" disabled="{{playlistBusy || busy}}">取消</button>
           <button class="primary" bindtap="savePlace" disabled="{{diskBusy || playlistBusy || busy || !selectedPlace}}">保存位置</button>
         </view>
-        <view class="lock-reason" wx:if="{{cityQuery && !selectedPlace}}">第二步：点选上方匹配的城市后再保存</view>
       </block>
       <view wx:if="{{weatherError}}" class="error-banner">{{weatherError}}</view>
       <view class="weather-preview-box" wx:if="{{weatherVisible}}">

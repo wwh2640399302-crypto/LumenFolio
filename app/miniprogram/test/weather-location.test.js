@@ -202,7 +202,8 @@ async function testFuzzyLocationShowsChineseCityBeforeSaving() {
   assert.match(runtime.modalOptions.content, /上海市 · 黄浦区/)
   assert.ok(!runtime.modalOptions.content.includes("31.23"))
   assert.equal(weatherPostCalls(session).length, 0)
-  assert.equal(page.data.locating, true)
+  assert.equal(page.data.locating, false)
+  assert.equal(runtime.modalOptions.content, "在相框上显示「上海市 · 黄浦区」的天气吗？")
   runtime.modalSuccess({ confirm: true })
   await pending
   assert.equal(weatherPostCalls(session).length, 1)
@@ -232,7 +233,7 @@ async function testCancelFuzzyConfirmationEntersCitySearchWithoutSaving() {
   assert.equal(page.data.cityQuery, "上海市")
   assert.deepEqual(page.data.cityResults, [])
   assert.equal(page.data.selectedPlace, null)
-  assert.match(page.data.weatherError, /搜索并选择城市/)
+  assert.equal(page.data.weatherError, "")
 }
 
 async function testLookupFailureEntersCitySearchWithoutCoordinates() {
@@ -289,7 +290,7 @@ async function testCitySearchAndSelectionOnlySaveAfterConfirmation() {
   page.chooseCity({ currentTarget: { dataset: { index: 1 } } })
   assert.equal(page.data.selectedIndex, 1)
   assert.equal(page.data.selectedPlace.name, "吴中区")
-  assert.equal(page.data.locatedPlace, "江苏省 · 苏州市 · 吴中区")
+  assert.equal(page.data.selectedPlace.label, "江苏省 · 苏州市 · 吴中区")
   assert.equal(weatherPostCalls(session).length, 0)
 
   await page.savePlace()
@@ -719,7 +720,9 @@ async function testWeatherLocationWxmlUsesCitySearchNotCoordinateInputs() {
   )
   assert.match(activeWxml, /class="field capsule-field city-search-input"/)
   assert.match(activeWxml, /class="place-actions"/)
-  assert.match(wxss, /\.city-search-row \.city-search-input,\s*\.city-search-row \.city-search-btn\s*\{[^}]*flex: 1 1 0;[^}]*width: 0;/s)
+  assert.match(wxss, /\.city-search-row \.city-search-input\s*\{[^}]*flex: 1 1 0;/s)
+  assert.doesNotMatch(activeWxml, /第一步|第二步/)
+  assert.match(activeWxml, /class="row city-progress" wx:if="{{locating \|\| searchingCity}}"/)
   assert.match(wxss, /\.place-actions > button\s*\{[^}]*flex: 1 1 0;[^}]*width: 0;/s)
   assert.match(wxss, /\.weather-place-value\s*\{[^}]*flex: 1 1 0;[^}]*min-width: 0;/s)
   assert.match(wxss, /\.weather-place-edit\s*\{[^}]*flex-shrink: 0;[^}]*white-space: nowrap;/s)
