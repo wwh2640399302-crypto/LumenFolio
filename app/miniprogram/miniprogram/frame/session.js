@@ -74,7 +74,7 @@ class FrameSession {
     this.lanAddress = link.kind === "wifi" ? link.host : ""
     this.closed = false
     if (this.link && typeof this.link === "object") {
-      this.link.pauseKeepalive = () => this.borrowingWifi > 0 || Boolean(this.upgrading)
+      this.link.pauseKeepalive = () => this.background || this.borrowingWifi > 0 || Boolean(this.upgrading)
       this.link.onStatusHint = () => {
         if (!this.closed && this.onStatusHint) this.onStatusHint()
       }
@@ -362,6 +362,7 @@ class FrameSession {
     const expected = this.identity || this.expectedIdentity || this.link.lanIdentity
     if (expected && reported !== expected) throw identityError()
     this.identity = reported
+    if (this.link.kind === "bluetooth") this.link.canPing = status.ble_ping === true
     this.reportRequestOutcome(true)
     const recorded = this.recordStatus({ ...status, summary: formatStatus(status), identity: reported })
     if (this.link.kind === "bluetooth" && !this.closed) rememberKey(reported, response)
@@ -955,6 +956,12 @@ class FrameSession {
         throw error
       }
     })
+  }
+
+  /** 仅手动复制诊断时读取相框 RTC 中的电池历史。 */
+  async batteryHistory() {
+    const response = await this.requestWithOutcome("GET", "/power/history", { timeout: 8000 })
+    return response.status === 200 ? json(response.body) : null
   }
 
   async widget(id) {

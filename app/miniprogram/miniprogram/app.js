@@ -26,6 +26,9 @@ App({
       fail: () => {},
     })
   },
+  onHide() {
+    connector.onAppHide()
+  },
   onShow() {
     connector.start()
     connector.onAppShow()

@@ -30,6 +30,7 @@ async function testSessionStatusSync() {
         body: Buffer.from(JSON.stringify({
           id: "aa:bb:cc:dd:ee:00",
           battery_percent: battery,
+          ble_ping: true,
           charge: "charging",
           temperature_c: 25.4,
           humidity_pct: 48,
@@ -48,6 +49,7 @@ async function testSessionStatusSync() {
 
   const [first, second] = await Promise.all([bleSession.liveStatus(), bleSession.liveStatus()])
   assert.equal(bleRequests.length, 1)
+  assert.equal(bleSession.link.canPing, true)
   assert.equal(first.battery_percent, 78)
   assert.equal(second.battery_percent, 78)
   assert.equal(bleSession.lastStatus.battery_percent, 78)

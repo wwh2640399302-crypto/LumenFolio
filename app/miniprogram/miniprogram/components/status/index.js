@@ -23,7 +23,10 @@ Component({
       this.visible = true
       if (!this.unsubscribe) {
         this.unsubscribe = workspace.subscribe(() => {
-          if (this.visible) this.syncFromSession()
+          if (!this.visible) return
+          const changed = this.observed !== workspace.current()
+          this.syncFromSession()
+          if (changed) this.start()
         })
       }
       if (!this.unsubscribeConn) {
@@ -72,8 +75,13 @@ Component({
   methods: {
     pollIntervalMs() {
       const session = workspace.current()
-      if (session?.lastStatus?.display_state === "busy" || session?.lastStatus?.weather_busy) return 3000
-      if (session?.link?.statusNotify) return 45000
+      const busy = session?.lastStatus?.display_state === "busy" || session?.lastStatus?.weather_busy
+      if (session?.link?.statusNotify) {
+        // 刷屏结束有独立通知，电池供电时只需低频复核，倒计时由页面本地更新。
+        if (session.lastStatus?.charge === "idle") return busy ? 10000 : 180000
+        return busy ? 3000 : 45000
+      }
+      if (busy) return 3000
       return session && session.activeKind() === "bluetooth" ? 10000 : 5000
     },
 
@@ -117,6 +125,8 @@ Component({
 
     detachHints() {
       clearTimeout(this.hintTimer)
+      this.hintTimer = null
+      this.pendingHint = false
       if (this.observed && this.observed.onStatusHint === this.hint) this.observed.onStatusHint = null
       this.observed = null
     },
@@ -172,6 +182,7 @@ Component({
         if (session) {
           this.observed = session
           this.hint = () => {
+            if (session.background) return
             if (this.hintTimer) return
             this.hintTimer = setTimeout(() => {
               this.hintTimer = null
@@ -274,7 +285,7 @@ Component({
         this.syncFromSession()
         return
       }
-      if (session.upgrading) return
+      if (session.upgrading || session.background) return
       // 蓝牙通道繁忙或正在切换局域网时跳过定时轮询，避免争抢 GATT 串行队列和射频时隙。
       const queueBusy = Boolean(session.link && session.link.queue && session.link.queue.pending > 0)
       if (!manual && (session.prewarming || session.preparing || session.previewBusy > 0 ||

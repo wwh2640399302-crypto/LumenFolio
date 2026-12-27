@@ -21,6 +21,7 @@ const DATA = 2
 const CLOSE = 3
 const BURST_DATA = 4
 const BURST_COMMIT = 5
+const PING = 6
 const BURST_WINDOW = 8
 const BURST_CAP = 16384
 const WAIT = 0
@@ -344,6 +345,7 @@ class FrameLink {
     this.readId = ""
     this.maxWrite = 20
     this.canBurst = false
+    this.canPing = false
     this.connected = kind === "wifi"
     this.queue = new Mutex()
     /** 已到达但还没被读取消费的特征值，保持到达顺序。 */
@@ -368,6 +370,7 @@ class FrameLink {
   markDisconnected(generation) {
     if (generation !== undefined && generation !== this.connectionGeneration) return false
     this.connectionGeneration += 1
+    this.canPing = false
     // 立即唤醒挂起的读操作，避免断连后仍等到超时上限。
     this.stopReader(disconnectError("蓝牙连接已断开"))
     // 删除失效的共享会话后再通知页面，避免重连取到同一个失效编号。
@@ -463,7 +466,12 @@ class FrameLink {
     if (typeof this.pauseKeepalive === "function" && this.pauseKeepalive()) return false
     if (now - this.lastBluetoothActivityAt < BLE_KEEPALIVE_IDLE_MS) return false
     this.lastBluetoothActivityAt = now
-    this.keepalivePending = this.request("GET", "/ota/status", { timeout: 8000 })
+    // 新固件明确声明支持后才走单字节保活，与业务包共用 GATT 队列。
+    this.keepalivePending = this.canPing
+      ? this.queue.run(() => {
+        if (this.connected && !this.closed && !this.pauseKeepalive?.()) return this.write([PING])
+      })
+      : this.request("GET", "/ota/status", { timeout: 8000 })
     try {
       await this.keepalivePending
       return true

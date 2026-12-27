@@ -369,6 +369,9 @@ Page({
     }
     const bleMac = bluetoothMacFromIdentity(session?.identity || status.id)
     const lanIp = currentLanIp(session, this.data.wifi)
+    const capacity = status.battery_capacity_mah
+    const remaining = capacity > 0 && Number.isFinite(status.battery_percent)
+      ? Math.round(capacity * status.battery_percent / 100) : null
     const deviceInfo = [
       ["固件版本", status.version || "未知"],
       ["屏幕", "1200 × 1600 · 六色电子纸"],
@@ -377,6 +380,7 @@ Page({
       ...(lanIp ? [["IP 地址", lanIp]] : []),
       ["相框时间", status.rtc ? new Date(status.rtc * 1000).toLocaleString() : "等待校时"],
       ["供电", status.charge === "charging" ? "充电中" : status.charge === "full" ? "已充满" : "电池供电"],
+      ...(remaining != null ? [["电量估算", "约 " + remaining + " / " + capacity + " mAh"]] : []),
       ["存储", this.data.diskBusy ? "电脑占用" : status.mounted === false ? "未挂载" : status.mounted ? "已挂载" : "未知"],
     ]
     this.setData({ deviceInfo })
@@ -439,18 +443,37 @@ Page({
     }
   },
 
-  copyDiagnostics() {
+  async copyDiagnostics() {
     const session = workspace.current()
     const status = session?.lastStatus
-    if (!status) return
+    if (!status || this.copyingHistory) return
     // 复制白名单诊断信息（含用户要求的蓝牙 MAC 与 IP），不带出照片名和凭据。
     const keys = ["version", "reset_reason", "display_state", "display_result", "power_mode",
-      "battery_mv", "battery_percent", "charge", "mounted", "storage_generation", "usb_state", "usb_error", "last_error"]
+      "battery_mv", "battery_percent", "charge", "battery_capacity_mah", "standby_mode",
+      "uptime_s", "light_sleep_s", "mounted", "storage_generation", "usb_state", "usb_error", "last_error"]
     const lines = keys.filter(key => status[key] != null).map(key => key + "=" + status[key])
     const bleMac = bluetoothMacFromIdentity(session?.identity || status.id)
     const lanIp = currentLanIp(session, this.data.wifi)
     if (bleMac) lines.push("ble_mac=" + bleMac)
     if (lanIp) lines.push("ip=" + lanIp)
+    if (status.battery_capacity_mah && session.batteryHistory && !session.upgrading) {
+      this.copyingHistory = true
+      try {
+        const history = await session.batteryHistory().catch(() => null)
+        if (this.pageHidden || workspace.current() !== session) return
+        if (Array.isArray(history?.samples)) {
+          if (Number.isInteger(history.estimated_ma10) && history.discharge_s > 0) {
+            lines.push("estimated_avg_ma=" + history.estimated_ma10 / 10, "discharge_s=" + history.discharge_s)
+          }
+          lines.push("age_s,mV,percent,plugged")
+          for (const row of history.samples) {
+            if (Array.isArray(row) && row.length === 4 && row.every(Number.isInteger)) lines.push(row.join(","))
+          }
+        }
+      } finally {
+        this.copyingHistory = false
+      }
+    }
     wx.setClipboardData({ data: ["LumenFolio", ...lines].join("\n") })
   },
 

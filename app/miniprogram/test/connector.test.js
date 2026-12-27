@@ -276,3 +276,33 @@ test("classifyConnectionError 准确区分常见连接失败原因", () => {
   assert.equal(classifyConnectionError(new Error("Could not pair")).code, "bt_stale_pair")
   assert.equal(classifyConnectionError(new Error("设备不匹配")).code, "mismatch")
 })
+
+test("进入后台暂停心跳和自动重连，回到前台重新同步电量", async () => {
+  const { FrameSession } = require("../miniprogram/frame/session")
+  const ws = makeWorkspace()
+  const clock = makeFakeClock()
+  const conn = createConnector({
+    workspace: ws,
+    getSavedFrame: () => ({ identity: "A", deviceId: "B" }),
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    now: clock.now,
+    isDevtools: () => true,
+  })
+  const session = new FrameSession({ kind: "bluetooth", connected: true, close() {} })
+  let hints = 0
+  session.onStatusHint = () => { hints++ }
+  conn.start()
+  ws.open(session)
+  conn.onAppHide()
+  assert.equal(session.link.pauseKeepalive(), true)
+  conn.onAppShow()
+  assert.equal(session.link.pauseKeepalive(), false)
+  assert.equal(hints, 1)
+  conn.onAppHide()
+  ws.close()
+  conn.handleAdapterState(false)
+  conn.handleAdapterState(true)
+  assert.deepEqual(clock.pendingDelays(), [])
+  conn.stop()
+})

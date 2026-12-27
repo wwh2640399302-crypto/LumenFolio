@@ -275,3 +275,59 @@ test("gallery/widgets/firmware: 代次未变时切回页面跳过重复刷新和
   assert.equal(fPlaylistCalls, 1)
   assert.equal(fWifiCalls, 0)
 })
+
+test("蓝牙订阅下延长电池轮询，后台不发请求", async () => {
+  const session = {
+    link: { statusNotify: true }, lastStatus: { charge: "idle" },
+    activeKind: () => "bluetooth",
+    liveStatus: () => assert.fail("background polling"),
+  }
+  const def = loadComponent("components/status/index.js", {
+    [path.join(ROOT, "frame/workspace.js")]: { current: () => session },
+  })
+  const page = { ...def.methods, visible: true }
+  assert.equal(page.pollIntervalMs(), 180000)
+  session.lastStatus.display_state = "busy"
+  assert.equal(page.pollIntervalMs(), 10000)
+  session.lastStatus.charge = "charging"
+  assert.equal(page.pollIntervalMs(), 3000)
+  session.lastStatus = { charge: "charging" }
+  assert.equal(page.pollIntervalMs(), 45000)
+  session.link.statusNotify = false
+  assert.equal(page.pollIntervalMs(), 10000)
+  session.background = true
+  await page.refresh()
+})
+
+test("设备信息按相框额定容量换算余量，复制诊断才读取历史，兼容旧固件", async t => {
+  const previous = global.wx
+  t.after(() => { global.wx = previous })
+  let copied = ""
+  global.wx = { setClipboardData: ({ data }) => { copied = data } }
+  let calls = 0
+  const session = {
+    link: { kind: "bluetooth" },
+    lastStatus: { battery_percent: 34, battery_mv: 3670, charge: "idle" },
+    async batteryHistory() {
+      calls++
+      return { estimated_ma10: 165, discharge_s: 172800, samples: [[0, 3670, 34, 0], ["private"]] }
+    },
+  }
+  const page = loadPage("pages/firmware/index.js", {
+    [path.join(ROOT, "frame/workspace.js")]: { current: () => session },
+  })
+  page.setData = patch => Object.assign(page.data, patch)
+  await page.copyDiagnostics()
+  assert.equal(calls, 0)
+  for (const [capacity, expected] of [[1200, 408], [6000, 2040]]) {
+    session.lastStatus.battery_capacity_mah = capacity
+    page.renderDeviceInfo(session, session.lastStatus)
+    assert.ok(page.data.deviceInfo.some(row => row[1] === "约 " + expected + " / " + capacity + " mAh"))
+  }
+  assert.equal(calls, 0)
+  await page.copyDiagnostics()
+  assert.equal(calls, 1)
+  assert.match(copied, /estimated_avg_ma=16.5/)
+  assert.match(copied, /0,3670,34,0/)
+  assert.doesNotMatch(copied, /private/)
+})

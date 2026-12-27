@@ -82,8 +82,22 @@ async function testNativeConnectLifecycleAndGeneration() {
   assert.equal(await link.keepAliveTick(Date.now()), true)
   assert.equal(keepaliveRequests, 1)
 
+  link.canPing = true
+  const writes = []
+  link.write = async bytes => {
+    assert.equal(link.queue.pending, 1)
+    writes.push(bytes)
+  }
+  link.lastBluetoothActivityAt = Date.now() - 9000
+  link.pauseKeepalive = () => true
+  assert.equal(await link.keepAliveTick(), false)
+  link.pauseKeepalive = () => false
+  assert.equal(await link.keepAliveTick(), true)
+  assert.deepEqual(writes, [[6]])
+  assert.equal(keepaliveRequests, 1)
   const oldListener = env.stateListeners[0]
   link.markDisconnected()
+  assert.equal(link.canPing, false)
   assert.equal(link.connected, false)
   assert.equal(env.stateListeners.length, 0)
   assert.equal(env.mtuListeners.length, 0)

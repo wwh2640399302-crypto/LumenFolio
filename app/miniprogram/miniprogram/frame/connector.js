@@ -126,6 +126,7 @@ function createConnector(deps = {}) {
   const appShowThrottleMs = deps.appShowThrottleMs ?? APP_SHOW_THROTTLE_MS
 
   const listeners = new Set()
+  let background = false
   let started = false
   let epoch = 0
   let inflight = null
@@ -185,6 +186,7 @@ function createConnector(deps = {}) {
       connecting: Boolean(inflight) && !upgrading,
       upgrading,
       btAvailable,
+      background,
       manualOffline,
       hasHistory,
       failures,
@@ -257,6 +259,7 @@ function createConnector(deps = {}) {
 
   function onSessionChanged(session) {
     if (session) {
+      session.background = background
       manualOffline = false
       failures = 0
       wifiFailures = 0
@@ -275,7 +278,7 @@ function createConnector(deps = {}) {
 
   function scheduleAutoRetry(reason = "backoff") {
     clearRetryTimer()
-    if (manualOffline || !btAvailable || ws.current() || inflight || !getSaved()) return
+    if (background || manualOffline || !btAvailable || ws.current() || inflight || !getSaved()) return
     if (failures >= backoffTable.length) {
       if (!lastErrorMessage) {
         setError("frame_sleep", "未联系到相框，请短按相框按键唤醒后点按状态重试")
@@ -286,7 +289,7 @@ function createConnector(deps = {}) {
     const waitMs = backoffTable[Math.min(failures, backoffTable.length - 1)]
     retryTimer = schedule(() => {
       retryTimer = null
-      if (manualOffline || !btAvailable || ws.current() || inflight || !getSaved()) return
+      if (background || manualOffline || !btAvailable || ws.current() || inflight || !getSaved()) return
       reconnect(reason)
     }, waitMs)
   }
@@ -589,7 +592,7 @@ function createConnector(deps = {}) {
     }
     // 蓝牙重新打开：防抖 800ms 后自动单次恢复或升级回 BLE。
     emit()
-    if (manualOffline || !getSaved()) return
+    if (background || manualOffline || !getSaved()) return
     btTimer = schedule(() => {
       btTimer = null
       if (!btAvailable || manualOffline) return
@@ -603,7 +606,27 @@ function createConnector(deps = {}) {
     }, btDebounceMs)
   }
 
+  /** 隐藏后停掉自动重试与保活，正在传输的请求由原会话收尾。 */
+  function onAppHide() {
+    background = true
+    clearRetryTimer()
+    clearBtTimer()
+    const session = ws.current()
+    if (session) session.background = true
+    emit()
+  }
+
   function onAppShow() {
+    if (background) {
+      background = false
+      const session = ws.current()
+      if (session) {
+        session.background = false
+        // 从后台返回时刷新可见页，避免继续展示挂起前的电量和刷新状态。
+        if (!session.upgrading && session.onStatusHint) session.onStatusHint()
+      }
+      emit()
+    }
     if (!btAvailable && typeof wx !== "undefined" && !isDev() && typeof wx.getBluetoothAdapterState === "function") {
       wx.getBluetoothAdapterState({
         success: (res) => {
@@ -678,6 +701,7 @@ function createConnector(deps = {}) {
     noteRequestFailure,
     handleAdapterState,
     onAppShow,
+    onAppHide,
     onSessionChanged,
     classifyConnectionError,
     isNetworkOrTimeoutError,
