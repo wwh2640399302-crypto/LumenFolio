@@ -53,6 +53,12 @@ constexpr uint8_t effective_mode(uint8_t configured, Level level)
     return configured;
 }
 
+/** @brief 已连接的空闲链路可随控制器自动浅睡，持续档保留常醒语义。 */
+constexpr bool allow_idle_sleep(uint8_t mode, bool keep_ble, bool connected)
+{
+    return mode != 2 && (keep_ble || connected);
+}
+
 /** @brief 配对窗口与外部供电保持快速可发现，电池后台白名单广播按电量调整。单位为 0.625 ms。 */
 constexpr uint16_t interval(uint8_t configured, Level level, bool pairing, bool powered = false)
 {

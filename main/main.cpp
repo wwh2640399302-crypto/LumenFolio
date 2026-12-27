@@ -22,6 +22,8 @@
 #include "board_pins.h"
 #include "board_power.h"
 #include "power_policy.h"
+#include "battery_history.h"
+#include "http_util.h"
 #include "environment_filter.h"
 #include "esp_rtc_time.h"
 #include "board_sd.h"
@@ -200,6 +202,48 @@ bool s_factory_reset_wifi_active = false;
 std::mutex s_sensor_mutex;
 // 热惯性跨深睡保留，平滑器只在本次启动有效。两者由 s_sensor_mutex 串行保护。
 RTC_DATA_ATTR lumenfolio::environment::ThermalState s_thermal;
+RTC_DATA_ATTR power::DischargeFilter s_discharge;
+RTC_DATA_ATTR power::BatteryHistory s_battery_history;
+std::mutex s_history_mutex;
+
+/** @brief 只在采样任务或启动阶段调用。排除高负载放电读数，低电保护直接使用原始值。 */
+uint8_t record_battery(const board_power_sample_t &sample, bool valid)
+{
+    const bool plugged = sample.charge != BOARD_CHARGE_IDLE;
+    const uint64_t now = esp_rtc_get_time_us();
+    uint8_t shown = sample.percent;
+    if (plugged) {
+        s_discharge = {};
+    } else if (!valid) {
+        return shown;
+    } else {
+        const int filtered = s_discharge.update(sample.millivolts, now);
+        if (shown <= 20) s_discharge = {};
+        else shown = std::max<uint8_t>(21, board_power_percent(filtered));
+    }
+    std::lock_guard lock(s_history_mutex);
+    s_battery_history.record({static_cast<uint32_t>(now / 1000000),
+                              static_cast<uint16_t>(sample.millivolts), shown, plugged});
+    return shown;
+}
+
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+// PM 回调在双核空闲临界区执行，只累计整秒，读取端使用无锁 32 位快照。
+std::atomic<uint32_t> s_light_sleep_s{0};
+bool s_measure_sleep = false;
+
+esp_err_t IRAM_ATTR record_light_sleep(int64_t duration_us, void *)
+{
+    static uint32_t remainder_us = 0;
+    if (duration_us >= 1000) {
+        // 守护任务最多每 5 秒复查一次，保留不足 1 秒的尾数。
+        const auto us = static_cast<uint32_t>(duration_us) + remainder_us;
+        remainder_us = us % 1000000;
+        if (us >= 1000000) s_light_sleep_s.fetch_add(us / 1000000, std::memory_order_relaxed);
+    }
+    return ESP_OK;
+}
+#endif
 lumenfolio::environment::Filter s_environment;
 TaskHandle_t s_env_task = nullptr;
 TaskHandle_t s_power_task = nullptr;
@@ -499,7 +543,14 @@ esp_err_t init_auto_sleep()
         config.min_freq_mhz = 40;
         config.light_sleep_enable = true;
         err = esp_pm_configure(&config);
-        if (err == ESP_OK) return ESP_OK;
+        if (err == ESP_OK) {
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+            esp_pm_sleep_cbs_register_config_t callbacks = {};
+            callbacks.exit_cb = record_light_sleep;
+            s_measure_sleep = esp_pm_light_sleep_register_cbs(&callbacks) == ESP_OK;
+#endif
+            return ESP_OK;
+        }
         esp_pm_lock_release(s_awake_lock);
     }
     esp_pm_lock_delete(s_awake_lock);
@@ -609,7 +660,9 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet, power_e
 
 void publish_power(const board_power_sample_t &sample, bool valid, power_effects &fx)
 {
-    deviceStatusSetPower(sample);
+    auto shown = sample;
+    shown.percent = record_battery(sample, valid);
+    deviceStatusSetPower(shown);
 
     // 插着电就一直显示电量色；电量变化超过 5% 才重播一次，避免周期采样频闪。
     const bool plugged = sample.charge == BOARD_CHARGE_CHARGING ||
@@ -653,8 +706,8 @@ void publish_power(const board_power_sample_t &sample, bool valid, power_effects
     s_last_charge = sample.charge;
     fx.wake_guard = changed || level_changed || level == power::Level::shutdown;
 
-    ESP_LOGI(kTag, "电池 %d mV（%u%%），%s", sample.millivolts,
-             static_cast<unsigned>(sample.percent), charge_name(sample.charge));
+    ESP_LOGI(kTag, "电池 %d mV，显示 %u%%，策略 %u%%，%s", sample.millivolts,
+             unsigned(shown.percent), unsigned(sample.percent), charge_name(sample.charge));
 }
 
 esp_err_t sample_power_sync(bool force = false)
@@ -1111,15 +1164,17 @@ void power_guard_task(void *)
         }
         const uint8_t standby_mode = power::effective_mode(board_wifi_standby_mode(), level);
         const bool keep_ble = board_ble_has_bonds() && standby_mode != 0;
+        // 间歇档也需检查僵尸连接。关闭随时蓝牙时，空闲连接仍可浅睡，断开后再按原策略深睡。
+        const bool connected = !powered && !busy && board_ble_connected();
 #if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
         // 波形期只释放满频锁，另持禁浅睡锁，避免自动浅睡改变面板控制脚。
         const bool can_slow = awake && !powered && !s_sleep_hold && !board_wifi_active() &&
                               !board_ble_needs_full_speed() && !ota_busy &&
                               s_frame_transfer_count.load() == 0;
-        const bool standby = can_slow && !busy && keep_ble && standby_mode == 1 &&
-                             !board_keys_interacting();
+        const bool standby = can_slow && !busy && !board_keys_interacting() &&
+                             power::allow_idle_sleep(standby_mode, keep_ble, connected);
         // 满频锁刚释放时仍保留直接重刷的手感，持续闲置才采用唤醒首击。
-        board_keys_set_standby(standby && esp_timer_get_time() - s_idle_since_us >= 10000000);
+        board_keys_set_standby(standby && standby_mode == 1 && esp_timer_get_time() - s_idle_since_us >= 10000000);
         if (was_standby && !standby && !powered && display == display_state::idle) app_sample_power_now();
         was_standby = standby;
         const bool panel = can_slow && panel_lock && s_panel_wait;
@@ -1134,7 +1189,7 @@ void power_guard_task(void *)
         }
         if (!panel && panel_locked) esp_pm_lock_release(panel_lock);
         panel_locked = panel;
-        if (standby) {
+        if (standby && keep_ble) {
             wait_ticks = pdMS_TO_TICKS(5000);
             continue;
         }
@@ -1143,7 +1198,7 @@ void power_guard_task(void *)
             s_interactive_wake.store(true);
         }
         if (s_sleep_hold || powered || busy || keep_ble || board_keys_interacting() ||
-            board_ble_active() || board_ble_connected() ||
+            board_ble_active() || connected ||
             !gpio_get_level(lumenfolio::board::kKey1) ||
             !gpio_get_level(lumenfolio::board::kKey2) ||
             !gpio_get_level(lumenfolio::board::kKey3)) {
@@ -2226,6 +2281,13 @@ int app_append_status(char *buf, size_t size, int used)
     cJSON_AddStringToObject(live, "power_mode", level == power::Level::normal ? "normal" :
                             level == power::Level::protect ? "protect" : "shutdown");
     cJSON_AddBoolToObject(live, "weather_busy", weather_busy());
+    cJSON_AddBoolToObject(live, "ble_ping", true);
+    cJSON_AddNumberToObject(live, "battery_capacity_mah", power::kCapacityMah);
+    cJSON_AddNumberToObject(live, "standby_mode", power::effective_mode(board_wifi_standby_mode(), level));
+    cJSON_AddNumberToObject(live, "uptime_s", esp_timer_get_time() / 1000000);
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+    if (s_measure_sleep) cJSON_AddNumberToObject(live, "light_sleep_s", s_light_sleep_s.load());
+#endif
     cJSON_AddNumberToObject(live, "rtc", widget_day() ? time(nullptr) : 0);
     cJSON_AddNumberToObject(live, "reset_reason", esp_reset_reason());
     cJSON_AddNumberToObject(live, "factory_reset_epoch", factory_reset_epoch());
@@ -2253,6 +2315,37 @@ int app_append_status(char *buf, size_t size, int used)
     cJSON_Delete(live);
     buf[used] = 0;
     return used;
+}
+
+/** @brief 只在复制诊断时读取历史，避免放大蓝牙周期状态包。按距今秒数从旧到新输出。 */
+static esp_err_t send_battery_history(httpd_req_t *request)
+{
+    power::BatteryHistory history;
+    {
+        std::lock_guard lock(s_history_mutex);
+        history = s_battery_history;
+    }
+    const auto now = static_cast<uint32_t>(esp_rtc_get_time_us() / 1000000);
+    char json[2048];
+    size_t used = 0;
+    append(json, sizeof(json), &used, "{\"capacity_mah\":%u", power::kCapacityMah);
+    const int ma10 = history.estimated_tenths_ma();
+    if (ma10 >= 0) {
+        append(json, sizeof(json), &used, ",\"estimated_ma10\":%d,\"discharge_s\":%u",
+               ma10, unsigned(history.latest.second - history.baseline.second));
+    }
+    append(json, sizeof(json), &used, ",\"samples\":[");
+    unsigned written = 0;
+    for (unsigned i = 0; history.count && i <= history.count; ++i) {
+        const bool last = i == history.count;
+        const auto &point = last ? history.latest : history.points[(history.start + i) % history.kSlots];
+        const uint32_t age = now - point.second;
+        if (age > 48 * 3600 || (!last && point.second == history.latest.second)) continue;
+        append(json, sizeof(json), &used, "%s[%u,%u,%u,%u]", written++ ? "," : "",
+               unsigned(age), unsigned(point.mv), unsigned(point.percent), unsigned(point.plugged));
+    }
+    append(json, sizeof(json), &used, "]}");
+    return http_send_json(request, nullptr, json);
 }
 
 void app_describe(char *buf, size_t size)
@@ -2291,6 +2384,8 @@ void app_describe(char *buf, size_t size)
         append(buf, size, &used, "battery=%dmV %u%% %s level=%s standby=%u\n", power.millivolts,
                static_cast<unsigned>(power.percent), charge_name(power.charge), name,
                static_cast<unsigned>(lumenfolio::power::effective_mode(board_wifi_standby_mode(), level)));
+        append(buf, size, &used, "estimated_mah=%u capacity_mah=%u\n",
+               lumenfolio::power::remaining_mah(power.percent), lumenfolio::power::kCapacityMah);
     }
     shtc3_sample_t env = {};
     if (deviceStatusEnv(&env)) {
@@ -2446,6 +2541,7 @@ extern "C" void app_main(void)
             ESP_LOGI(kTag, "定时唤醒：准备轮播");
         } else if (!lumenfolio::board_sleep::take_refresh_slot()) {
             ESP_LOGI(kTag, "定时唤醒：没有接充电器，继续睡");
+            if (sampled && initial.charge == BOARD_CHARGE_IDLE) record_battery(initial, true);
             lumenfolio::board_sleep::enter(playlist_sleep_seconds());
         } else {
             ESP_LOGI(kTag, "定时唤醒：到了补刷时间，本次开机刷一张防残影");
@@ -2601,6 +2697,10 @@ extern "C" void app_main(void)
             ESP_LOGE(kTag, "电池采样任务创建失败");
         }
     }
+    static const httpd_uri_t history_route = {
+        .uri = "/power/history", .method = HTTP_GET, .handler = send_battery_history, .user_ctx = nullptr,
+    };
+    ESP_ERROR_CHECK_WITHOUT_ABORT(otaServiceRegisterHandler(&history_route));
     const esp_err_t browse = app_register_frame_browse();
     if (browse != ESP_OK) {
         ESP_LOGE(kTag, "画面浏览接口注册失败：%s", esp_err_to_name(browse));

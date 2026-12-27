@@ -60,7 +60,7 @@ bool s_subscribed;
 std::atomic<bool> s_status_dirty{false};
 ble_npl_event s_status_event;
 
-enum : uint8_t { kOpen = 1, kData = 2, kClose = 3, kBurstData = 4, kBurstCommit = 5 };
+enum : uint8_t { kOpen = 1, kData = 2, kClose = 3, kBurstData = 4, kBurstCommit = 5, kPing = 6 };
 enum : uint8_t { kWait = 0, kBytes = 1, kEnd = 2, kSocketError = 3 };
 constexpr size_t kBurstCap = 16384;
 
@@ -94,6 +94,7 @@ int s_socket = -1;
 uint8_t s_read_state = kEnd;
 char s_request_prefix[kRequestPrefixMax];
 size_t s_prefix_size;
+bool s_status_read;
 uint8_t *s_burst_buf;
 size_t s_burst_bytes;
 uint8_t s_burst_seq;
@@ -120,7 +121,8 @@ void keep_awake()
     s_last_att_us.store(now);
     s_awake_until_s.store(static_cast<uint32_t>(now / 1000000) + kWindowMs / 1000 + 1);
     const uint32_t ms = static_cast<uint32_t>(now / 1000);
-    const uint32_t previous = s_fast_until_ms.exchange(ms + 4000);
+    const uint32_t previous = s_fast_until_ms.exchange(ms +
+        (lumenfolio::power::current() == lumenfolio::power::Level::protect ? 1000 : 2000));
     if (static_cast<int32_t>(previous - ms) <= 0) {
         app_wake_guard();
     }
@@ -135,6 +137,7 @@ void close_socket(uint8_t result = kEnd)
     }
     s_read_state = result;
     s_prefix_size = 0;
+    s_status_read = false;
 }
 
 bool wait_writable()
@@ -186,6 +189,9 @@ void observe_request(const uint8_t *data, size_t size)
     const auto starts_with = [](const char *prefix, size_t length) {
         return s_prefix_size >= length && memcmp(s_request_prefix, prefix, length) == 0;
     };
+    constexpr char status[] = "GET /ota/status ";
+    // 首包可能只有部分路径。在能够排除状态查询之前，保持原来的电源策略。
+    s_status_read = memcmp(s_request_prefix, status, std::min(s_prefix_size, sizeof(status) - 1)) == 0;
     if (starts_with(kOtaUpload, sizeof(kOtaUpload) - 1)) {
         s_resume_marker = kResumeMarker;
         s_prefix_size = sizeof(s_request_prefix);
@@ -226,8 +232,12 @@ int write_request(uint16_t conn, uint16_t, ble_gatt_access_ctxt *context, void *
         if (s_burst_bytes > 0 || s_burst_seq > 0) s_burst_tainted = true;
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     }
-    keep_awake();
+    // 打开通道时还不知道请求类型。仅对业务包续满频，状态读取只维护物理连接。
+    s_last_att_us.store(esp_timer_get_time());
     switch (data[0]) {
+    case kPing:
+        // 单字节保活只更新上面的 ATT 时间，不触碰回环连接、分窗缓存或满频锁。
+        return size == 1 ? 0 : BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     case kOpen:
         if (size != 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
         return open_socket() ? 0 : BLE_ATT_ERR_UNLIKELY;
@@ -235,6 +245,7 @@ int write_request(uint16_t conn, uint16_t, ble_gatt_access_ctxt *context, void *
         if (size == 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
         if (!send_bytes(data + 1, size - 1)) return BLE_ATT_ERR_UNLIKELY;
         observe_request(data + 1, size - 1);
+        if (!s_status_read) keep_awake();
         return 0;
     case kClose:
         if (size != 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
@@ -242,6 +253,8 @@ int write_request(uint16_t conn, uint16_t, ble_gatt_access_ctxt *context, void *
         return 0;
     case kBurstData: {
         if (size <= 2 || s_socket < 0) return 0;
+        // 突发首窗可能回滚，等提交后再解析。后续传输窗口按已确认的请求续期。
+        if (s_prefix_size && !s_status_read) keep_awake();
         uint8_t *buf = ensure_burst_buf();
         if (!buf) {
             s_burst_tainted = true;
@@ -275,6 +288,7 @@ int write_request(uint16_t conn, uint16_t, ble_gatt_access_ctxt *context, void *
         if (len > 0) {
             if (!send_bytes(s_burst_buf, len)) return BLE_ATT_ERR_UNLIKELY;
             observe_request(s_burst_buf, len);
+            if (!s_status_read) keep_awake();
         }
         return 0;
     }
@@ -289,7 +303,8 @@ int read_response(uint16_t conn, uint16_t, ble_gatt_access_ctxt *context, void *
     if (s_stopping || conn != s_conn || context->op != BLE_GATT_ACCESS_OP_READ_CHR) {
         return BLE_ATT_ERR_READ_NOT_PERMITTED;
     }
-    keep_awake();
+    if (s_status_read || s_socket < 0) s_last_att_us.store(esp_timer_get_time());
+    else keep_awake();
     uint8_t data[kAttributeMax];
     size_t size = 1;
     if (s_socket < 0) {

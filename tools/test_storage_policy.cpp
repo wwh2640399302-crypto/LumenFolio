@@ -12,6 +12,7 @@
 #include "template_payload.h"
 #include "weather_policy.h"
 #include "power_policy.h"
+#include "battery_history.h"
 #include "environment_filter.h"
 #include "widget.h"
 
@@ -24,6 +25,43 @@ void check(bool condition, const char *label)
     if (condition) return;
     std::fprintf(stderr, "FAIL: %s\n", label);
     ++failures;
+}
+
+void test_battery_history()
+{
+    using namespace lumenfolio::power;
+    check(allow_idle_sleep(0, false, true), "idle connection allows automatic light sleep");
+    check(!allow_idle_sleep(0, false, false), "unconnected off mode follows deep sleep timeout");
+    check(allow_idle_sleep(1, true, false), "intermittent advertising allows light sleep");
+    check(!allow_idle_sleep(2, true, true), "continuous mode stays responsive");
+    check(remaining_mah(100) == kCapacityMah && remaining_mah(0) == 0, "rated battery range");
+
+    DischargeFilter filter{};
+    check(filter.update(3660, 1000000) == 3660, "first reading");
+    check(filter.update(3636, 2000000) == 3660, "short dip smoothed");
+    check(filter.update(3636, 302000000) == 3648, "five minute voltage response");
+    check(filter.update(3700, 1) == 3700, "invalid RTC gap resets filter");
+
+    BatteryHistory history{};
+    history.record({1, 4200, 100, false});
+    history.record({3601, 4040, 90, false});
+    check(history.estimated_tenths_ma() < 0, "short sample window excluded");
+    history.record({7201, 4160, 97, false});
+    check(history.estimated_tenths_ma() < 0, "small percentage changes excluded");
+    history.record({48 * 3600 + 1, 3670, 34, false});
+    check(history.estimated_tenths_ma() == int(kCapacityMah * 66 / 480), "48 hour equivalent current");
+    history.record({48 * 3600 + 2, 4000, 35, true});
+    history.record({48 * 3600 + 3, 3880, 34, false});
+    check(history.estimated_tenths_ma() < 0, "charge interrupts discharge even within one hour");
+    for (unsigned hour = 49; hour <= 150; ++hour) {
+        history.record({hour * 3600, 3700, 40, false});
+        history.record({hour * 3600 + 30, 3700, 40, false});
+        check(history.count <= BatteryHistory::kSlots, "history ring bounded");
+    }
+    check(history.count == 48 && history.points[history.start].second == 103 * 3600,
+          "stale hours evicted and hourly sampling deduplicated");
+    history.record({1, 4200, 100, true});
+    check(history.count == 1 && !history.discharging, "clock reset drops old data");
 }
 
 void test_environment_filter()
@@ -479,6 +517,7 @@ int main()
         return low.strikes == 0;
     };
     static_assert(check_low());
+    test_battery_history();
     test_environment_filter();
     test_frame_names();
     test_reset_classification();
