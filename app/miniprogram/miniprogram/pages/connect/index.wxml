@@ -173,7 +173,7 @@
               <view class="rear-key"><view class="key-next"></view></view>
             </view>
             <view class="key-labels"><text>重刷</text><text>上一张</text><text>下一张</text></view>
-            <view class="hold-hint">长按重刷键 2 秒配对</view>
+            <view class="hold-hint">灯暗首按亮电量灯 · 5 秒内再操作</view>
           </view>
           <view class="stage-overlay light-callout">
             <view class="callout-stem"><view class="callout-dot"></view><view class="callout-line"></view></view>
@@ -187,7 +187,7 @@
         <view class="guide-extras {{guideTab === 'lights' ? 'show-lights' : ''}}">
           <view class="guide-notes" wx:if="{{guideTab === 'keys'}}">
             <view wx:if="{{afterReset}}" class="notice-banner">请先在手机系统蓝牙中忽略旧相框，再重新配对。</view>
-            <view wx:else class="guide-text">白色慢闪时可配对；再按重刷键若白色双闪，请先断开已连接的手机。</view>
+            <view wx:else class="guide-text">灯暗首按亮电量灯 5 秒，无操作熄灭；5 秒内再短按重刷，长按 2 秒配对。</view>
           </view>
           <view class="guide-notes" wx:elif="{{guideTab === 'photos'}}">
             <view class="guide-text">取景选图 → 裁剪 → 六色预览 → 发送</view>
