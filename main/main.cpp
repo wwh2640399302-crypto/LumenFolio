@@ -2901,7 +2901,7 @@ extern "C" void app_main(void)
     }
 
     if (!s_cmds || !s_display_signal ||
-        xTaskCreate(display_task, "display", 20480, nullptr, 5, nullptr) != pdPASS) {
+        xTaskCreate(display_task, "display", 16384, nullptr, 5, nullptr) != pdPASS) {
         s_display_state = display_state::dead;
         s_last_result = "display-start-failed";
         ESP_LOGE(kTag, "显示任务创建失败");

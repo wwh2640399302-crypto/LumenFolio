@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <new>
 
@@ -1495,7 +1496,18 @@ void thumbnail_precache_task(void *)
         PrecacheActiveGuard() { s_thumb_precache_active.store(true); }
         ~PrecacheActiveGuard() { s_thumb_precache_active.store(false); }
     };
-    static board_sd_frame_names names;
+    auto names_storage = std::unique_ptr<board_sd_frame_names, decltype(&heap_caps_free)>(
+        static_cast<board_sd_frame_names *>(
+            heap_caps_malloc(sizeof(board_sd_frame_names), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)),
+        heap_caps_free);
+    if (!names_storage) {
+        ESP_LOGW("thumb", "缩略图预生成任务无法申请 PSRAM 列表缓冲，退出");
+        std::lock_guard lock(s_thumb_lock);
+        s_thumb_precache_task = nullptr;
+        vTaskDelete(nullptr);
+        return;
+    }
+    board_sd_frame_names &names = *names_storage;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         if (!app_frame_precache_allowed()) continue;
