@@ -310,7 +310,14 @@ test("设备信息按相框额定容量换算余量，复制诊断才读取历�
     lastStatus: { battery_percent: 34, battery_mv: 3670, charge: "idle" },
     async batteryHistory() {
       calls++
-      return { estimated_ma10: 165, discharge_s: 172800, last_shutdown: [180, 3380, 4], samples: [[120, 4164, null, 1], [0, 3670, 34, 0], ["private"]] }
+      return {
+        estimated_ma10: 165,
+        discharge_s: 172800,
+        last_shutdown: [180, 3380, 4],
+        charge_pins: 1,
+        samples: [[120, 4164, null, 1], [0, 3670, 34, 0], ["private"]],
+        charge_events: [[120, 4205, null, 2, "charging", 1, 1], [118, 4205, 100, 2, "full", 0, 0], ["private"]],
+      }
     },
   }
   const page = loadPage("pages/firmware/index.js", {
@@ -327,10 +334,14 @@ test("设备信息按相框额定容量换算余量，复制诊断才读取历�
   assert.equal(calls, 0)
   await page.copyDiagnostics()
   assert.equal(calls, 1)
+  assert.match(copied, /charge_pins=1/)
   assert.match(copied, /estimated_avg_ma=16.5/)
   assert.match(copied, /120,4164,,1/)
   assert.match(copied, /0,3670,34,0/)
   assert.match(copied, /last_shutdown_mv=3380/)
+  assert.match(copied, /charge_age_s,mV,percent,pins,state,pending,edge/)
+  assert.match(copied, /120,4205,,2,charging,1,1/)
+  assert.match(copied, /118,4205,100,2,full,0,0/)
   page.renderDeviceInfo(session, { ...session.lastStatus, battery_percent: null, charge: "charging" })
   assert.equal(page.data.deviceInfo.some(row => row[0] === "电量估算"), false)
   assert.doesNotMatch(copied, /private/)

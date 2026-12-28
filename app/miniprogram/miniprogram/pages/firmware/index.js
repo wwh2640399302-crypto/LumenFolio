@@ -461,6 +461,9 @@ Page({
       try {
         const history = await session.batteryHistory().catch(() => null)
         if (this.pageHidden || workspace.current() !== session) return
+        if (Number.isInteger(history?.charge_pins) && history.charge_pins >= 0 && history.charge_pins <= 3) {
+          lines.push("charge_pins=" + history.charge_pins)
+        }
         if (Array.isArray(history?.samples)) {
           if (Number.isInteger(history.estimated_ma10) && history.discharge_s > 0) {
             lines.push("estimated_avg_ma=" + history.estimated_ma10 / 10, "discharge_s=" + history.discharge_s)
@@ -477,6 +480,22 @@ Page({
             if (![age, mv, plugged].every(Number.isInteger)) continue
             if (percent !== null && !Number.isInteger(percent)) continue
             lines.push(row.join(","))
+          }
+        }
+        if (Array.isArray(history?.charge_events) && history.charge_events.length) {
+          const states = new Set(["unknown", "charging", "full", "idle"])
+          const validEvents = []
+          for (const row of history.charge_events) {
+            if (!Array.isArray(row) || row.length !== 7) continue
+            const [age, mv, percent, pins, state, pending, edge] = row
+            if (![age, mv, pins, pending, edge].every(Number.isInteger)) continue
+            if (percent !== null && (!Number.isInteger(percent) || percent < 0 || percent > 100)) continue
+            if (pins < 0 || pins > 3 || !states.has(state)) continue
+            if (![0, 1].includes(pending) || ![0, 1].includes(edge)) continue
+            validEvents.push([age, mv, percent === null ? "" : percent, pins, state, pending, edge].join(","))
+          }
+          if (validEvents.length) {
+            lines.push("charge_age_s,mV,percent,pins,state,pending,edge", ...validEvents)
           }
         }
       } finally {
