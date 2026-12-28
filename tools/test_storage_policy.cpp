@@ -37,10 +37,48 @@ void test_battery_history()
     check(remaining_mah(100) == kCapacityMah && remaining_mah(0) == 0, "rated battery range");
 
     FullConfirmation full;
-    check(!full.update(true, 0) && !full.update(true, 1999999), "single full sample waits for confirmation");
-    check(!full.update(false, 2000000) && !full.update(true, 3000000), "interrupted full restarts confirmation");
-    check(full.update(true, 5000000), "repeated full confirmed");
-    check(!full.update(false, 6000000), "charging immediately clears full even at high voltage");
+    check(!full.update(kPinsFull, 0) && full.pending() && full.recheck_delay_ms(0) > 2000,
+          "single full sample waits for confirmation");
+    check(!full.update(kPinsFull, kFullConfirmUs - 1), "full before two seconds stays pending");
+    check(!full.update(kPinsCharging, kFullConfirmUs) && !full.pending(),
+          "charging cancels pending full");
+    check(!full.update(kPinsFull, 3000000) && !full.update(kPinsBothLow, 5500000) && !full.pending(),
+          "both-low pins cannot confirm full");
+    check(!full.update(kPinsFull, 6000000) && full.update(kPinsFull, 6000000 + kFullConfirmUs) && !full.pending(),
+          "repeated full confirmed");
+    check(full.update(kPinsCharging, 9000000) && full.pending(),
+          "brief recharge stays debounced");
+    check(full.update(kPinsFull, 11000000) && !full.pending(),
+          "returning to full cancels recharge debounce");
+    check(full.update(kPinsCharging, 12000000) && full.update(kPinsCharging, 12000000 + kRechargeConfirmUs - 1),
+          "recharge held until bounded timeout");
+    check(!full.update(kPinsCharging, 12000000 + kRechargeConfirmUs) && !full.pending(),
+          "sustained recharge clears full even at high voltage");
+    check(!full.update(kPinsFull, 25000000) && full.update(kPinsFull, 25000000 + kFullConfirmUs),
+          "can re-confirm full after recharge");
+    check(full.update(kPinsBothLow, 28000000) && !full.update(kPinsBothLow, 28000000 + kRechargeConfirmUs),
+          "sustained both-low fault exits full after bounded timeout");
+    check(!full.update(kPinsFull, 40000000) && full.update(kPinsFull, 40000000 + kFullConfirmUs),
+          "can re-confirm full before unplug test");
+    check(!full.update(kPinsIdle, 42000001) && !full.confirmed && !full.pending(),
+          "unplug clears full immediately");
+
+    ChargeEventLog charge_log{};
+    charge_log.record({1, 4190, 99, ChargeEvent::pack(kPinsCharging, kStateCharging, false, false)});
+    charge_log.record({2, 4200, 99, ChargeEvent::pack(kPinsCharging, kStateCharging, false, true)});
+    check(charge_log.count == 1, "steady charge state deduplicated");
+    charge_log.record({3, 4205, 99, ChargeEvent::pack(kPinsFull, kStateCharging, true, true)});
+    charge_log.record({5, 4205, 100, ChargeEvent::pack(kPinsFull, kStateFull, false, false)});
+    charge_log.record({8, 4200, kUnknownPercent, ChargeEvent::pack(kPinsBothLow, kStateCharging, false, true)});
+    check(charge_log.count == 4 && charge_log.events[3].pins() == kPinsBothLow && !charge_log.events[3].has_percent(),
+          "raw dual-pin and unknown percent preserved");
+    for (unsigned s = 10; s < 50; ++s) {
+        const uint8_t pins = (s & 1) ? kPinsCharging : kPinsFull;
+        charge_log.record({s, 4200, 99, ChargeEvent::pack(pins, kStateCharging, pins == kPinsFull, true)});
+    }
+    check(charge_log.count == ChargeEventLog::kSlots, "charge event ring bounded");
+    charge_log.record({1, 3900, 75, ChargeEvent::pack(kPinsIdle, kStateIdle, false, false)});
+    check(charge_log.count == 1 && charge_log.events[0].pins() == kPinsIdle, "clock reset clears charge events");
 
     ChargeEstimate charge;
     check(charge.update(91, 10000000) == -1, "unknown charge origin stays unknown");

@@ -153,15 +153,24 @@ esp_err_t board_power_read(board_power_sample_t *out)
     out->millivolts = raw_mv > 0 ? raw_mv + kAdcOffsetMv : 0;
     out->percent = voltage_to_percent(out->millivolts);
 
-    out->charge = board_power_charge();
+    out->charge_pins = board_power_charge_pins();
+    out->charge = (out->charge_pins & 2U) == 0 ? BOARD_CHARGE_CHARGING
+                  : ((out->charge_pins & 1U) == 0 ? BOARD_CHARGE_FULL : BOARD_CHARGE_IDLE);
     out->percent_unknown = false;
     return ESP_OK;
 }
 
+uint8_t board_power_charge_pins()
+{
+    const uint8_t chg_high  = gpio_get_level(lumenfolio::board::kPowerChgStat) != 0 ? 1U : 0U;
+    const uint8_t full_high = gpio_get_level(lumenfolio::board::kPowerFullStat) != 0 ? 1U : 0U;
+    return static_cast<uint8_t>((chg_high << 1) | full_high);
+}
+
 board_charge_t board_power_charge()
 {
-    const bool charging = gpio_get_level(lumenfolio::board::kPowerChgStat) == lumenfolio::board::kChargeActiveLevel;
-    const bool full     = gpio_get_level(lumenfolio::board::kPowerFullStat) == lumenfolio::board::kChargeActiveLevel;
-    if (charging) return BOARD_CHARGE_CHARGING;
-    return full ? BOARD_CHARGE_FULL : BOARD_CHARGE_IDLE;
+    const uint8_t pins = board_power_charge_pins();
+    // 0b00（两脚同低）仍视为有外供信号以防误判拔线，原始双脚另由事件日志与诊断接口保留。
+    if ((pins & 2U) == 0) return BOARD_CHARGE_CHARGING;
+    return (pins & 1U) == 0 ? BOARD_CHARGE_FULL : BOARD_CHARGE_IDLE;
 }

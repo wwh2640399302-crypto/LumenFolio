@@ -11,18 +11,121 @@ inline constexpr unsigned kCapacityMah = 1200;
 // Board1 的 TP4056 使用 2 kΩ PROG 电阻。该值仅用于限制估算的增长速度。
 inline constexpr unsigned kChargeLimitMa = 580;
 
-/** @brief 两次报满采样至少间隔两秒。恢复充电或拔线立即取消确认。 */
-struct FullConfirmation {
-    int64_t first_us = -1;
+// TP4056 原始双脚编码：(CHRG# << 1) | STDBY#，两脚均低有效。
+inline constexpr uint8_t kPinsBothLow = 0;   // 异常或瞬态，不得确认充满或用于学习压差
+inline constexpr uint8_t kPinsCharging = 1;  // CHRG#=0, STDBY#=1
+inline constexpr uint8_t kPinsFull = 2;      // CHRG#=1, STDBY#=0
+inline constexpr uint8_t kPinsIdle = 3;      // CHRG#=1, STDBY#=1
 
-    bool update(bool full, int64_t now_us)
+// 对外状态码，与 board_charge_t 枚举值一致。
+inline constexpr uint8_t kStateUnknown = 0;
+inline constexpr uint8_t kStateCharging = 1;
+inline constexpr uint8_t kStateFull = 2;
+inline constexpr uint8_t kStateIdle = 3;
+
+inline constexpr int64_t kFullConfirmUs = 2000000;      // 满电确认：连续 2 秒且至少两次采样
+inline constexpr int64_t kRechargeConfirmUs = 10000000; // 复充或持续双低：限时 10 秒退出满电
+
+/** @brief 双向限时去抖的充满确认器：拔电立即清除，复充或持续双低最多保持 10 秒。 */
+struct FullConfirmation {
+    bool confirmed = false;
+    int64_t full_first_us = -1;
+    int64_t leave_first_us = -1;
+
+    bool pending() const { return full_first_us >= 0 || leave_first_us >= 0; }
+
+    /** @brief 返回待复核的等待毫秒数；无待定状态返回 0。 */
+    uint32_t recheck_delay_ms(int64_t now_us) const
     {
-        if (!full) {
-            first_us = -1;
+        if (full_first_us >= 0) {
+            const int64_t elapsed = now_us >= full_first_us ? now_us - full_first_us : 0;
+            if (elapsed >= kFullConfirmUs) return 200;
+            return static_cast<uint32_t>((kFullConfirmUs - elapsed + 999) / 1000) + 50;
+        }
+        if (leave_first_us >= 0) {
+            const int64_t elapsed = now_us >= leave_first_us ? now_us - leave_first_us : 0;
+            if (elapsed >= kRechargeConfirmUs) return 200;
+            return static_cast<uint32_t>((kRechargeConfirmUs - elapsed + 999) / 1000) + 50;
+        }
+        return 0;
+    }
+
+    bool update(uint8_t pins, int64_t now_us)
+    {
+        if (pins == kPinsIdle) {
+            confirmed = false;
+            full_first_us = -1;
+            leave_first_us = -1;
             return false;
         }
-        if (first_us < 0 || now_us < first_us) first_us = now_us;
-        return now_us - first_us >= 2000000;
+        if (pins == kPinsFull) {
+            leave_first_us = -1;
+            if (confirmed) return true;
+            if (full_first_us < 0 || now_us < full_first_us) full_first_us = now_us;
+            if (now_us - full_first_us >= kFullConfirmUs) {
+                confirmed = true;
+                full_first_us = -1;
+                return true;
+            }
+            return false;
+        }
+        // kPinsCharging (01) 或 kPinsBothLow (00) 都不能确认充满。
+        full_first_us = -1;
+        if (!confirmed) return false;
+        if (leave_first_us < 0 || now_us < leave_first_us) leave_first_us = now_us;
+        if (now_us - leave_first_us >= kRechargeConfirmUs) {
+            confirmed = false;
+            leave_first_us = -1;
+            return false;
+        }
+        return true;
+    }
+};
+
+/** @brief 原始双脚与对外充电状态切换记录，8 字节/条，跨深睡保留在 RTC 内存。 */
+struct ChargeEvent {
+    uint32_t second;
+    uint16_t mv;
+    uint8_t percent;
+    uint8_t flags;  // bit0..1: 原始双脚；bit2..3: 对外状态；bit4: 去抖待定；bit5: 边沿触发
+
+    static constexpr uint8_t pack(uint8_t pins, uint8_t state, bool pending, bool edge)
+    {
+        return static_cast<uint8_t>((pins & 3U) | ((state & 3U) << 2) |
+                                    (pending ? 0x10U : 0U) | (edge ? 0x20U : 0U));
+    }
+
+    uint8_t pins() const { return flags & 3U; }
+    uint8_t state() const { return (flags >> 2) & 3U; }
+    bool pending() const { return (flags & 0x10U) != 0; }
+    bool edge() const { return (flags & 0x20U) != 0; }
+    bool has_percent() const { return percent <= 100; }
+};
+
+/** @brief 保留最近 24 条充电状态/双脚变化，相同稳态不重复占槽。 */
+struct ChargeEventLog {
+    static constexpr unsigned kSlots = 24;
+    ChargeEvent events[kSlots];
+    unsigned start;
+    unsigned count;
+    uint32_t last_second;
+
+    void record(ChargeEvent event)
+    {
+        if (count && event.second < last_second) *this = {};
+        last_second = event.second;
+        if (count) {
+            const auto &prev = events[(start + count - 1) % kSlots];
+            // 只比较双脚、对外状态与待定标记，避免同状态下的重复边沿冲掉早期记录。
+            if ((prev.flags & 0x1FU) == (event.flags & 0x1FU)) return;
+        }
+        if (count == kSlots) {
+            events[start] = event;
+            start = (start + 1) % kSlots;
+        } else {
+            events[(start + count) % kSlots] = event;
+            ++count;
+        }
     }
 };
 

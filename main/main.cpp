@@ -204,7 +204,29 @@ std::mutex s_sensor_mutex;
 RTC_DATA_ATTR lumenfolio::environment::ThermalState s_thermal;
 RTC_DATA_ATTR power::DischargeFilter s_discharge;
 RTC_DATA_ATTR power::BatteryHistory s_battery_history;
+RTC_DATA_ATTR power::ChargeEventLog s_charge_events;
+std::atomic<uint8_t> s_last_raw_pins{0xFF};
 std::mutex s_history_mutex;
+
+const char *charge_state_code(uint8_t state)
+{
+    switch (state) {
+    case power::kStateCharging: return "charging";
+    case power::kStateFull:     return "full";
+    case power::kStateIdle:     return "idle";
+    default:                    return "unknown";
+    }
+}
+
+void record_charge_event(const board_power_sample_t &sample, bool pending, bool edge)
+{
+    const uint32_t second = static_cast<uint32_t>(esp_rtc_get_time_us() / 1000000);
+    const uint8_t percent = sample.percent_unknown ? power::kUnknownPercent : sample.percent;
+    const uint8_t flags = power::ChargeEvent::pack(sample.charge_pins, static_cast<uint8_t>(sample.charge),
+                                                   pending, edge);
+    std::lock_guard lock(s_history_mutex);
+    s_charge_events.record({second, static_cast<uint16_t>(sample.millivolts), percent, flags});
+}
 
 /** @brief 只在采样任务或启动阶段调用。排除高负载放电读数，低电保护直接使用原始值。 */
 uint8_t record_battery(const board_power_sample_t &sample, bool valid)
@@ -494,7 +516,9 @@ esp_err_t read_power(board_power_sample_t &sample)
     if (sample.millivolts > second.millivolts) std::swap(sample, second);
     if (second.millivolts > third.millivolts) std::swap(second, third);
     if (sample.millivolts < second.millivolts) sample = second;
-    sample.charge = board_power_charge();
+    sample.charge_pins = board_power_charge_pins();
+    sample.charge = (sample.charge_pins & 2U) == 0 ? BOARD_CHARGE_CHARGING
+                    : ((sample.charge_pins & 1U) == 0 ? BOARD_CHARGE_FULL : BOARD_CHARGE_IDLE);
     return ESP_OK;
 }
 
@@ -585,50 +609,31 @@ void run_power_effects(const power_effects &fx)
     if (fx.wake_guard) app_wake_guard();
 }
 
-/** @brief 先确认 TP4056 状态，再用插拔压差修正电压估算，按容量与经过时间限制增长。 */
-void apply_charge_compensation(board_power_sample_t &sample, bool quiet, power_effects &fx)
+/** @brief 双向去抖确认 TP4056 充满/复充，仅在真实 01 充电态学习压差，并留存原始双脚边沿。 */
+void apply_charge_compensation(board_power_sample_t &sample, bool quiet, bool edge, power_effects &fx)
 {
     const int64_t now_us = esp_timer_get_time();
-    const bool full = sample.charge == BOARD_CHARGE_FULL;
-    if (s_full_confirmation.update(full, now_us)) {
+    const uint8_t pins = sample.charge_pins & 3U;
+    const uint8_t prev_pins = s_last_raw_pins.exchange(pins, std::memory_order_relaxed);
+    if (pins == power::kPinsBothLow && prev_pins != power::kPinsBothLow) {
+        ESP_LOGW(kTag, "TP4056 双脚同低(00)，电压 %d mV，按有外供但非充满处理", sample.millivolts);
+    }
+    const bool was_pending = s_full_confirmation.pending();
+    const bool full_confirmed = s_full_confirmation.update(pins, now_us);
+    const bool pending = s_full_confirmation.pending();
+    if (!was_pending && pending) fx.reschedule_power = true;
+
+    if (full_confirmed) {
+        sample.charge = BOARD_CHARGE_FULL;
         sample.percent = 100;
+        sample.percent_unknown = false;
         s_charge_estimate.start(99, now_us);
         s_last_charging_mv = 0;
+        record_charge_event(sample, pending, edge);
         return;
     }
-    // 首次报满仍按充电估算，避免单次异常把进度推到 99% 或 100%。
-    if (full) sample.charge = BOARD_CHARGE_CHARGING;
-    if (sample.charge == BOARD_CHARGE_CHARGING) {
-        if (s_last_charge == BOARD_CHARGE_IDLE) {
-            // 使用用户上次看到的可信放电值。插电同时启动 Wi-Fi 时也能取到这个基准。
-            const auto &history = s_battery_history;
-            const int initial = history.count && !history.latest.plugged ? history.latest.percent : -1;
-            s_charge_estimate.start(initial, now_us);
-            if (quiet && s_pre_charge_mv > 0 && s_pre_charge_mv < kCcLearnCeilingMv &&
-                now_us - s_pre_charge_us < 10LL * 60 * 1000000 &&
-                sample.millivolts > s_pre_charge_mv + 40) {
-                const int delta = std::clamp(sample.millivolts - s_pre_charge_mv, kMinChargeDropMv, kMaxChargeDropMv);
-                s_charge_drop_mv = (s_charge_drop_mv * 2 + delta) / 3;
-                fx.write_chg_drop = true;
-                fx.chg_drop_mv = s_charge_drop_mv;
-                ESP_LOGI(kTag, "TP4056 充电抬升学习：+%d mV -> 补偿 %d mV", delta, s_charge_drop_mv);
-            }
-        }
-        // 恒压（CV）阶段充电电流趋近 0，IR 压降同步衰减；在 4080–4200 mV 区间线性收敛补偿值。
-        int effective_drop = s_charge_drop_mv;
-        if (sample.millivolts >= kChargeTaperStartMv) {
-            const int span = kFullVoltageMv - kChargeTaperStartMv;
-            const int remain = std::max(0, kFullVoltageMv - sample.millivolts);
-            effective_drop = (s_charge_drop_mv * remain + span / 2) / span;
-        }
-        const int comp_mv = std::max(0, sample.millivolts - effective_drop);
-        const int estimate = s_charge_estimate.update(board_power_percent(comp_mv), now_us);
-        sample.percent_unknown = estimate < 0;
-        sample.percent = static_cast<uint8_t>(std::max(0, estimate));
-        if (quiet) s_last_charging_mv = sample.millivolts;
-        return;
-    }
-    if (sample.charge == BOARD_CHARGE_IDLE) {
+    if (pins == power::kPinsIdle) {
+        sample.charge = BOARD_CHARGE_IDLE;
         if (quiet && s_last_charge == BOARD_CHARGE_CHARGING && s_last_charging_mv > 0 &&
             sample.millivolts < kCcLearnCeilingMv && s_last_charging_mv > sample.millivolts + 40) {
             const int delta = std::clamp(s_last_charging_mv - sample.millivolts, kMinChargeDropMv, kMaxChargeDropMv);
@@ -643,7 +648,40 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet, power_e
             s_pre_charge_mv = sample.millivolts;
             s_pre_charge_us = now_us;
         }
+        record_charge_event(sample, pending, edge);
+        return;
     }
+    // 01 正常充电、10 满电待复核、00 双脚同低异常均按有外供充电态处理，防止误判拔线或虚标满电。
+    sample.charge = BOARD_CHARGE_CHARGING;
+    const bool genuine_charging = pins == power::kPinsCharging;
+    if (s_last_charge == BOARD_CHARGE_IDLE) {
+        // 使用用户上次看到的可信放电值。插电同时启动 Wi-Fi 时也能取到这个基准。
+        const auto &history = s_battery_history;
+        const int initial = history.count && !history.latest.plugged ? history.latest.percent : -1;
+        s_charge_estimate.start(initial, now_us);
+        if (quiet && genuine_charging && s_pre_charge_mv > 0 && s_pre_charge_mv < kCcLearnCeilingMv &&
+            now_us - s_pre_charge_us < 10LL * 60 * 1000000 &&
+            sample.millivolts > s_pre_charge_mv + 40) {
+            const int delta = std::clamp(sample.millivolts - s_pre_charge_mv, kMinChargeDropMv, kMaxChargeDropMv);
+            s_charge_drop_mv = (s_charge_drop_mv * 2 + delta) / 3;
+            fx.write_chg_drop = true;
+            fx.chg_drop_mv = s_charge_drop_mv;
+            ESP_LOGI(kTag, "TP4056 充电抬升学习：+%d mV -> 补偿 %d mV", delta, s_charge_drop_mv);
+        }
+    }
+    // 恒压（CV）阶段充电电流趋近 0，IR 压降同步衰减；在 4080–4200 mV 区间线性收敛补偿值。
+    int effective_drop = s_charge_drop_mv;
+    if (sample.millivolts >= kChargeTaperStartMv) {
+        const int span = kFullVoltageMv - kChargeTaperStartMv;
+        const int remain = std::max(0, kFullVoltageMv - sample.millivolts);
+        effective_drop = (s_charge_drop_mv * remain + span / 2) / span;
+    }
+    const int comp_mv = std::max(0, sample.millivolts - effective_drop);
+    const int estimate = s_charge_estimate.update(board_power_percent(comp_mv), now_us);
+    sample.percent_unknown = estimate < 0;
+    sample.percent = static_cast<uint8_t>(std::max(0, estimate));
+    if (quiet && genuine_charging) s_last_charging_mv = sample.millivolts;
+    record_charge_event(sample, pending, edge);
 }
 
 void publish_power(const board_power_sample_t &sample, bool valid, power_effects &fx)
@@ -657,11 +695,12 @@ void publish_power(const board_power_sample_t &sample, bool valid, power_effects
                          sample.charge == BOARD_CHARGE_FULL;
     const bool just_plugged = plugged && s_last_charge != BOARD_CHARGE_CHARGING &&
                               s_last_charge != BOARD_CHARGE_FULL;
+    const bool charge_changed = sample.charge != s_last_charge;
     const bool moved = plugged && !sample.percent_unknown &&
                        (std::abs(int(sample.percent) - s_last_percent) >= 5 ||
                         (sample.percent == 99 && s_last_percent < 99) ||
-                       (sample.charge == BOARD_CHARGE_FULL && s_last_charge != BOARD_CHARGE_FULL));
-    if (plugged && (moved || just_plugged)) {
+                        (sample.charge == BOARD_CHARGE_FULL && s_last_charge != BOARD_CHARGE_FULL));
+    if (plugged && (moved || just_plugged || charge_changed)) {
         fx.write_charge_hint = true;
         fx.charge_hint = sample.percent_unknown ? 0 :
                          kChargeHintV2 | (sample.millivolts << 8) | sample.percent;
@@ -671,6 +710,9 @@ void publish_power(const board_power_sample_t &sample, bool valid, power_effects
     }
     if (s_last_percent < 0 || just_plugged || moved) {
         led_event_post(LED_EV_BATTERY, sample.percent_unknown ? 50 : shown.percent);
+        s_last_percent = sample.percent;
+    } else if (charge_changed && !sample.percent_unknown) {
+        // 充满切回充电（100% -> 99%）不重播灯语，但同步基准避免后续 99%->100% 误判。
         s_last_percent = sample.percent;
     }
     led_state_set(LED_STATE_CHARGING, plugged);
@@ -694,7 +736,7 @@ void publish_power(const board_power_sample_t &sample, bool valid, power_effects
         std::lock_guard lock(s_history_mutex);
         s_battery_history.mark_shutdown();
     }
-    fx.status_changed = changed || level_changed || moved || (was_pending && !pending);
+    fx.status_changed = changed || level_changed || moved || charge_changed || (was_pending && !pending);
     fx.refresh_ble = (level_changed || changed) && level != power::Level::shutdown;
     if (changed && plugged && s_display_state == display_state::idle && s_visible_screen != Normal &&
         s_visible_screen != StorageNotice) {
@@ -712,14 +754,21 @@ void publish_power(const board_power_sample_t &sample, bool valid, power_effects
     }
 }
 
-esp_err_t sample_power_sync(bool force = false)
+uint32_t full_recheck_ms()
+{
+    std::lock_guard lock(s_sensor_mutex);
+    return s_full_confirmation.recheck_delay_ms(esp_timer_get_time());
+}
+
+esp_err_t sample_power_sync(bool force = false, bool edge = false)
 {
     power_effects fx;
     {
         std::lock_guard lock(s_sensor_mutex);
         if (s_going_to_sleep.load()) return ESP_ERR_INVALID_STATE;
-        if (!force && s_quiet_sample_us && esp_timer_get_time() - s_quiet_sample_us < 2000000 &&
-            board_power_charge() == s_last_charge) return ESP_OK;
+        if (!force && !s_full_confirmation.pending() && s_quiet_sample_us &&
+            esp_timer_get_time() - s_quiet_sample_us < 2000000 &&
+            board_power_charge_pins() == s_last_raw_pins.load(std::memory_order_relaxed)) return ESP_OK;
 
         board_power_sample_t sample = {};
         if (s_sampling_lock) esp_pm_lock_acquire(s_sampling_lock);
@@ -740,7 +789,7 @@ esp_err_t sample_power_sync(bool force = false)
                 sample.percent_unknown = previous.percent_unknown || previous.charge != BOARD_CHARGE_IDLE;
             }
         }
-        apply_charge_compensation(sample, valid, fx);
+        apply_charge_compensation(sample, valid, edge, fx);
         publish_power(sample, valid, fx);
     }
     run_power_effects(fx);
@@ -752,13 +801,16 @@ void power_task(void *)
     install_charge_edge_watch(xTaskGetCurrentTaskHandle());
     esp_err_t result = ESP_OK;
     int64_t last_edge_us = 0;
-    if (s_last_charge == BOARD_CHARGE_UNKNOWN || board_power_charge() != s_last_charge) {
+    if (s_last_charge == BOARD_CHARGE_UNKNOWN ||
+        board_power_charge_pins() != s_last_raw_pins.load(std::memory_order_relaxed)) {
         result = sample_power_sync(true);
     }
     for (;;) {
+        const uint32_t confirm_ms = full_recheck_ms();
         const uint32_t wait_ms = (s_recheck_power.load() && !s_plugged)
             ? power::kLowConfirmDelayMs
-            : ((s_plugged || result != ESP_OK || board_wifi_active()) ? 30000 : playlist_power_wait_ms());
+            : (confirm_ms ? std::min<uint32_t>(confirm_ms, 30000U)
+                          : ((s_plugged || result != ESP_OK || board_wifi_active()) ? 30000 : playlist_power_wait_ms()));
         uint32_t bits = 0;
         // 向上取整，避免在 RTC 截止时间前不足一个 tick 时反复零等待。
         const TickType_t ticks = pdMS_TO_TICKS(wait_ms + portTICK_PERIOD_MS - 1);
@@ -780,7 +832,7 @@ void power_task(void *)
             (void)xTaskNotifyWait(0, kPowerNotifyAll, &bits, 0);
             last_edge_us = esp_timer_get_time();
         }
-        result = sample_power_sync(edge);
+        result = sample_power_sync(edge, edge);
     }
 }
 
@@ -2327,38 +2379,64 @@ int app_append_status(char *buf, size_t size, int used)
 static esp_err_t send_battery_history(httpd_req_t *request)
 {
     power::BatteryHistory history;
+    power::ChargeEventLog events;
+    const uint8_t raw_pins = s_last_raw_pins.load(std::memory_order_relaxed);
     {
         std::lock_guard lock(s_history_mutex);
         history = s_battery_history;
+        events = s_charge_events;
     }
     const auto now = static_cast<uint32_t>(esp_rtc_get_time_us() / 1000000);
-    char json[2048];
+    constexpr size_t kJsonCap = 4096;
+    char *json = static_cast<char *>(std::malloc(kJsonCap));
+    if (!json) {
+        return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+    }
     size_t used = 0;
-    append(json, sizeof(json), &used, "{\"capacity_mah\":%u", power::kCapacityMah);
+    append(json, kJsonCap, &used, "{\"capacity_mah\":%u", power::kCapacityMah);
+    if (raw_pins <= 3) {
+        append(json, kJsonCap, &used, ",\"charge_pins\":%u", unsigned(raw_pins));
+    }
     const auto &shutdown = history.last_shutdown;
     if (history.has_shutdown && now - shutdown.second <= 48 * 3600) {
-        append(json, sizeof(json), &used, ",\"last_shutdown\":[%u,%u,%u]",
+        append(json, kJsonCap, &used, ",\"last_shutdown\":[%u,%u,%u]",
                unsigned(now - shutdown.second), unsigned(shutdown.mv), unsigned(shutdown.percent));
     }
     const int ma10 = history.estimated_tenths_ma();
     if (ma10 >= 0) {
-        append(json, sizeof(json), &used, ",\"estimated_ma10\":%d,\"discharge_s\":%u",
+        append(json, kJsonCap, &used, ",\"estimated_ma10\":%d,\"discharge_s\":%u",
                ma10, unsigned(history.latest.second - history.baseline.second));
     }
-    append(json, sizeof(json), &used, ",\"samples\":[");
+    append(json, kJsonCap, &used, ",\"samples\":[");
     unsigned written = 0;
     for (unsigned i = 0; history.count && i <= history.count; ++i) {
+        if (used + 96 >= kJsonCap) break;
         const bool last = i == history.count;
         const auto &point = last ? history.latest : history.points[(history.start + i) % history.kSlots];
         const uint32_t age = now - point.second;
         if (age > 48 * 3600 || (!last && point.second == history.latest.second)) continue;
         char percent[5] = "null";
         if (point.has_percent()) snprintf(percent, sizeof(percent), "%u", unsigned(point.percent));
-        append(json, sizeof(json), &used, "%s[%u,%u,%s,%u]", written++ ? "," : "",
+        append(json, kJsonCap, &used, "%s[%u,%u,%s,%u]", written++ ? "," : "",
                unsigned(age), unsigned(point.mv), percent, unsigned(point.plugged));
     }
-    append(json, sizeof(json), &used, "]}");
-    return http_send_json(request, nullptr, json);
+    append(json, kJsonCap, &used, "],\"charge_events\":[");
+    unsigned ev_written = 0;
+    for (unsigned i = 0; i < events.count; ++i) {
+        if (used + 96 >= kJsonCap) break;
+        const auto &ev = events.events[(events.start + i) % events.kSlots];
+        const uint32_t age = now - ev.second;
+        if (age > 48 * 3600) continue;
+        char percent[5] = "null";
+        if (ev.has_percent()) snprintf(percent, sizeof(percent), "%u", unsigned(ev.percent));
+        append(json, kJsonCap, &used, "%s[%u,%u,%s,%u,\"%s\",%u,%u]", ev_written++ ? "," : "",
+               unsigned(age), unsigned(ev.mv), percent, unsigned(ev.pins()),
+               charge_state_code(ev.state()), unsigned(ev.pending()), unsigned(ev.edge()));
+    }
+    append(json, kJsonCap, &used, "]}");
+    const esp_err_t err = http_send_json(request, nullptr, json);
+    std::free(json);
+    return err;
 }
 
 void app_describe(char *buf, size_t size)
@@ -2654,7 +2732,7 @@ extern "C" void app_main(void)
             s_charge_estimate.start(baseline, esp_timer_get_time());
         }
         power_effects boot_fx;
-        apply_charge_compensation(initial, true, boot_fx);
+        apply_charge_compensation(initial, true, false, boot_fx);
         publish_power(initial, true, boot_fx);
         run_power_effects(boot_fx);
         s_quiet_sample_us = esp_timer_get_time();

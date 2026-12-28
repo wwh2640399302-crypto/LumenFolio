@@ -29,6 +29,7 @@ typedef struct {
     int millivolts;      /**< VBAT，已按分压比还原。 */
     uint8_t percent;     /**< 按开路电压估算的电量，0–100。 */
     board_charge_t charge;
+    uint8_t charge_pins; /**< TP4056 原始电平：(CHRG# << 1) | STDBY#，低有效；0=双低异常，1=充电，2=充满，3=未接。 */
     bool percent_unknown; /**< 插电启动且缺少充电前基准，暂不对外报告百分比。 */
 } board_power_sample_t;
 
@@ -55,6 +56,9 @@ esp_err_t board_power_read(board_power_sample_t *out);
 
 /** @brief 按开路电压曲线估算电量百分比，0–100。 */
 uint8_t board_power_percent(int millivolts);
+
+/** @brief 读取 TP4056 两路原始电平：(CHRG# << 1) | STDBY#，低有效。 */
+uint8_t board_power_charge_pins();
 
 /** @brief 只检查 TP4056 两路状态，供关机轮询使用，跳过 ADC 和分压。 */
 board_charge_t board_power_charge();
