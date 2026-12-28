@@ -73,6 +73,7 @@ uint16_t s_adv_interval;
 uint32_t s_adv_name_revision = UINT32_MAX;
 std::atomic<uint32_t> s_awake_until_s;
 std::atomic<uint32_t> s_fast_until_ms;
+std::atomic<int64_t> s_verify_adv_until_us{0};
 RTC_NOINIT_ATTR uint32_t s_resume_marker;
 
 // 除初始化外，以下状态由 NimBLE 任务独占。每条 GATT 链路同一时刻只拥有一个本地连接。
@@ -380,11 +381,14 @@ void update_advertising()
         led_state_set(LED_STATE_PAIR_WAIT, false);
         return;
     }
-    const bool pairing = esp_timer_get_time() < s_window_until_us;
+    const int64_t now_us = esp_timer_get_time();
+    const bool pairing = now_us < s_window_until_us;
+    const int64_t verify_until_us = s_verify_adv_until_us.load();
+    const bool fast_bonded = now_us < verify_until_us;
     const auto level = lumenfolio::power::current();
     if (level == lumenfolio::power::Level::shutdown) return;
     const uint16_t interval = lumenfolio::power::interval(
-        board_wifi_standby_mode(), level, pairing, app_external_power());
+        board_wifi_standby_mode(), level, pairing, app_external_power(), fast_bonded);
     const uint32_t name_revision = device_name_revision();
     if (ble_gap_adv_active()) {
         if (s_public == pairing && s_adv_interval == interval &&
@@ -431,7 +435,12 @@ void update_advertising()
         s_adv_failures = 0;
         s_adv_name_revision = name_revision;
         led_state_set(LED_STATE_PAIR_WAIT, pairing);
-        ESP_LOGI(kTag, "BLE %s (%d) interval=%dms", pairing ? "pair" : "bonded", count, interval * 5 / 8);
+        if (!pairing && fast_bonded) {
+            const uint32_t remain_ms = static_cast<uint32_t>((verify_until_us - now_us + 999) / 1000) + 50;
+            schedule_advertising(remain_ms);
+        }
+        ESP_LOGI(kTag, "BLE %s (%d) interval=%dms", pairing ? "pair" : (fast_bonded ? "verify" : "bonded"),
+                 count, interval * 5 / 8);
     } else {
         ESP_LOGW(kTag, "启动 BLE 广播失败：%d", result);
         const uint32_t delay_ms = s_adv_failures < 5 ? (100U << s_adv_failures++) : 5000U;
@@ -450,6 +459,7 @@ int on_gap_event(ble_gap_event *event, void *)
             s_encrypted.store(false);
             s_conn = event->connect.conn_handle;
             s_connected.store(true);
+            s_verify_adv_until_us.store(0);
             keep_awake();
             app_sample_power_now();
             // 手机端会自行发起连接参数更新。这里再请求一次会让两条 update
@@ -652,8 +662,12 @@ void board_ble_open_window()
 
 void board_ble_resume_update(bool pending)
 {
-    const bool resume = pending && esp_reset_reason() == ESP_RST_SW && s_resume_marker == kResumeMarker;
+    const bool resume = pending && esp_reset_reason() == ESP_RST_SW;
     s_resume_marker = 0;
+    if (resume) {
+        // 兼容 Wi-Fi 与 BLE 两条 OTA 路径：待确认窗口内保持白名单 100 ms 快速广播，加速自动回连。
+        s_verify_adv_until_us.store(esp_timer_get_time() + kWindowMs * 1000LL);
+    }
     std::lock_guard lock(s_init_mutex);
     if (!s_started) s_started = start_host();
     if (resume) keep_awake();

@@ -59,10 +59,11 @@ constexpr bool allow_idle_sleep(uint8_t mode, bool keep_ble, bool connected)
     return mode != 2 && (keep_ble || connected);
 }
 
-/** @brief 配对窗口与外部供电保持快速可发现，电池后台白名单广播按电量调整。单位为 0.625 ms。 */
-constexpr uint16_t interval(uint8_t configured, Level level, bool pairing, bool powered = false)
+/** @brief 配对窗口、外部供电或 OTA 待确认重连保持快速广播，电池后台白名单广播按电量调整。单位为 0.625 ms。 */
+constexpr uint16_t interval(uint8_t configured, Level level, bool pairing, bool powered = false,
+                            bool fast_bonded = false)
 {
-    if (pairing || powered || effective_mode(configured, level) == 2) return 160;
+    if (pairing || powered || fast_bonded || effective_mode(configured, level) == 2) return 160;
     return level == Level::protect ? 8000 : 1600;
 }
 
