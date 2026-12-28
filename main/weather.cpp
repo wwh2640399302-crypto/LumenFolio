@@ -93,7 +93,7 @@ bool render_and_save_weather(Bulletin &b)
     b.roomTemperature = room.temperature_c;
     b.roomHumidity = room.humidity_percent;
     board_power_sample_t battery = {};
-    b.battery = deviceStatusPower(&battery) ? battery.percent : -1;
+    b.battery = deviceStatusPower(&battery) && !battery.percent_unknown ? battery.percent : -1;
     auto frame = static_cast<uint8_t *>(
         heap_caps_malloc(EPD_FRAME_RAW_HEADER_BYTES + EPD_FRAME_PIXEL_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!frame) {

@@ -29,6 +29,7 @@ typedef struct {
     int millivolts;      /**< VBAT，已按分压比还原。 */
     uint8_t percent;     /**< 按开路电压估算的电量，0–100。 */
     board_charge_t charge;
+    bool percent_unknown; /**< 插电启动且缺少充电前基准，暂不对外报告百分比。 */
 } board_power_sample_t;
 
 /**

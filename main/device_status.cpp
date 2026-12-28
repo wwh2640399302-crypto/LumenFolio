@@ -28,6 +28,7 @@ struct snapshot {
     bool battery_valid;
     int battery_mv;
     uint8_t battery_percent;
+    bool percent_unknown;
     board_charge_t charge;
     bool env_valid;
     float temperature_c;
@@ -63,6 +64,7 @@ void deviceStatusSetPower(const board_power_sample_t &sample)
     s_state.battery_valid   = true;
     s_state.battery_mv      = sample.millivolts;
     s_state.battery_percent = sample.percent;
+    s_state.percent_unknown = sample.percent_unknown;
     s_state.charge          = sample.charge;
     taskEXIT_CRITICAL(&s_lock);
 }
@@ -94,6 +96,7 @@ bool deviceStatusPower(board_power_sample_t *out)
     if (valid) {
         out->millivolts = s_state.battery_mv;
         out->percent    = s_state.battery_percent;
+        out->percent_unknown = s_state.percent_unknown;
         out->charge     = s_state.charge;
     }
     taskEXIT_CRITICAL(&s_lock);
@@ -160,10 +163,11 @@ int deviceStatusJson(char *buf, size_t size)
     int usb_len = 0;
 
     if (state.battery_valid) {
+        char percent[5] = "null";
+        if (!state.percent_unknown) snprintf(percent, sizeof(percent), "%u", unsigned(state.battery_percent));
         battery_len = snprintf(battery, sizeof(battery),
-                               "\"battery_mv\":%d,\"battery_percent\":%u,\"charge\":\"%s\"",
-                               state.battery_mv, static_cast<unsigned>(state.battery_percent),
-                               charge_code(state.charge));
+                               "\"battery_mv\":%d,\"battery_percent\":%s,\"charge\":\"%s\"",
+                               state.battery_mv, percent, charge_code(state.charge));
         if (battery_len < 0 || static_cast<size_t>(battery_len) >= sizeof(battery)) {
             battery_len = 0;
         }

@@ -8,6 +8,9 @@ global.wx = {
   setStorageSync: () => {},
 }
 
+for (const compact of [true, false]) {
+  assert.equal(formatBattery({ battery_percent: null, battery_mv: 4155, charge: "charging" }, compact), "充电中")
+}
 assert.equal(formatBattery({ battery_percent: 93, charge: "charging" }), "电量 93% · 充电中")
 assert.equal(formatEnvironment({ temperature_c: 28.3, humidity_pct: 19 }), "28.3°C · 湿度 19%")
 assert.equal(

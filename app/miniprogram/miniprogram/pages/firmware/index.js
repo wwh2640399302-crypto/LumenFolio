@@ -465,6 +465,11 @@ Page({
           if (Number.isInteger(history.estimated_ma10) && history.discharge_s > 0) {
             lines.push("estimated_avg_ma=" + history.estimated_ma10 / 10, "discharge_s=" + history.discharge_s)
           }
+          const shutdown = history.last_shutdown
+          if (Array.isArray(shutdown) && shutdown.length === 3 && shutdown.every(Number.isInteger)) {
+            lines.push("last_shutdown_age_s=" + shutdown[0], "last_shutdown_mv=" + shutdown[1],
+              "last_shutdown_percent=" + shutdown[2])
+          }
           lines.push("age_s,mV,percent,plugged")
           for (const row of history.samples) {
             if (Array.isArray(row) && row.length === 4 && row.every(Number.isInteger)) lines.push(row.join(","))

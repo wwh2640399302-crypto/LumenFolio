@@ -45,6 +45,7 @@ const CHARGING = { charging: "充电中", full: "已充满", idle: "未充电", 
 /** 顶部状态条只放电量与充电状态，温湿度单独一行。 */
 function formatBattery(status, compact = false) {
   if (!status) return ""
+  if (status.charge === "charging" && status.battery_percent == null) return CHARGING.charging
   if (compact) {
     const level = status.battery_percent != null ? status.battery_percent + "%" :
       status.battery_mv != null ? status.battery_mv + " mV" : ""

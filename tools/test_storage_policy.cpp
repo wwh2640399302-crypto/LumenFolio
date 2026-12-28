@@ -36,12 +36,30 @@ void test_battery_history()
     check(!allow_idle_sleep(2, true, true), "continuous mode stays responsive");
     check(remaining_mah(100) == kCapacityMah && remaining_mah(0) == 0, "rated battery range");
 
+    ChargeEstimate charge;
+    check(charge.update(91, 10000000) == -1, "unknown charge origin stays unknown");
+    charge.start(5, 1000000);
+    const int64_t one_point_us = (int64_t(kCapacityMah) * 36000000 + kChargeLimitMa - 1) / kChargeLimitMa;
+    check(charge.update(76, 11000000) == 5, "charging voltage cannot inflate shutdown charge at ten seconds");
+    check(charge.update(91, 1000000 + one_point_us - 1) == 5, "fractional charge never rounds up");
+    check(charge.update(91, 1000000 + one_point_us) == 6, "charge rises only after a full point");
+    check(charge.update(4, 1000000 + 12 * one_point_us) == 6, "charging stays monotonic at low voltage");
+    check(charge.update(97, 1000000 + 13 * one_point_us) == 7, "unused allowance cannot cause jumps");
+    charge.start(98, 0);
+    check(charge.update(100, 10 * one_point_us) == 99, "only the charger can report full");
+
     DischargeFilter filter{};
     check(filter.update(3660, 1000000) == 3660, "first reading");
     check(filter.update(3636, 2000000) == 3660, "short dip smoothed");
     check(filter.update(3636, 302000000) == 3648, "five minute voltage response");
     check(filter.update(3700, 1) == 3700, "invalid RTC gap resets filter");
 
+    BatteryHistory shutdown{};
+    shutdown.record({15, 3380, 4, false});
+    shutdown.mark_shutdown();
+    shutdown.record({120, 4125, 4, true});
+    check(shutdown.has_shutdown && shutdown.last_shutdown.mv == 3380 && shutdown.last_shutdown.percent == 4,
+          "charge in the same hour preserves shutdown confirmation");
     BatteryHistory history{};
     history.record({1, 4200, 100, false});
     history.record({3601, 4040, 90, false});

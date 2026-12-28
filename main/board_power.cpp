@@ -154,6 +154,7 @@ esp_err_t board_power_read(board_power_sample_t *out)
     out->percent = voltage_to_percent(out->millivolts);
 
     out->charge = board_power_charge();
+    out->percent_unknown = false;
     return ESP_OK;
 }
 

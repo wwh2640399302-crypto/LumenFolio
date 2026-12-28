@@ -1,11 +1,43 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 
 namespace lumenfolio::power {
 
 // Board1 样机使用 1200 mAh。成品切换到 6000 mAh 时在此处修改额定值。
 inline constexpr unsigned kCapacityMah = 1200;
+
+// Board1 的 TP4056 使用 2 kΩ PROG 电阻。该值仅用于限制估算的增长速度。
+inline constexpr unsigned kChargeLimitMa = 580;
+
+/** @brief 从最近的放电读数起算，最多按额定充电电流累加，端电压只提供第二道上限。 */
+struct ChargeEstimate {
+    int percent = -1;
+    int64_t last_us = 0;
+    uint64_t credit = 0;
+
+    void start(int initial, int64_t now_us)
+    {
+        percent = std::clamp(initial, -1, 99);
+        last_us = now_us;
+        credit = 0;
+    }
+
+    /** @brief 没有可信起点时返回 -1。仅保留不足一个百分点的余量，避免恒压期攒下虚假额度。 */
+    int update(int voltage_percent, int64_t now_us)
+    {
+        if (percent < 0) return -1;
+        if (now_us <= last_us) return percent;
+        constexpr uint64_t per_point = uint64_t(kCapacityMah) * 36000000;
+        credit += uint64_t(now_us - last_us) * kChargeLimitMa;
+        last_us = now_us;
+        const int ceiling = std::min(99, percent + int(credit / per_point));
+        credit %= per_point;
+        percent = std::clamp(voltage_percent, percent, ceiling);
+        return percent;
+    }
+};
 
 /** @brief 按标称容量折算余量，无法补偿老化或替代电流采样。 */
 constexpr unsigned remaining_mah(unsigned percent)
@@ -52,6 +84,16 @@ struct BatteryHistory {
     unsigned count;
     BatteryPoint baseline;
     bool discharging;
+    BatteryPoint last_shutdown;
+    bool has_shutdown;
+
+    /** @brief 低电关机紧接着充电时，小时桶和最新值都可能只剩充电样本。单独留存最后的复测。 */
+    void mark_shutdown()
+    {
+        if (!count || latest.plugged || latest.percent > 5) return;
+        last_shutdown = latest;
+        has_shutdown = true;
+    }
 
     void record(BatteryPoint point)
     {

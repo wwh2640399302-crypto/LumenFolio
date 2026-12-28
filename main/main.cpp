@@ -214,6 +214,11 @@ uint8_t record_battery(const board_power_sample_t &sample, bool valid)
     uint8_t shown = sample.percent;
     if (plugged) {
         s_discharge = {};
+        if (sample.percent_unknown) {
+            std::lock_guard lock(s_history_mutex);
+            s_battery_history.discharging = false;
+            return shown;
+        }
     } else if (!valid) {
         return shown;
     } else {
@@ -513,13 +518,14 @@ bool quiet_for_power()
 board_charge_t s_last_charge = BOARD_CHARGE_UNKNOWN;
 int s_last_percent = -1;
 power::LowBatteryCheck s_low_battery;
-std::atomic<bool> s_confirm_low{false};
+std::atomic<bool> s_recheck_power{false};
 int s_charge_drop_mv = kDefaultChargeDropMv;
 int s_pre_charge_mv = 0;
-uint8_t s_pre_charge_percent = 0;
 int64_t s_pre_charge_us = 0;
 int s_last_charging_mv = 0;
-int s_charging_floor_percent = -1;
+power::ChargeEstimate s_charge_estimate;
+// 旧版 charge_hint 直接保存充电电压推算的百分比，不能作为新版充电起点。
+constexpr int kChargeHintV2 = 1 << 24;
 // TP4056 充满附近会在 CHRG#/STDBY# 之间抖动，充满后保持 100% 直到拔电。
 bool s_full_latched = false;
 
@@ -584,14 +590,14 @@ void run_power_effects(const power_effects &fx)
     if (fx.wake_guard) app_wake_guard();
 }
 
-/** @brief 基于 TP4056 插拔压差自学习结果修正充电期间电量百分比，不写死电池容量。 */
+/** @brief 先确认 TP4056 状态，再用插拔压差修正电压估算，按容量与经过时间限制增长。 */
 void apply_charge_compensation(board_power_sample_t &sample, bool quiet, power_effects &fx)
 {
     const int64_t now_us = esp_timer_get_time();
     if (sample.charge == BOARD_CHARGE_FULL) {
         s_full_latched = true;
         sample.percent = 100;
-        s_charging_floor_percent = 100;
+        s_charge_estimate.start(99, now_us);
         s_last_charging_mv = 0;
         return;
     }
@@ -600,16 +606,19 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet, power_e
             // 充满后 TP4056 在 CHRG#/STDBY# 间抖动时同时锁存 100% 与 full，避免 99↔100 与图标来回闪。
             sample.charge = BOARD_CHARGE_FULL;
             sample.percent = 100;
-            s_charging_floor_percent = 100;
+            s_charge_estimate.start(99, now_us);
             if (quiet) s_last_charging_mv = sample.millivolts;
             return;
         }
         if (s_full_latched && sample.millivolts < kFullHoldMv) {
             s_full_latched = false;
         }
-        if (s_last_charge == BOARD_CHARGE_IDLE && s_pre_charge_mv > 0) {
-            s_charging_floor_percent = s_pre_charge_percent;
-            if (quiet && s_pre_charge_mv < kCcLearnCeilingMv &&
+        if (s_last_charge == BOARD_CHARGE_IDLE) {
+            // 使用用户上次看到的可信放电值。插电同时启动 Wi-Fi 时也能取到这个基准。
+            const auto &history = s_battery_history;
+            const int initial = history.count && !history.latest.plugged ? history.latest.percent : -1;
+            s_charge_estimate.start(initial, now_us);
+            if (quiet && s_pre_charge_mv > 0 && s_pre_charge_mv < kCcLearnCeilingMv &&
                 now_us - s_pre_charge_us < 10LL * 60 * 1000000 &&
                 sample.millivolts > s_pre_charge_mv + 40) {
                 const int delta = std::clamp(sample.millivolts - s_pre_charge_mv, kMinChargeDropMv, kMaxChargeDropMv);
@@ -627,14 +636,9 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet, power_e
             effective_drop = (s_charge_drop_mv * remain + span / 2) / span;
         }
         const int comp_mv = std::max(0, sample.millivolts - effective_drop);
-        uint8_t est = board_power_percent(comp_mv);
-        if (s_charging_floor_percent >= 0 && est < s_charging_floor_percent) {
-            est = static_cast<uint8_t>(s_charging_floor_percent);
-        }
-        // CHRG# 仍有效时未达截止电流，最高显示 99%，仅 STDBY# 充满后才显示 100%。
-        if (est >= 100) est = 99;
-        s_charging_floor_percent = est;
-        sample.percent = est;
+        const int estimate = s_charge_estimate.update(board_power_percent(comp_mv), now_us);
+        sample.percent_unknown = estimate < 0;
+        sample.percent = static_cast<uint8_t>(std::max(0, estimate));
         if (quiet) s_last_charging_mv = sample.millivolts;
         return;
     }
@@ -648,11 +652,10 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet, power_e
             fx.chg_drop_mv = s_charge_drop_mv;
             ESP_LOGI(kTag, "TP4056 拔电回落学习：-%d mV -> 补偿 %d mV", delta, s_charge_drop_mv);
         }
-        s_charging_floor_percent = -1;
+        s_charge_estimate = {};
         s_last_charging_mv = 0;
         if (quiet) {
             s_pre_charge_mv = sample.millivolts;
-            s_pre_charge_percent = sample.percent;
             s_pre_charge_us = now_us;
         }
     }
@@ -669,34 +672,43 @@ void publish_power(const board_power_sample_t &sample, bool valid, power_effects
                          sample.charge == BOARD_CHARGE_FULL;
     const bool just_plugged = plugged && s_last_charge != BOARD_CHARGE_CHARGING &&
                               s_last_charge != BOARD_CHARGE_FULL;
-    const bool moved = plugged && s_last_percent >= 0 &&
-                       std::abs(static_cast<int>(sample.percent) - s_last_percent) >= 5;
+    const bool moved = plugged && !sample.percent_unknown &&
+                       (std::abs(int(sample.percent) - s_last_percent) >= 5 ||
+                        (sample.charge == BOARD_CHARGE_FULL && s_last_charge != BOARD_CHARGE_FULL));
     if (plugged && (moved || just_plugged)) {
         fx.write_charge_hint = true;
-        fx.charge_hint = (sample.millivolts << 8) | sample.percent;
+        fx.charge_hint = sample.percent_unknown ? 0 :
+                         kChargeHintV2 | (sample.millivolts << 8) | sample.percent;
     } else if (!plugged && s_last_charge != BOARD_CHARGE_IDLE) {
         fx.write_charge_hint = true;
         fx.charge_hint = 0;
     }
     if (s_last_percent < 0 || just_plugged || moved) {
-        led_event_post(LED_EV_BATTERY, sample.percent);
+        led_event_post(LED_EV_BATTERY, sample.percent_unknown ? 50 : shown.percent);
         s_last_percent = sample.percent;
     }
     led_state_set(LED_STATE_CHARGING, plugged);
     const bool ext = plugged || usb_serial_jtag_is_connected() || usb_disk_active();
     s_low_battery.observe(sample.percent, ext, valid, esp_timer_get_time());
-    const bool pending = s_low_battery.strikes == 1;
-    if (!s_confirm_low.exchange(pending) && pending) {
-        ESP_LOGW(kTag, "首次低电 %u%%，等待独立空载复测", static_cast<unsigned>(sample.percent));
+    const bool unplugged = !plugged && s_last_charge != BOARD_CHARGE_IDLE;
+    const bool settling = !plugged && !valid && (unplugged || s_recheck_power.load());
+    const bool pending = s_low_battery.strikes == 1 || settling;
+    const bool was_pending = s_recheck_power.exchange(pending);
+    if (!was_pending && pending) {
+        ESP_LOGI(kTag, "等待独立空载复测");
         fx.reschedule_power = true;
     }
-    const auto level = power::classify(
+    const auto level = settling && !ext ? power::current() : power::classify(
         sample.percent, ext, false, power::shutdown_confirmed(s_low_battery.strikes, ext));
     const bool level_changed = s_level.exchange(level) != level;
     deviceStatusSetWifiIdleMs(ext ? 0 : (level == power::Level::protect ? 3000 : 10000));
     const bool changed = s_plugged.exchange(plugged) != plugged;
     fx.notify_usb = changed;
-    fx.status_changed = changed || level_changed || moved;
+    if (level == power::Level::shutdown && valid) {
+        std::lock_guard lock(s_history_mutex);
+        s_battery_history.mark_shutdown();
+    }
+    fx.status_changed = changed || level_changed || moved || (was_pending && !pending);
     fx.refresh_ble = (level_changed || changed) && level != power::Level::shutdown;
     if (changed && plugged && s_display_state == display_state::idle && s_visible_screen != Normal &&
         s_visible_screen != StorageNotice) {
@@ -706,8 +718,12 @@ void publish_power(const board_power_sample_t &sample, bool valid, power_effects
     s_last_charge = sample.charge;
     fx.wake_guard = changed || level_changed || level == power::Level::shutdown;
 
-    ESP_LOGI(kTag, "电池 %d mV，显示 %u%%，策略 %u%%，%s", sample.millivolts,
-             unsigned(shown.percent), unsigned(sample.percent), charge_name(sample.charge));
+    if (sample.percent_unknown) {
+        ESP_LOGI(kTag, "电池 %d mV，等待可信电量基准，%s", sample.millivolts, charge_name(sample.charge));
+    } else {
+        ESP_LOGI(kTag, "电池 %d mV，显示 %u%%，策略 %u%%，%s", sample.millivolts,
+                 unsigned(shown.percent), unsigned(sample.percent), charge_name(sample.charge));
+    }
 }
 
 esp_err_t sample_power_sync(bool force = false)
@@ -731,8 +747,12 @@ esp_err_t sample_power_sync(bool force = false)
         const bool valid = quiet && quiet_for_power() && !board_wifi_active();
         s_quiet_sample_us = valid ? esp_timer_get_time() : 0;
         if (!valid && sample.charge == BOARD_CHARGE_IDLE) {
+            // 拔线时 Wi-Fi 可能还未关闭，不能把充电估算沿用到下一次轮播。
             board_power_sample_t previous = {};
-            if (deviceStatusPower(&previous)) sample.percent = previous.percent;
+            if (deviceStatusPower(&previous)) {
+                sample.percent = previous.percent;
+                sample.percent_unknown = previous.percent_unknown || previous.charge != BOARD_CHARGE_IDLE;
+            }
         }
         apply_charge_compensation(sample, valid, fx);
         publish_power(sample, valid, fx);
@@ -750,7 +770,7 @@ void power_task(void *)
         result = sample_power_sync(true);
     }
     for (;;) {
-        const uint32_t wait_ms = (s_confirm_low.load() && !s_plugged)
+        const uint32_t wait_ms = (s_recheck_power.load() && !s_plugged)
             ? power::kLowConfirmDelayMs
             : ((s_plugged || result != ESP_OK || board_wifi_active()) ? 30000 : playlist_power_wait_ms());
         uint32_t bits = 0;
@@ -2329,6 +2349,11 @@ static esp_err_t send_battery_history(httpd_req_t *request)
     char json[2048];
     size_t used = 0;
     append(json, sizeof(json), &used, "{\"capacity_mah\":%u", power::kCapacityMah);
+    const auto &shutdown = history.last_shutdown;
+    if (history.has_shutdown && now - shutdown.second <= 48 * 3600) {
+        append(json, sizeof(json), &used, ",\"last_shutdown\":[%u,%u,%u]",
+               unsigned(now - shutdown.second), unsigned(shutdown.mv), unsigned(shutdown.percent));
+    }
     const int ma10 = history.estimated_tenths_ma();
     if (ma10 >= 0) {
         append(json, sizeof(json), &used, ",\"estimated_ma10\":%d,\"discharge_s\":%u",
@@ -2381,11 +2406,15 @@ void app_describe(char *buf, size_t size)
         const auto level = lumenfolio::power::current();
         const char *name = level == lumenfolio::power::Level::normal ? "normal"
                          : level == lumenfolio::power::Level::protect ? "protect" : "shutdown";
-        append(buf, size, &used, "battery=%dmV %u%% %s level=%s standby=%u\n", power.millivolts,
-               static_cast<unsigned>(power.percent), charge_name(power.charge), name,
+        char percent[8] = "unknown";
+        if (!power.percent_unknown) snprintf(percent, sizeof(percent), "%u%%", unsigned(power.percent));
+        append(buf, size, &used, "battery=%dmV %s %s level=%s standby=%u\n", power.millivolts,
+               percent, charge_name(power.charge), name,
                static_cast<unsigned>(lumenfolio::power::effective_mode(board_wifi_standby_mode(), level)));
-        append(buf, size, &used, "estimated_mah=%u capacity_mah=%u\n",
-               lumenfolio::power::remaining_mah(power.percent), lumenfolio::power::kCapacityMah);
+        if (!power.percent_unknown) {
+            append(buf, size, &used, "estimated_mah=%u capacity_mah=%u\n",
+                   lumenfolio::power::remaining_mah(power.percent), lumenfolio::power::kCapacityMah);
+        }
     }
     shtc3_sample_t env = {};
     if (deviceStatusEnv(&env)) {
@@ -2514,6 +2543,10 @@ extern "C" void app_main(void)
         const bool first_shutdown = !s_shutdown_latched;
         s_shutdown_latched = true;
         if (first_shutdown) {
+            if (sampled && initial.charge == BOARD_CHARGE_IDLE && initial.percent <= 5) {
+                record_battery(initial, true);
+                s_battery_history.mark_shutdown();
+            }
             // 早期低电路径不启动无线和 SD；仅存在恢复标记时按白名单清理用户配置。
             s_nvs_ready = nvs_flash_init() == ESP_OK;
             const Screen runtime_screen = s_screen;
@@ -2614,13 +2647,23 @@ extern "C" void app_main(void)
         lumenfolio::board_sleep::enter(power::kChargeCheckSeconds);
     }
     if (sampled) {
-        // 仅 USB/软件复位且仍在充电、端电压连续时继承显示下限。冷上电换电池重新估算。
-        const auto reason = esp_reset_reason();
-        if (initial.charge == BOARD_CHARGE_CHARGING && (reason == ESP_RST_USB || reason == ESP_RST_SW)) {
-            const int hint = power_nvs_read("charge_hint", 0);
-            if (hint > 0 && (hint & 255) <= 100 && std::abs(initial.millivolts - (hint >> 8)) <= 65) {
-                s_charging_floor_percent = hint & 255;
+        if (initial.charge == BOARD_CHARGE_CHARGING) {
+            // 从关机检测到接电时才开始计时，深睡等待充电器的时间不计入充电。
+            const auto reason = esp_reset_reason();
+            int baseline = -1;
+            if (was_shutdown_latched || low_power_screen(s_screen)) {
+                baseline = s_battery_history.has_shutdown ? s_battery_history.last_shutdown.percent : 5;
+            } else if (reason == ESP_RST_DEEPSLEEP && s_battery_history.count &&
+                       !s_battery_history.latest.plugged) {
+                baseline = s_battery_history.latest.percent;
+            } else if (reason == ESP_RST_USB || reason == ESP_RST_SW) {
+                const int hint = power_nvs_read("charge_hint", 0);
+                const int mv = (hint >> 8) & 0xffff;
+                if ((hint >> 24) == 1 && (hint & 255) <= 100 && std::abs(initial.millivolts - mv) <= 65) {
+                    baseline = hint & 255;
+                }
             }
+            s_charge_estimate.start(baseline, esp_timer_get_time());
         }
         power_effects boot_fx;
         apply_charge_compensation(initial, true, boot_fx);
