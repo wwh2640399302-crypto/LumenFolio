@@ -11,6 +11,19 @@ inline constexpr unsigned kCapacityMah = 1200;
 // Board1 的 TP4056 使用 2 kΩ PROG 电阻。该值仅用于限制估算的增长速度。
 inline constexpr unsigned kChargeLimitMa = 580;
 
+// 插电常醒时整机约 80 mA 与电池并联（无电源路径分离），估算净充入量时先扣除该基线负载。
+inline constexpr unsigned kPluggedLoadMa = 80;
+inline constexpr unsigned kNetChargeLimitMa = kChargeLimitMa > kPluggedLoadMa ? kChargeLimitMa - kPluggedLoadMa : kChargeLimitMa;
+
+/** @brief 按当前估算电量分档折减恒压尾电流上限（非库仑计校准值，仅避免高压段按满流计时虚飙至 99%）。 */
+constexpr unsigned net_charge_ma(int percent)
+{
+    if (percent < 80) return kNetChargeLimitMa;
+    if (percent < 90) return kNetChargeLimitMa / 2;
+    if (percent < 95) return kNetChargeLimitMa / 4;
+    return kNetChargeLimitMa * 15 / 100;
+}
+
 // TP4056 原始双脚编码：(CHRG# << 1) | STDBY#，两脚均低有效。
 inline constexpr uint8_t kPinsBothLow = 0;   // 异常或瞬态，不得确认充满或用于学习压差
 inline constexpr uint8_t kPinsCharging = 1;  // CHRG#=0, STDBY#=1
@@ -142,17 +155,33 @@ struct ChargeEstimate {
         credit = 0;
     }
 
-    /** @brief 没有可信起点时返回 -1。仅保留不足一个百分点的余量，避免恒压期攒下虚假额度。 */
+    /** @brief 没有可信起点时返回 -1。逐百分点按净电流分档累加，仅保留不足 1% 的余量防突跳。 */
     int update(int voltage_percent, int64_t now_us)
     {
         if (percent < 0) return -1;
         if (now_us <= last_us) return percent;
         constexpr uint64_t per_point = uint64_t(kCapacityMah) * 36000000;
-        credit += uint64_t(now_us - last_us) * kChargeLimitMa;
+        uint64_t remain_us = uint64_t(now_us - last_us);
         last_us = now_us;
-        const int ceiling = std::min(99, percent + int(credit / per_point));
-        credit %= per_point;
-        percent = std::clamp(voltage_percent, percent, ceiling);
+        const int max_target = std::clamp(voltage_percent, percent, 99);
+        while (percent < max_target && remain_us > 0) {
+            const uint64_t ma = net_charge_ma(percent);
+            const uint64_t need_credit = per_point - credit;
+            const uint64_t need_us = (need_credit + ma - 1) / ma;
+            if (remain_us < need_us) {
+                credit += remain_us * ma;
+                remain_us = 0;
+                break;
+            }
+            remain_us -= need_us;
+            credit = 0;
+            ++percent;
+        }
+        // 受电压上限或 99% 封顶挡住时只保留不足 1% 的零头，避免恒压期攒下虚假额度。
+        if (remain_us > 0) {
+            const uint64_t ma = net_charge_ma(percent);
+            credit = (credit + remain_us * ma) % per_point;
+        }
         return percent;
     }
 };

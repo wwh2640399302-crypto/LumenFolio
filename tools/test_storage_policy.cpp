@@ -87,14 +87,18 @@ void test_battery_history()
     ChargeEstimate charge;
     check(charge.update(91, 10000000) == -1, "unknown charge origin stays unknown");
     charge.start(5, 1000000);
-    const int64_t one_point_us = (int64_t(kCapacityMah) * 36000000 + kChargeLimitMa - 1) / kChargeLimitMa;
+    const int64_t one_point_us = (int64_t(kCapacityMah) * 36000000 + kNetChargeLimitMa - 1) / kNetChargeLimitMa;
     check(charge.update(76, 11000000) == 5, "charging voltage cannot inflate shutdown charge at ten seconds");
     check(charge.update(91, 1000000 + one_point_us - 1) == 5, "fractional charge never rounds up");
     check(charge.update(91, 1000000 + one_point_us) == 6, "charge rises only after a full point");
     check(charge.update(4, 1000000 + 12 * one_point_us) == 6, "charging stays monotonic at low voltage");
     check(charge.update(97, 1000000 + 13 * one_point_us) == 7, "unused allowance cannot cause jumps");
+    charge.start(90, 0);
+    check(charge.update(100, 23LL * 60 * 1000000) == 93, "CV taper avoids jumping 90 to 99 in 23 minutes");
+    charge.start(89, 0);
+    check(charge.update(100, 20LL * 60 * 1000000) < 95, "crossing 90% switches to slower CV tier");
     charge.start(98, 0);
-    check(charge.update(100, 10 * one_point_us) == 99, "only the charger can report full");
+    check(charge.update(100, 100 * one_point_us) == 99, "only the charger can report full");
 
     DischargeFilter filter{};
     check(filter.update(3660, 1000000) == 3660, "first reading");
