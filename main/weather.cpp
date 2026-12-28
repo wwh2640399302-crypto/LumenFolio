@@ -267,6 +267,25 @@ public:
         const int code = esp_http_client_get_status_code(client);
         ESP_LOGI(kTag, "%s HTTP %d", label, code);
         if (code != 200 || length < 0 || length > int(kPayload)) {
+            int err_used = 0;
+            if (length <= int(kPayload)) {
+                err_used = esp_http_client_read_response(client, reinterpret_cast<char *>(raw.get()), kPayload - 1);
+            }
+            if (err_used > 0) {
+                raw.get()[err_used] = 0;
+                const size_t decoded = inflate_body(raw.get(), static_cast<size_t>(err_used), json.get());
+                const char *text = decoded ? reinterpret_cast<const char *>(json.get())
+                                           : reinterpret_cast<const char *>(raw.get());
+                const size_t text_len = decoded ? decoded : static_cast<size_t>(err_used);
+                ESP_LOGW(kTag, "%s err HTTP %d len=%lld now=%lld body=%.*s",
+                         label, code, static_cast<long long>(length),
+                         static_cast<long long>(time(nullptr)),
+                         static_cast<int>(std::min<size_t>(text_len, 240)), text);
+            } else {
+                ESP_LOGW(kTag, "%s err HTTP %d len=%lld now=%lld (no body)",
+                         label, code, static_cast<long long>(length),
+                         static_cast<long long>(time(nullptr)));
+            }
             if (report_errors) {
                 if (code == 401 || code == 403) status = "天气认证或权限错误";
                 if (code == 429) status = "天气服务请求过于频繁";
