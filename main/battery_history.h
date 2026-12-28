@@ -11,6 +11,21 @@ inline constexpr unsigned kCapacityMah = 1200;
 // Board1 的 TP4056 使用 2 kΩ PROG 电阻。该值仅用于限制估算的增长速度。
 inline constexpr unsigned kChargeLimitMa = 580;
 
+/** @brief 两次报满采样至少间隔两秒。恢复充电或拔线立即取消确认。 */
+struct FullConfirmation {
+    int64_t first_us = -1;
+
+    bool update(bool full, int64_t now_us)
+    {
+        if (!full) {
+            first_us = -1;
+            return false;
+        }
+        if (first_us < 0 || now_us < first_us) first_us = now_us;
+        return now_us - first_us >= 2000000;
+    }
+};
+
 /** @brief 从最近的放电读数起算，最多按额定充电电流累加，端电压只提供第二道上限。 */
 struct ChargeEstimate {
     int percent = -1;

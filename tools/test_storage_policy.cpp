@@ -36,6 +36,12 @@ void test_battery_history()
     check(!allow_idle_sleep(2, true, true), "continuous mode stays responsive");
     check(remaining_mah(100) == kCapacityMah && remaining_mah(0) == 0, "rated battery range");
 
+    FullConfirmation full;
+    check(!full.update(true, 0) && !full.update(true, 1999999), "single full sample waits for confirmation");
+    check(!full.update(false, 2000000) && !full.update(true, 3000000), "interrupted full restarts confirmation");
+    check(full.update(true, 5000000), "repeated full confirmed");
+    check(!full.update(false, 6000000), "charging immediately clears full even at high voltage");
+
     ChargeEstimate charge;
     check(charge.update(91, 10000000) == -1, "unknown charge origin stays unknown");
     charge.start(5, 1000000);

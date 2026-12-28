@@ -321,7 +321,7 @@ constexpr int kMinChargeDropMv = 60;
 constexpr int kMaxChargeDropMv = 300;
 // 高于 4100 mV 已接近 TP4056 4.20 V 恒压限幅，插拔压差不再反映恒流内阻压降。
 constexpr int kCcLearnCeilingMv = 4100;
-constexpr int kFullHoldMv = 4080;
+constexpr int kChargeTaperStartMv = 4080;
 constexpr int kFullVoltageMv = 4200;
 
 int32_t power_nvs_read(const char *key, int32_t fallback)
@@ -522,8 +522,7 @@ int s_last_charging_mv = 0;
 power::ChargeEstimate s_charge_estimate;
 // 旧版 charge_hint 直接保存充电电压推算的百分比，不能作为新版充电起点。
 constexpr int kChargeHintV2 = 1 << 24;
-// TP4056 充满附近会在 CHRG#/STDBY# 之间抖动，充满后保持 100% 直到拔电。
-bool s_full_latched = false;
+power::FullConfirmation s_full_confirmation;
 
 // 由 s_sensor_mutex 串行保护。只复用最近一次空载样本，充电边沿始终重新采集。
 int64_t s_quiet_sample_us = 0;
@@ -590,25 +589,16 @@ void run_power_effects(const power_effects &fx)
 void apply_charge_compensation(board_power_sample_t &sample, bool quiet, power_effects &fx)
 {
     const int64_t now_us = esp_timer_get_time();
-    if (sample.charge == BOARD_CHARGE_FULL) {
-        s_full_latched = true;
+    const bool full = sample.charge == BOARD_CHARGE_FULL;
+    if (s_full_confirmation.update(full, now_us)) {
         sample.percent = 100;
         s_charge_estimate.start(99, now_us);
         s_last_charging_mv = 0;
         return;
     }
+    // 首次报满仍按充电估算，避免单次异常把进度推到 99% 或 100%。
+    if (full) sample.charge = BOARD_CHARGE_CHARGING;
     if (sample.charge == BOARD_CHARGE_CHARGING) {
-        if (s_full_latched && sample.millivolts >= kFullHoldMv) {
-            // 充满后 TP4056 在 CHRG#/STDBY# 间抖动时同时锁存 100% 与 full，避免 99↔100 与图标来回闪。
-            sample.charge = BOARD_CHARGE_FULL;
-            sample.percent = 100;
-            s_charge_estimate.start(99, now_us);
-            if (quiet) s_last_charging_mv = sample.millivolts;
-            return;
-        }
-        if (s_full_latched && sample.millivolts < kFullHoldMv) {
-            s_full_latched = false;
-        }
         if (s_last_charge == BOARD_CHARGE_IDLE) {
             // 使用用户上次看到的可信放电值。插电同时启动 Wi-Fi 时也能取到这个基准。
             const auto &history = s_battery_history;
@@ -626,8 +616,8 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet, power_e
         }
         // 恒压（CV）阶段充电电流趋近 0，IR 压降同步衰减；在 4080–4200 mV 区间线性收敛补偿值。
         int effective_drop = s_charge_drop_mv;
-        if (sample.millivolts >= kFullHoldMv) {
-            const int span = kFullVoltageMv - kFullHoldMv;
+        if (sample.millivolts >= kChargeTaperStartMv) {
+            const int span = kFullVoltageMv - kChargeTaperStartMv;
             const int remain = std::max(0, kFullVoltageMv - sample.millivolts);
             effective_drop = (s_charge_drop_mv * remain + span / 2) / span;
         }
@@ -639,7 +629,6 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet, power_e
         return;
     }
     if (sample.charge == BOARD_CHARGE_IDLE) {
-        s_full_latched = false;
         if (quiet && s_last_charge == BOARD_CHARGE_CHARGING && s_last_charging_mv > 0 &&
             sample.millivolts < kCcLearnCeilingMv && s_last_charging_mv > sample.millivolts + 40) {
             const int delta = std::clamp(s_last_charging_mv - sample.millivolts, kMinChargeDropMv, kMaxChargeDropMv);
@@ -670,7 +659,8 @@ void publish_power(const board_power_sample_t &sample, bool valid, power_effects
                               s_last_charge != BOARD_CHARGE_FULL;
     const bool moved = plugged && !sample.percent_unknown &&
                        (std::abs(int(sample.percent) - s_last_percent) >= 5 ||
-                        (sample.charge == BOARD_CHARGE_FULL && s_last_charge != BOARD_CHARGE_FULL));
+                        (sample.percent == 99 && s_last_percent < 99) ||
+                       (sample.charge == BOARD_CHARGE_FULL && s_last_charge != BOARD_CHARGE_FULL));
     if (plugged && (moved || just_plugged)) {
         fx.write_charge_hint = true;
         fx.charge_hint = sample.percent_unknown ? 0 :
@@ -2645,7 +2635,7 @@ extern "C" void app_main(void)
         lumenfolio::board_sleep::enter(power::kChargeCheckSeconds);
     }
     if (sampled) {
-        if (initial.charge == BOARD_CHARGE_CHARGING) {
+        if (initial.charge == BOARD_CHARGE_CHARGING || initial.charge == BOARD_CHARGE_FULL) {
             // 从关机检测到接电时才开始计时，深睡等待充电器的时间不计入充电。
             const auto reason = esp_reset_reason();
             int baseline = -1;
