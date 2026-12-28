@@ -595,6 +595,9 @@ class FrameBridge:
                     self.reset_response = None
                     self.unpair_task = asyncio.create_task(self.forget_reset_device(self.client))
                 return packet
+            elif action == '/write' and data == b'\x06':
+                # 单字节保活独立于 HTTP 请求，保留正在跟踪的请求前缀。
+                await self.client.write_gatt_char(WRITE, data, response=True)
             elif action == '/write' and data and data[0] in (1, 2, 3, 4, 5):
                 await self.client.write_gatt_char(WRITE, data, response=data[0] != 4)
                 if data[0] in (1, 3):
