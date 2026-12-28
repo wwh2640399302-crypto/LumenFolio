@@ -67,12 +67,17 @@ struct DischargeFilter {
     }
 };
 
-/** @brief 每小时第一份可信电量，时钟使用 RTC 单调秒，网络校时不会改动样本间隔。 */
+// RTC 中用单字节哨兵保持样本为 8 字节，接口序列化时还原为 null。
+inline constexpr uint8_t kUnknownPercent = 255;
+
+/** @brief 每小时第一份电压样本，时钟使用 RTC 单调秒，网络校时不会改动样本间隔。 */
 struct BatteryPoint {
     uint32_t second;
     uint16_t mv;
     uint8_t percent;
     bool plugged;
+
+    bool has_percent() const { return percent <= 100; }
 };
 
 /** @brief 保留最近 48 小时的整点分桶和最新值。充电或时间回退时重新建立放电基线。 */
@@ -98,7 +103,7 @@ struct BatteryHistory {
     void record(BatteryPoint point)
     {
         if (count && point.second < latest.second) *this = {};
-        if (point.plugged) {
+        if (point.plugged || !point.has_percent()) {
             discharging = false;
         } else if (!discharging) {
             baseline = point;

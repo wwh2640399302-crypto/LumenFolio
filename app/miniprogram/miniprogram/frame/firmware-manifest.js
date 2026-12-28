@@ -1,14 +1,14 @@
 module.exports = {
-  "name": "0.5.8-Release",
-  "version": "0.5.8",
-  "build": 5008,
+  "name": "0.5.9-Release",
+  "version": "0.5.9",
+  "build": 5009,
   "hardware": "Board1",
   "notes": [
-    "修复低电关机后接入电源时电量显示过高的问题",
-    "按电池容量和充电时间估算电量"
+    "充电时保留电压和充电状态记录",
+    "修复低电关机后接入电源时电量显示过高的问题"
   ],
   "project": "LumenFolio",
-  "imageId": "34e1e10ce1dec5835f91d8b30a5c2fddacbdc9a1ed5a8c8ab29a2e8e1632724a",
+  "imageId": "deae9f5f7ffe0f9564c0b3e0c8b7e59898920e39dac045451b5717bbbb7cb8c2",
   "size": 2363392,
-  "sha256": "8a40d3ef625df969e0c3b37c1c38a3ddafc7d05066c55ae59be5503127c1fd3f"
+  "sha256": "70ac729cf612412a04b94bca562641607177bc684701bd95f9fb56ddaaeb1263"
 }

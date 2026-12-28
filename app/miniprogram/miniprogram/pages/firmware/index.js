@@ -472,7 +472,11 @@ Page({
           }
           lines.push("age_s,mV,percent,plugged")
           for (const row of history.samples) {
-            if (Array.isArray(row) && row.length === 4 && row.every(Number.isInteger)) lines.push(row.join(","))
+            if (!Array.isArray(row) || row.length !== 4) continue
+            const [age, mv, percent, plugged] = row
+            if (![age, mv, plugged].every(Number.isInteger)) continue
+            if (percent !== null && !Number.isInteger(percent)) continue
+            lines.push(row.join(","))
           }
         }
       } finally {

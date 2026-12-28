@@ -214,11 +214,6 @@ uint8_t record_battery(const board_power_sample_t &sample, bool valid)
     uint8_t shown = sample.percent;
     if (plugged) {
         s_discharge = {};
-        if (sample.percent_unknown) {
-            std::lock_guard lock(s_history_mutex);
-            s_battery_history.discharging = false;
-            return shown;
-        }
     } else if (!valid) {
         return shown;
     } else {
@@ -227,8 +222,9 @@ uint8_t record_battery(const board_power_sample_t &sample, bool valid)
         else shown = std::max<uint8_t>(21, board_power_percent(filtered));
     }
     std::lock_guard lock(s_history_mutex);
+    const uint8_t percent = sample.percent_unknown ? power::kUnknownPercent : shown;
     s_battery_history.record({static_cast<uint32_t>(now / 1000000),
-                              static_cast<uint16_t>(sample.millivolts), shown, plugged});
+                              static_cast<uint16_t>(sample.millivolts), percent, plugged});
     return shown;
 }
 
@@ -2366,8 +2362,10 @@ static esp_err_t send_battery_history(httpd_req_t *request)
         const auto &point = last ? history.latest : history.points[(history.start + i) % history.kSlots];
         const uint32_t age = now - point.second;
         if (age > 48 * 3600 || (!last && point.second == history.latest.second)) continue;
-        append(json, sizeof(json), &used, "%s[%u,%u,%u,%u]", written++ ? "," : "",
-               unsigned(age), unsigned(point.mv), unsigned(point.percent), unsigned(point.plugged));
+        char percent[5] = "null";
+        if (point.has_percent()) snprintf(percent, sizeof(percent), "%u", unsigned(point.percent));
+        append(json, sizeof(json), &used, "%s[%u,%u,%s,%u]", written++ ? "," : "",
+               unsigned(age), unsigned(point.mv), percent, unsigned(point.plugged));
     }
     append(json, sizeof(json), &used, "]}");
     return http_send_json(request, nullptr, json);

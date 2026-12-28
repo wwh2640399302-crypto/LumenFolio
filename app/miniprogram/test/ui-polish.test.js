@@ -310,7 +310,7 @@ test("设备信息按相框额定容量换算余量，复制诊断才读取历�
     lastStatus: { battery_percent: 34, battery_mv: 3670, charge: "idle" },
     async batteryHistory() {
       calls++
-      return { estimated_ma10: 165, discharge_s: 172800, last_shutdown: [180, 3380, 4], samples: [[0, 3670, 34, 0], ["private"]] }
+      return { estimated_ma10: 165, discharge_s: 172800, last_shutdown: [180, 3380, 4], samples: [[120, 4164, null, 1], [0, 3670, 34, 0], ["private"]] }
     },
   }
   const page = loadPage("pages/firmware/index.js", {
@@ -328,6 +328,7 @@ test("设备信息按相框额定容量换算余量，复制诊断才读取历�
   await page.copyDiagnostics()
   assert.equal(calls, 1)
   assert.match(copied, /estimated_avg_ma=16.5/)
+  assert.match(copied, /120,4164,,1/)
   assert.match(copied, /0,3670,34,0/)
   assert.match(copied, /last_shutdown_mv=3380/)
   page.renderDeviceInfo(session, { ...session.lastStatus, battery_percent: null, charge: "charging" })

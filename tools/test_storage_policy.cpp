@@ -54,6 +54,14 @@ void test_battery_history()
     check(filter.update(3636, 302000000) == 3648, "five minute voltage response");
     check(filter.update(3700, 1) == 3700, "invalid RTC gap resets filter");
 
+    BatteryHistory startup{};
+    startup.record({1, 4164, kUnknownPercent, true});
+    startup.record({240, 3555, 15, false});
+    check(startup.points[0].mv == 4164 && startup.points[0].plugged && !startup.points[0].has_percent(),
+          "unanchored charge retains voltage without inventing a percentage");
+    check(startup.baseline.percent == 15 && startup.estimated_tenths_ma() < 0,
+          "unknown charge is never a discharge baseline");
+
     BatteryHistory shutdown{};
     shutdown.record({15, 3380, 4, false});
     shutdown.mark_shutdown();
