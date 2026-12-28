@@ -36,62 +36,72 @@ inline constexpr uint8_t kStateCharging = 1;
 inline constexpr uint8_t kStateFull = 2;
 inline constexpr uint8_t kStateIdle = 3;
 
-inline constexpr int64_t kFullConfirmUs = 2000000;      // 满电确认：连续 2 秒且至少两次采样
-inline constexpr int64_t kRechargeConfirmUs = 10000000; // 复充或持续双低：限时 10 秒退出满电
+inline constexpr int64_t kFullConfirmUs = 2000000;       // 满电确认：连续 2 秒报 10
+inline constexpr int64_t kFullPulseWindowUs = 60000000;  // 满电脉冲统计窗口：60 秒
+inline constexpr uint8_t kFullPulseCount = 3;            // 窗口内出现 3 次高压 10 脉冲即锁存满电
+inline constexpr int kFullPulseMinMv = 4150;             // 允许计入满电脉冲的最低端电压
 
-/** @brief 双向限时去抖的充满确认器：拔电立即清除，复充或持续双低最多保持 10 秒。 */
+/** @brief TP4056 充满确认与锁存器：连续 2 s 或 60 s 内 ≥3 次高压 10 脉冲即锁存，拔线（11）清除。 */
 struct FullConfirmation {
     bool confirmed = false;
     int64_t full_first_us = -1;
-    int64_t leave_first_us = -1;
+    int64_t pulse_first_us = -1;
+    uint8_t pulse_count = 0;
+    uint8_t last_pins = kPinsIdle;
 
-    bool pending() const { return full_first_us >= 0 || leave_first_us >= 0; }
+    bool pending() const { return !confirmed && full_first_us >= 0; }
 
     /** @brief 返回待复核的等待毫秒数；无待定状态返回 0。 */
     uint32_t recheck_delay_ms(int64_t now_us) const
     {
-        if (full_first_us >= 0) {
-            const int64_t elapsed = now_us >= full_first_us ? now_us - full_first_us : 0;
-            if (elapsed >= kFullConfirmUs) return 200;
-            return static_cast<uint32_t>((kFullConfirmUs - elapsed + 999) / 1000) + 50;
-        }
-        if (leave_first_us >= 0) {
-            const int64_t elapsed = now_us >= leave_first_us ? now_us - leave_first_us : 0;
-            if (elapsed >= kRechargeConfirmUs) return 200;
-            return static_cast<uint32_t>((kRechargeConfirmUs - elapsed + 999) / 1000) + 50;
-        }
-        return 0;
+        if (confirmed || full_first_us < 0) return 0;
+        const int64_t elapsed = now_us >= full_first_us ? now_us - full_first_us : 0;
+        if (elapsed >= kFullConfirmUs) return 200;
+        return static_cast<uint32_t>((kFullConfirmUs - elapsed + 999) / 1000) + 50;
     }
 
-    bool update(uint8_t pins, int64_t now_us)
+    bool update(uint8_t pins, int64_t now_us, int mv = 0)
     {
         if (pins == kPinsIdle) {
             confirmed = false;
             full_first_us = -1;
-            leave_first_us = -1;
+            pulse_first_us = -1;
+            pulse_count = 0;
+            last_pins = pins;
             return false;
         }
+        if (confirmed) {
+            last_pins = pins;
+            return true;
+        }
         if (pins == kPinsFull) {
-            leave_first_us = -1;
-            if (confirmed) return true;
             if (full_first_us < 0 || now_us < full_first_us) full_first_us = now_us;
-            if (now_us - full_first_us >= kFullConfirmUs) {
+            // 仅在由非 10 跳到 10 且端电压足够高时计为一次有效截止脉冲，防单次毛刺误锁存。
+            if (last_pins != kPinsFull && mv >= kFullPulseMinMv) {
+                if (pulse_first_us < 0 || now_us < pulse_first_us ||
+                    now_us - pulse_first_us > kFullPulseWindowUs) {
+                    pulse_first_us = now_us;
+                    pulse_count = 1;
+                } else if (pulse_count < UINT8_MAX) {
+                    ++pulse_count;
+                }
+            }
+            last_pins = pins;
+            if (now_us - full_first_us >= kFullConfirmUs || pulse_count >= kFullPulseCount) {
                 confirmed = true;
                 full_first_us = -1;
                 return true;
             }
             return false;
         }
-        // kPinsCharging (01) 或 kPinsBothLow (00) 都不能确认充满。
+        // kPinsCharging (01) 或 kPinsBothLow (00) 都重置连续确认，但保留 60 秒脉冲计数窗。
         full_first_us = -1;
-        if (!confirmed) return false;
-        if (leave_first_us < 0 || now_us < leave_first_us) leave_first_us = now_us;
-        if (now_us - leave_first_us >= kRechargeConfirmUs) {
-            confirmed = false;
-            leave_first_us = -1;
-            return false;
+        if (pulse_first_us >= 0 && (now_us < pulse_first_us || now_us - pulse_first_us > kFullPulseWindowUs)) {
+            pulse_first_us = -1;
+            pulse_count = 0;
         }
-        return true;
+        last_pins = pins;
+        return false;
     }
 };
 

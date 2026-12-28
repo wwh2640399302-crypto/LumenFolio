@@ -27,6 +27,8 @@ constexpr uint32_t kEventHoldMs = 200;    // 常规提示峰值保持
 constexpr uint32_t kWakeFadeMs = 140;     // 唤醒白灯渐亮/渐灭时长
 constexpr uint32_t kWakeHoldMs = 260;     // 唤醒白灯峰值保持（总计约 540 ms）
 constexpr uint32_t kSteadyFadeMs = 280;   // 常亮切换与熄灯渐变时长
+constexpr uint32_t kFullHoldMs = 2400;    // 满电绿灯常亮保持时长
+constexpr uint32_t kFullDipMs = 260;      // 满电绿灯间歇暗下的渐灭时长
 constexpr uint32_t kHoldMs = 1200;        // 电量提示总时长：约 1.2 s
 constexpr uint8_t kBrightness = 32;       // 0–255，3V3 直驱单颗，先压低
 constexpr uint8_t kWakeBrightness = 64;   // 唤醒白灯稍亮一些，避免浅睡/亮环境下漏看
@@ -77,18 +79,20 @@ int event_rank(led_event_t event)
     }
 }
 
-// 刷新与 USB 传输优先，其次无线传输、移动磁盘、Pair 等待和充电。
+// 刷新与 USB 传输优先，其次无线传输、移动磁盘、Pair 等待、按键电量提示、满电与充电。
 int state_rank(led_state_t state)
 {
     switch (state) {
-    case LED_STATE_EPD_BUSY:  return 0;
-    case LED_STATE_USB_XFER:  return 0;
-    case LED_STATE_BLE_XFER:  return 1;
-    case LED_STATE_WIFI_XFER: return 1;
-    case LED_STATE_USB_DISK:  return 2;
-    case LED_STATE_PAIR_WAIT: return 3;
-    case LED_STATE_CHARGING:  return 4;
-    default:                  return 5;
+    case LED_STATE_EPD_BUSY:     return 0;
+    case LED_STATE_USB_XFER:     return 0;
+    case LED_STATE_BLE_XFER:     return 1;
+    case LED_STATE_WIFI_XFER:    return 1;
+    case LED_STATE_USB_DISK:     return 2;
+    case LED_STATE_PAIR_WAIT:    return 3;
+    case LED_STATE_BATTERY_HOLD: return 4;
+    case LED_STATE_FULL:         return 5;
+    case LED_STATE_CHARGING:     return 6;
+    default:                     return 7;
     }
 }
 
@@ -103,7 +107,7 @@ std::atomic<bool> s_suspend_requested{false};
 event_item s_pending[kQueueDepth];
 uint8_t s_pending_count;
 std::atomic<bool> s_state_on[LED_STATE_COUNT];
-uint8_t s_battery_percent;
+std::atomic<uint8_t> s_battery_percent{50};
 color s_current = kOff;
 bool s_led_written = false;
 
@@ -180,8 +184,10 @@ bool active_state(led_state_t *out)
 color state_color(led_state_t state)
 {
     switch (state) {
-    case LED_STATE_PAIR_WAIT: return kWhite;
-    case LED_STATE_CHARGING:  return battery_color(s_battery_percent);
+    case LED_STATE_PAIR_WAIT:    return kWhite;
+    case LED_STATE_BATTERY_HOLD: return battery_color(s_battery_percent.load());
+    case LED_STATE_FULL:         return kGreen;
+    case LED_STATE_CHARGING:     return battery_color(s_battery_percent.load());
     case LED_STATE_BLE_XFER:  return kBlue;
     case LED_STATE_WIFI_XFER: return kCyan;
     case LED_STATE_EPD_BUSY:  return kYellow;
@@ -193,7 +199,7 @@ color state_color(led_state_t state)
 
 bool state_is_steady(led_state_t state)
 {
-    return state == LED_STATE_CHARGING || state == LED_STATE_USB_DISK;
+    return state == LED_STATE_CHARGING || state == LED_STATE_BATTERY_HOLD || state == LED_STATE_USB_DISK;
 }
 
 uint32_t state_half_ms(led_state_t state)
@@ -328,9 +334,9 @@ void play(const event_item &item)
         pulse(kYellow, 100, kShortHoldMs, kStateYieldNone, ev_rank);
         break;
     case LED_EV_BATTERY: {
-        s_battery_percent = item.percent;
+        s_battery_percent.store(item.percent > 100 ? 100 : item.percent);
         const uint32_t hold_ms = kHoldMs > 2 * kEventFadeMs ? (kHoldMs - 2 * kEventFadeMs) : kEventHoldMs;
-        pulse(battery_color(item.percent), kEventFadeMs, hold_ms, 3, ev_rank);
+        pulse(battery_color(s_battery_percent.load()), kEventFadeMs, hold_ms, 4, ev_rank);
         break;
     }
     case LED_EV_NO_IMAGE:
@@ -352,6 +358,17 @@ void play(const event_item &item)
 // 持续状态的一个节拍：常亮平滑过渡并保持，呼吸态则渐亮渐灭。
 void beat(led_state_t state)
 {
+    if (state == LED_STATE_FULL) {
+        if (!fade_to(kGreen, kSteadyFadeMs, true, true, state)) {
+            return;
+        }
+        // 满电绿灯常亮，间歇平滑暗一下再恢复，便于肉眼区分充电态。
+        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(kFullHoldMs)) != 0) {
+            return;
+        }
+        fade_to(kOff, kFullDipMs, true, true, state);
+        return;
+    }
     if (state_is_steady(state)) {
         if (!fade_to(state_color(state), kSteadyFadeMs, true, true, state)) {
             return;
@@ -456,4 +473,27 @@ esp_err_t led_state_set(led_state_t state, bool on)
     }
     if (s_state_on[state].exchange(on) != on && s_task) xTaskNotifyGive(s_task);
     return ESP_OK;
+}
+
+void led_battery_set_percent(uint8_t percent)
+{
+    const uint8_t clamped = percent > 100 ? 100 : percent;
+    if (s_battery_percent.exchange(clamped) != clamped &&
+        (s_state_on[LED_STATE_CHARGING] || s_state_on[LED_STATE_BATTERY_HOLD]) && s_task) {
+        xTaskNotifyGive(s_task);
+    }
+}
+
+esp_err_t led_fsm_set_battery_hold(bool on, uint8_t percent)
+{
+    if (on) s_battery_percent.store(percent > 100 ? 100 : percent);
+    return led_state_set(LED_STATE_BATTERY_HOLD, on);
+}
+
+bool led_fsm_any_state_active(void)
+{
+    for (int i = 0; i < LED_STATE_COUNT; ++i) {
+        if (s_state_on[i].load()) return true;
+    }
+    return false;
 }

@@ -38,6 +38,8 @@ typedef enum {
 typedef enum {
     LED_STATE_PAIR_WAIT = 0,  // 白色慢闪
     LED_STATE_CHARGING,       // 电量颜色常亮
+    LED_STATE_FULL,           // 绿灯常亮，间歇平滑暗一下
+    LED_STATE_BATTERY_HOLD,   // 按键唤醒后持续显示电量色（5 秒）
     LED_STATE_BLE_XFER,       // 蓝色快闪
     LED_STATE_WIFI_XFER,      // 青色快闪
     LED_STATE_EPD_BUSY,       // 黄色慢闪
@@ -70,6 +72,15 @@ esp_err_t led_event_post(led_event_t event, uint8_t percent);
  * @note 充电颜色用最近一次已经播放的电量百分比；还没播过则按 0。标记是单字节，任务间直接写，不加锁。
  */
 esp_err_t led_state_set(led_state_t state, bool on);
+
+/** @brief 更新电量色百分比（供充电与 KEY3 电量提示共用），若当前正显示电量态则即时刷新。 */
+void led_battery_set_percent(uint8_t percent);
+
+/** @brief 开关 KEY3 5 秒电量提示灯。 */
+esp_err_t led_fsm_set_battery_hold(bool on, uint8_t percent);
+
+/** @brief 当前是否有任意持续灯语处于开启状态（用于判断灯是否暗着）。 */
+bool led_fsm_any_state_active(void);
 
 /**
  * @brief 熄灯并停住灯语任务，进入深度睡眠前调用。

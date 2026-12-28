@@ -93,6 +93,9 @@ void app_sample_power_now(void);
 /** @brief 查询当前是否处于充电、充满或 USB 枚举等外部供电状态。 */
 bool app_external_power(void);
 
+/** @brief 返回最近一次可信电量百分比，未知时回退 50。 */
+uint8_t app_battery_percent(void);
+
 /** @brief HTTP 服务启动后注册设备画面上传、浏览和管理接口。 */
 esp_err_t app_register_frame_browse(void);
 void app_frame_precache_thumbs(void);

@@ -619,7 +619,7 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet, bool ed
         ESP_LOGW(kTag, "TP4056 双脚同低(00)，电压 %d mV，按有外供但非充满处理", sample.millivolts);
     }
     const bool was_pending = s_full_confirmation.pending();
-    const bool full_confirmed = s_full_confirmation.update(pins, now_us);
+    const bool full_confirmed = s_full_confirmation.update(pins, now_us, sample.millivolts);
     const bool pending = s_full_confirmation.pending();
     if (!was_pending && pending) fx.reschedule_power = true;
 
@@ -708,14 +708,19 @@ void publish_power(const board_power_sample_t &sample, bool valid, power_effects
         fx.write_charge_hint = true;
         fx.charge_hint = 0;
     }
+    const bool is_full = sample.charge == BOARD_CHARGE_FULL;
+    if (!sample.percent_unknown) led_battery_set_percent(shown.percent);
     if (s_last_percent < 0 || just_plugged || moved) {
-        led_event_post(LED_EV_BATTERY, sample.percent_unknown ? 50 : shown.percent);
+        if (!led_fsm_any_state_active()) {
+            led_event_post(LED_EV_BATTERY, sample.percent_unknown ? 50 : shown.percent);
+        }
         s_last_percent = sample.percent;
     } else if (charge_changed && !sample.percent_unknown) {
         // 充满切回充电（100% -> 99%）不重播灯语，但同步基准避免后续 99%->100% 误判。
         s_last_percent = sample.percent;
     }
-    led_state_set(LED_STATE_CHARGING, plugged);
+    led_state_set(LED_STATE_CHARGING, plugged && !is_full);
+    led_state_set(LED_STATE_FULL, is_full);
     const bool ext = plugged || usb_serial_jtag_is_connected() || usb_disk_active();
     s_low_battery.observe(sample.percent, ext, valid, esp_timer_get_time());
     const bool unplugged = !plugged && s_last_charge != BOARD_CHARGE_IDLE;
@@ -729,7 +734,7 @@ void publish_power(const board_power_sample_t &sample, bool valid, power_effects
     const auto level = settling && !ext ? power::current() : power::classify(
         sample.percent, ext, false, power::shutdown_confirmed(s_low_battery.strikes, ext));
     const bool level_changed = s_level.exchange(level) != level;
-    deviceStatusSetWifiIdleMs(ext ? 0 : (level == power::Level::protect ? 3000 : 10000));
+    deviceStatusSetWifiIdleMs(level == power::Level::protect ? 3000 : 10000);
     const bool changed = s_plugged.exchange(plugged) != plugged;
     fx.notify_usb = changed;
     if (level == power::Level::shutdown && valid) {
@@ -1189,8 +1194,10 @@ void power_guard_task(void *)
         // 浅睡中可能错过充电边沿，守护任务醒来时用实际电平兜底。
         const bool charging = board_power_charge() != BOARD_CHARGE_IDLE;
         if (charging != s_plugged && s_power_task) xTaskNotify(s_power_task, kPowerNotifyEdge, eSetBits);
-        const bool powered = charging || usb_serial_jtag_is_connected() || usb_disk_active();
-        if (s_serial_console_resume_pending.load() && !usb_disk_active()) {
+        const bool usb_serial = usb_serial_jtag_is_connected();
+        const bool usb_disk = usb_disk_active();
+        const bool powered = charging || usb_serial || usb_disk;
+        if (s_serial_console_resume_pending.load() && !usb_disk) {
             app_serial_console_resume();
         }
         const bool online = powered || board_ble_active() || board_wifi_active();
@@ -1199,13 +1206,13 @@ void power_guard_task(void *)
         if (powered != was_powered) {
             usb_disk_notify_config_changed();
             if (s_serial_task) xTaskNotifyGive(s_serial_task);
-            if (powered) board_wifi_start_sta();
             if (power::current() != power::Level::shutdown) board_ble_refresh_advertising();
         }
         was_powered = powered;
-        if (!powered && !busy && board_wifi_active()) board_wifi_stop(true);
+        // 充电时也允许空闲 Wi-Fi 在 10 s 后停用，避免常开射频拖慢充电并挡住 TP4056 截止报满。
+        if (!busy && board_wifi_active()) board_wifi_stop(true);
         const auto level = power::current();
-        deviceStatusSetWifiIdleMs(powered ? 0 : (level == power::Level::protect ? 3000 : 10000));
+        deviceStatusSetWifiIdleMs(level == power::Level::protect ? 3000 : 10000);
         if (level == power::Level::shutdown && !busy && !external_power()) {
             if (!begin_sleep_transition()) continue;
 #if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
@@ -1225,12 +1232,14 @@ void power_guard_task(void *)
         // 间歇档也需检查僵尸连接。关闭随时蓝牙时，空闲连接仍可浅睡，断开后再按原策略深睡。
         const bool connected = !powered && !busy && board_ble_connected();
 #if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
+        // 无 USB 串口/磁盘会话且无线与显示空闲时，充电态也允许自动浅睡以降低系统负载。
+        const bool charge_sleep = charging && !usb_serial && !usb_disk;
         // 波形期只释放满频锁，另持禁浅睡锁，避免自动浅睡改变面板控制脚。
-        const bool can_slow = awake && !powered && !s_sleep_hold && !board_wifi_active() &&
+        const bool can_slow = awake && !usb_serial && !usb_disk && !s_sleep_hold && !board_wifi_active() &&
                               !board_ble_needs_full_speed() && !ota_busy &&
                               s_frame_transfer_count.load() == 0;
         const bool standby = can_slow && !busy && !board_keys_interacting() &&
-                             power::allow_idle_sleep(standby_mode, keep_ble, connected);
+                             (charge_sleep || power::allow_idle_sleep(standby_mode, keep_ble, connected));
         // 满频锁刚释放时仍保留直接重刷的手感，持续闲置才采用唤醒首击。
         board_keys_set_standby(standby && standby_mode == 1 && esp_timer_get_time() - s_idle_since_us >= 10000000);
         if (was_standby && !standby && !powered && display == display_state::idle) app_sample_power_now();
@@ -1247,7 +1256,7 @@ void power_guard_task(void *)
         }
         if (!panel && panel_locked) esp_pm_lock_release(panel_lock);
         panel_locked = panel;
-        if (standby && keep_ble) {
+        if (standby && (keep_ble || charge_sleep)) {
             wait_ticks = pdMS_TO_TICKS(5000);
             continue;
         }
@@ -2270,6 +2279,13 @@ bool app_external_power()
     return external_power();
 }
 
+uint8_t app_battery_percent()
+{
+    board_power_sample_t sample = {};
+    if (deviceStatusPower(&sample) && !sample.percent_unknown) return sample.percent;
+    return 50;
+}
+
 void app_weather_network_done()
 {
     otaStatus_t ota = {};
@@ -2665,7 +2681,6 @@ extern "C" void app_main(void)
     if (led != ESP_OK) {
         ESP_LOGW(kTag, "LED 不可用：%s，继续运行", esp_err_to_name(led));
     }
-    if (aux_wake) led_event_post(LED_EV_WAKE, 0);
     otaServiceSetTransferLight(ota_transfer_light);
 
     // 必须先于 nvs_flash_init()：待确认镜像遇到 NVS 错误时不能擦除，

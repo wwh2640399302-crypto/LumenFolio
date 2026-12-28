@@ -41,31 +41,37 @@ void test_battery_history()
     check(remaining_mah(100) == kCapacityMah && remaining_mah(0) == 0, "rated battery range");
 
     FullConfirmation full;
-    check(!full.update(kPinsFull, 0) && full.pending() && full.recheck_delay_ms(0) > 2000,
+    check(!full.update(kPinsFull, 0, 4197) && full.pending() && full.recheck_delay_ms(0) > 2000,
           "single full sample waits for confirmation");
-    check(!full.update(kPinsFull, kFullConfirmUs - 1), "full before two seconds stays pending");
-    check(!full.update(kPinsCharging, kFullConfirmUs) && !full.pending(),
-          "charging cancels pending full");
-    check(!full.update(kPinsFull, 3000000) && !full.update(kPinsBothLow, 5500000) && !full.pending(),
+    check(!full.update(kPinsFull, kFullConfirmUs - 1, 4197), "full before two seconds stays pending");
+    check(!full.update(kPinsCharging, kFullConfirmUs, 4230) && !full.pending(),
+          "charging cancels pending full timer");
+    // 从未接电复位后单独验证高压 10 脉冲计数：低压脉冲与双低不计入，60 s 内第 3 次高压 10 锁存满电。
+    check(!full.update(kPinsIdle, 2500000, 4100), "reset confirmation state");
+    check(!full.update(kPinsFull, 3000000, 4100) && !full.update(kPinsCharging, 3500000, 4220),
+          "low-voltage full pulse ignored");
+    check(!full.update(kPinsFull, 4000000, 4197) && !full.update(kPinsBothLow, 4500000, 4220),
           "both-low pins cannot confirm full");
-    check(!full.update(kPinsFull, 6000000) && full.update(kPinsFull, 6000000 + kFullConfirmUs) && !full.pending(),
-          "repeated full confirmed");
-    check(full.update(kPinsCharging, 9000000) && full.pending(),
-          "brief recharge stays debounced");
-    check(full.update(kPinsFull, 11000000) && !full.pending(),
-          "returning to full cancels recharge debounce");
-    check(full.update(kPinsCharging, 12000000) && full.update(kPinsCharging, 12000000 + kRechargeConfirmUs - 1),
-          "recharge held until bounded timeout");
-    check(!full.update(kPinsCharging, 12000000 + kRechargeConfirmUs) && !full.pending(),
-          "sustained recharge clears full even at high voltage");
-    check(!full.update(kPinsFull, 25000000) && full.update(kPinsFull, 25000000 + kFullConfirmUs),
-          "can re-confirm full after recharge");
-    check(full.update(kPinsBothLow, 28000000) && !full.update(kPinsBothLow, 28000000 + kRechargeConfirmUs),
-          "sustained both-low fault exits full after bounded timeout");
-    check(!full.update(kPinsFull, 40000000) && full.update(kPinsFull, 40000000 + kFullConfirmUs),
-          "can re-confirm full before unplug test");
-    check(!full.update(kPinsIdle, 42000001) && !full.confirmed && !full.pending(),
-          "unplug clears full immediately");
+    check(!full.update(kPinsFull, 15000000, 4200) && !full.update(kPinsCharging, 16000000, 4230),
+          "second high-voltage pulse stays pending");
+    check(full.update(kPinsFull, 25000000, 4197) && !full.pending(),
+          "three high-voltage full pulses within 60s latch full");
+    check(full.update(kPinsCharging, 50000000, 4230) && full.update(kPinsCharging, 999999999, 4070),
+          "latched full holds across charging bounces until unplug");
+    check(!full.update(kPinsIdle, 1000000000, 4070) && !full.confirmed && !full.pending(),
+          "unplug clears latched full immediately");
+    // 连续 2 秒报 10 同样锁存满电。
+    check(!full.update(kPinsFull, 1001000000, 4197) && full.update(kPinsFull, 1001000000 + kFullConfirmUs, 4197),
+          "continuous two-second full latches");
+    check(!full.update(kPinsIdle, 1005000000, 4070) && !full.confirmed,
+          "unplug clears continuous-confirmed full");
+    // 超过 60 秒窗口的旧脉冲不累计到新窗口。
+    check(!full.update(kPinsFull, 2000000000, 4200) && !full.update(kPinsCharging, 2001000000, 4227),
+          "first pulse in old window");
+    check(!full.update(kPinsFull, 2070000000, 4200) && !full.update(kPinsCharging, 2071000000, 4227),
+          "window resets after 60 seconds");
+    check(!full.update(kPinsFull, 2080000000, 4200),
+          "second pulse in new window does not latch yet");
 
     ChargeEventLog charge_log{};
     charge_log.record({1, 4190, 99, ChargeEvent::pack(kPinsCharging, kStateCharging, false, false)});

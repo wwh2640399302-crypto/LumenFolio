@@ -22,7 +22,7 @@ constexpr const char *kTag = "keys";
 constexpr uint32_t kScanMs = 10;
 constexpr uint32_t kStableMs = 50;
 constexpr uint32_t kAuxLongPressMs = 2000;
-constexpr uint32_t kAuxWakeWindowMs = 10000;
+constexpr uint32_t kAuxWakeWindowMs = 5000;
 // 刷屏结束后面板电源/升压还有一段收尾，给按键一个短冷却窗，避免把这段
 // 干扰当成一次新的按下。
 constexpr uint32_t kUnlockCooldownMs = 500;
@@ -166,24 +166,26 @@ void key_task(void *)
         pressed_at[i] = now0;
     }
 
-    // 深睡由 KEY3 唤醒时，首次按下只负责唤醒。若任务启动时键已松开，也仍把
-    // 本次唤醒视作第一次按下，从当前时刻开启完整 10 秒窗口。
+    // 深睡由 KEY3 唤醒时，首次按下只负责唤醒并点亮电量灯；若启动时已松开，
+    // 直接从当前时刻开启完整 5 秒二次判定窗口。
     if (s_aux_wake && s_released) stable[kAuxIndex] = false;
     bool aux_waiting_release = s_aux_wake && stable[kAuxIndex];
     bool aux_waiting_second = s_aux_wake && !stable[kAuxIndex];
+    bool aux_second_active = false;
     bool aux_second_candidate = false;
     bool aux_skip_window = false;
     TickType_t aux_deadline = now0 + pdMS_TO_TICKS(kAuxWakeWindowMs);
     s_aux_timed_out.store(false);
+    if (s_aux_wake) (void)led_fsm_set_battery_hold(true, app_battery_percent());
 
     constexpr TickType_t stable_ticks = pdMS_TO_TICKS(kStableMs);
     constexpr TickType_t long_ticks = pdMS_TO_TICKS(kAuxLongPressMs);
 
-    bool standby_press = false;
+    bool arm_on_press = false;
     bool tracking = true;
     s_interacting.store(s_aux_wake);
     for (;;) {
-        const bool aux_pending = aux_waiting_release || aux_waiting_second;
+        const bool aux_pending = aux_waiting_release || aux_waiting_second || aux_second_active;
         if (!tracking && !aux_pending && s_irq_ready) {
             wait_for_press();
         } else {
@@ -200,7 +202,10 @@ void key_task(void *)
             const bool irq_hit = (irq_mask & (1U << i)) != 0;
             tracking |= raw || stable[i] || irq_hit;
             if (raw != candidate[i]) {
-                if (raw && i == kAuxIndex) standby_press = s_standby.load() && !board_ble_encrypted();
+                // 灯未亮（无持续灯语且未在二次判定窗内）时，无论是否在休眠态，第一次按下都先亮 5 秒电量灯。
+                if (raw && i == kAuxIndex) {
+                    arm_on_press = !aux_pending && !s_locked.load() && !led_fsm_any_state_active();
+                }
                 if (!raw && i == kAuxIndex && !release_at_valid[i]) {
                     release_at[i] = now;
                     release_at_valid[i] = true;
@@ -218,14 +223,16 @@ void key_task(void *)
                 }
             }
 
-            // 松手恰好落在阈值时，用首次松开沿补判长按，不能把后续消抖时间或回弹算进按压时长。
-            if (kRoutes[i].key == BOARD_KEY_AUX && was_stable && !long_fired[i] && !aux_waiting_second) {
+            // 第一次按下仅负责亮电量灯并进入 5 秒窗；仅在非首按或已确认二次按压时响应长按配对。
+            if (kRoutes[i].key == BOARD_KEY_AUX && was_stable && !long_fired[i] &&
+                !aux_waiting_release && !aux_waiting_second) {
                 const TickType_t end_tick = release_at_valid[i] ? release_at[i] : (raw ? now : changed_at[i]);
                 const TickType_t held = end_tick - pressed_at[i];
                 if (held >= long_ticks) {
-                    aux_waiting_release = false;
                     aux_skip_window = false;
+                    aux_second_active = false;
                     long_fired[i] = true;
+                    (void)led_fsm_set_battery_hold(false, 0);
                     ESP_LOGI(kTag, "%s 长按，打开蓝牙窗口", kRoutes[i].name);
                     trigger_ble_window_async();
                 }
@@ -242,7 +249,9 @@ void key_task(void *)
                         if (aux_pending) {
                             aux_waiting_second = false;
                             aux_second_candidate = false;
+                            aux_second_active = false;
                             if (aux_waiting_release) aux_skip_window = true;
+                            (void)led_fsm_set_battery_hold(false, 0);
                             s_aux_timed_out.store(false);
                         }
                         if (press_allowed(now)) {
@@ -252,13 +261,15 @@ void key_task(void *)
                             ESP_LOGI(kTag, "%s 按下但被%s忽略", kRoutes[i].name,
                                      s_locked ? "刷新锁" : "冷却窗");
                         }
-                    } else if (!aux_waiting_second && standby_press) {
+                    } else if (!aux_waiting_second && arm_on_press) {
                         aux_waiting_release = true;
-                        led_event_post(LED_EV_WAKE, 0);
+                        arm_on_press = false;
                         app_sample_power_now();
+                        (void)led_fsm_set_battery_hold(true, app_battery_percent());
                     } else if (aux_waiting_second) {
                         aux_waiting_second = false;
                         aux_second_candidate = false;
+                        aux_second_active = true;
                         s_aux_timed_out.store(false);
                         ESP_LOGI(kTag, "%s 窗口内第二次按下", kRoutes[i].name);
                     }
@@ -268,14 +279,17 @@ void key_task(void *)
                     aux_second_candidate = false;
                     if (aux_skip_window) {
                         aux_skip_window = false;
+                        (void)led_fsm_set_battery_hold(false, 0);
                     } else {
                         aux_waiting_second = true;
                         aux_deadline = now + pdMS_TO_TICKS(kAuxWakeWindowMs);
-                        ESP_LOGI(kTag, "%s 唤醒后松开，开启 %u ms 二次判定窗口",
+                        ESP_LOGI(kTag, "%s 亮电量灯后松开，开启 %u ms 二次判定窗口",
                                  kRoutes[i].name, static_cast<unsigned>(kAuxWakeWindowMs));
                     }
                 } else if (kRoutes[i].key == BOARD_KEY_AUX && !long_fired[i]) {
                     release_at_valid[i] = false;
+                    aux_second_active = false;
+                    (void)led_fsm_set_battery_hold(false, 0);
                     ESP_LOGI(kTag, "%s 短按", kRoutes[i].name);
                     if (s_locked) {
                         ESP_LOGI(kTag, "正在刷新，忽略重复重刷请求");
@@ -285,6 +299,7 @@ void key_task(void *)
                     }
                 } else if (kRoutes[i].key == BOARD_KEY_AUX) {
                     release_at_valid[i] = false;
+                    aux_second_active = false;
                 }
             }
 
@@ -293,15 +308,16 @@ void key_task(void *)
             }
         }
 
-        const bool interacting = tracking || aux_waiting_release || aux_waiting_second;
+        const bool interacting = tracking || aux_waiting_release || aux_waiting_second || aux_second_active;
         if (s_interacting.exchange(interacting) != interacting) app_wake_guard();
 
         if (aux_waiting_second && !aux_second_candidate &&
             static_cast<int32_t>(now - aux_deadline) >= 0) {
             aux_waiting_second = false;
+            (void)led_fsm_set_battery_hold(false, 0);
             s_interacting.store(false);
             s_aux_timed_out.store(true);
-            ESP_LOGI(kTag, "%s 二次判定窗口已过期，等待其他交互或回睡", kRoutes[kAuxIndex].name);
+            ESP_LOGI(kTag, "%s 5 秒电量提示窗已过期，熄灯等待回睡", kRoutes[kAuxIndex].name);
             app_wake_guard();
         }
     }
