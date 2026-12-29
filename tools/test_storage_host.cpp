@@ -1019,9 +1019,10 @@ void test_factory_reset_full_and_card_binding()
               has_exact_name(test_path("LumenFolio"), "LF-memo.bin") &&
               has_exact_name(test_path("LumenFolio"), "LF-countdown.bin"),
           "one canonical template per component type preserved");
-    check(!has_frame_anywhere("LF-memo-123.bin") && !has_frame_anywhere("LF-countdown-abc.bin") &&
-              !has_frame_anywhere("renamed-component.bin"),
-          "non-canonical component instances removed");
+    check(read_bytes(test_path("LF-memo-123.bin")) == photo_frame(),
+          "unrecognized LF name without a widget payload remains untouched");
+    check(!has_frame_anywhere("LF-countdown-abc.bin") && !has_frame_anywhere("renamed-component.bin"),
+          "validated widget payloads removed even with non-canonical names");
     check(has_exact_name(root_path, "unknown.bin") && has_exact_name(root_path, "notes.txt") &&
               has_exact_name(root_path, "LumenFolio-rename-0.tmp"),
           "unknown files and similar temporary names preserved");
@@ -1749,7 +1750,7 @@ void test_sd_hotplug_state_machine()
         hostSetSdCardSerial(kCards.first.serial);
         check(board_sd_mount() == ESP_OK, "mount before busy card swap");
         board_sd_hotplug_init(1000);
-        check(board_sd_hotplug_wait_ms(1000) == 5000, "stable slot avoids fast polling");
+        check(board_sd_hotplug_wait_ms(1000) == 30000, "stable slot keeps an independent 30s fallback");
         hostSetSdSlotPresent(false);
         board_sd_hotplug_tick(1400, false);
         check(board_sd_hotplug_wait_ms(1400) == 80, "removal debounce deadline");
