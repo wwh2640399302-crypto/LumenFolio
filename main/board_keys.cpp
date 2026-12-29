@@ -6,6 +6,7 @@
 #include "board_ble.h"
 #include "led_fsm.h"
 #include "board_pins.h"
+#include "key_hold.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
@@ -144,7 +145,7 @@ void wait_for_press()
  *
  * 只有“稳定松开 -> 稳定按下”才产生一次翻页事件；按住不连发，松手回弹
  * 也不会被当成第二次按下。KEY3 在稳定按下后计长按，稳定松开时补短按。
- * 待机首次短按唤醒，松开后开启 10 秒窗口。持续长按可直接进入配对。
+ * 灯暗时首次按下只亮电量灯，松开后 5 秒内的第二按与亮灯直按使用相同的判定。
  */
 void key_task(void *)
 {
@@ -154,16 +155,12 @@ void key_task(void *)
     bool stable[kKeyCount] = {};
     bool candidate[kKeyCount] = {};
     TickType_t changed_at[kKeyCount] = {};
-    TickType_t pressed_at[kKeyCount] = {};
-    TickType_t release_at[kKeyCount] = {};
-    bool release_at_valid[kKeyCount] = {};
-    bool long_fired[kKeyCount] = {};
-
     const TickType_t now0 = xTaskGetTickCount();
+    lumenfolio::board::KeyHold aux_hold{now0};
+    bool aux_long_fired = false;
     for (size_t i = 0; i < kKeyCount; ++i) {
         stable[i] = candidate[i] = gpio_get_level(kRoutes[i].pin) == 0;
         changed_at[i] = now0;
-        pressed_at[i] = now0;
     }
 
     // 深睡由 KEY3 唤醒时，首次按下只负责唤醒并点亮电量灯；若启动时已松开，
@@ -203,12 +200,8 @@ void key_task(void *)
             tracking |= raw || stable[i] || irq_hit;
             if (raw != candidate[i]) {
                 // 灯未亮（无持续灯语且未在二次判定窗内）时，无论是否在休眠态，第一次按下都先亮 5 秒电量灯。
-                if (raw && i == kAuxIndex) {
+                if (raw && i == kAuxIndex && !was_stable) {
                     arm_on_press = !aux_pending && !s_locked.load() && !led_fsm_any_state_active();
-                }
-                if (!raw && i == kAuxIndex && !release_at_valid[i]) {
-                    release_at[i] = now;
-                    release_at_valid[i] = true;
                 }
                 candidate[i] = raw;
                 changed_at[i] = now;
@@ -224,14 +217,13 @@ void key_task(void *)
             }
 
             // 第一次按下仅负责亮电量灯并进入 5 秒窗；仅在非首按或已确认二次按压时响应长按配对。
-            if (kRoutes[i].key == BOARD_KEY_AUX && was_stable && !long_fired[i] &&
+            if (kRoutes[i].key == BOARD_KEY_AUX && was_stable && !aux_long_fired &&
                 !aux_waiting_release && !aux_waiting_second) {
-                const TickType_t end_tick = release_at_valid[i] ? release_at[i] : (raw ? now : changed_at[i]);
-                const TickType_t held = end_tick - pressed_at[i];
+                const TickType_t held = aux_hold.elapsed(now, raw, changed_at[i], stable_ticks);
                 if (held >= long_ticks) {
                     aux_skip_window = false;
                     aux_second_active = false;
-                    long_fired[i] = true;
+                    aux_long_fired = true;
                     (void)led_fsm_set_battery_hold(false, 0);
                     ESP_LOGI(kTag, "%s 长按，打开蓝牙窗口", kRoutes[i].name);
                     trigger_ble_window_async();
@@ -241,10 +233,10 @@ void key_task(void *)
             if (candidate[i] != stable[i] && now - changed_at[i] >= stable_ticks) {
                 stable[i] = candidate[i];
                 if (stable[i]) {
-                    pressed_at[i] = changed_at[i];
-                    release_at[i] = 0;
-                    release_at_valid[i] = false;
-                    long_fired[i] = false;
+                    if (i == kAuxIndex) {
+                        aux_hold = {changed_at[i]};
+                        aux_long_fired = false;
+                    }
                     if (kRoutes[i].key != BOARD_KEY_AUX) {
                         if (aux_pending) {
                             aux_waiting_second = false;
@@ -274,7 +266,6 @@ void key_task(void *)
                         ESP_LOGI(kTag, "%s 窗口内第二次按下", kRoutes[i].name);
                     }
                 } else if (kRoutes[i].key == BOARD_KEY_AUX && aux_waiting_release) {
-                    release_at_valid[i] = false;
                     aux_waiting_release = false;
                     aux_second_candidate = false;
                     if (aux_skip_window) {
@@ -286,8 +277,7 @@ void key_task(void *)
                         ESP_LOGI(kTag, "%s 亮电量灯后松开，开启 %u ms 二次判定窗口",
                                  kRoutes[i].name, static_cast<unsigned>(kAuxWakeWindowMs));
                     }
-                } else if (kRoutes[i].key == BOARD_KEY_AUX && !long_fired[i]) {
-                    release_at_valid[i] = false;
+                } else if (kRoutes[i].key == BOARD_KEY_AUX && !aux_long_fired) {
                     aux_second_active = false;
                     (void)led_fsm_set_battery_hold(false, 0);
                     ESP_LOGI(kTag, "%s 短按", kRoutes[i].name);
@@ -298,7 +288,6 @@ void key_task(void *)
                         post_event(BOARD_KEY_AUX);
                     }
                 } else if (kRoutes[i].key == BOARD_KEY_AUX) {
-                    release_at_valid[i] = false;
                     aux_second_active = false;
                 }
             }

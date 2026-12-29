@@ -1365,7 +1365,7 @@ void power_guard_task(void *)
         }
         if (!begin_sleep_transition()) continue;
         if (aux_wake_timed_out) {
-            ESP_LOGI(kTag, "KEY3 唤醒后 10 秒内无第二次操作，进入深度睡眠");
+            ESP_LOGI(kTag, "KEY3 亮电量灯后 5 秒内无第二次操作，进入深度睡眠");
         } else {
             ESP_LOGI(kTag, "空闲 %u ms 且未接充电器，进入深度睡眠", static_cast<unsigned>(timeout_ms));
         }

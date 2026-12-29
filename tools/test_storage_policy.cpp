@@ -13,6 +13,7 @@
 #include "weather_policy.h"
 #include "power_policy.h"
 #include "battery_history.h"
+#include "key_hold.h"
 #include "environment_filter.h"
 #include "widget.h"
 
@@ -25,6 +26,25 @@ void check(bool condition, const char *label)
     if (condition) return;
     std::fprintf(stderr, "FAIL: %s\n", label);
     ++failures;
+}
+
+void test_key_hold()
+{
+    using lumenfolio::board::KeyHold;
+    KeyHold hold{100};
+    check(hold.elapsed(900, false, 900, 50) == 800, "pause on release");
+    check(hold.elapsed(920, true, 920, 50) == 800, "wait for stable re-press");
+    check(hold.elapsed(970, true, 920, 50) == 870, "20 ms bounce resumes original hold");
+    check(hold.elapsed(2100, true, 920, 50) == 2000, "held key reaches pairing threshold");
+    hold = {100};
+    check(hold.elapsed(2090, false, 2090, 50) == 1990 &&
+          hold.elapsed(2110, true, 2110, 50) == 1990 &&
+          hold.elapsed(2180, false, 2130, 50) == 1990,
+          "release bounce cannot turn 1990 ms short press into pairing");
+    hold = {100};
+    check(hold.elapsed(2100, false, 2100, 50) == 2000, "release exactly at threshold pairs");
+    hold = {UINT32_MAX - 999};
+    check(hold.elapsed(1000, true, hold.pressed_at, 50) == 2000, "tick wrap preserves elapsed time");
 }
 
 void test_battery_history()
@@ -601,6 +621,7 @@ int main()
         return low.strikes == 0;
     };
     static_assert(check_low());
+    test_key_hold();
     test_battery_history();
     test_environment_filter();
     test_frame_names();
