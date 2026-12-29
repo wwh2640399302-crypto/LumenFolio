@@ -612,7 +612,8 @@ test("#4/#12 firmware 恢复出厂推进 resetEpoch、保护其他设备色样�
   page.onHide()
   assert.equal(page.data.resetBusy, true)
 
-  resolveReset()
+  fakeSession.lastStatus = { factory_reset_epoch: 3 }
+  resolveReset({ factory_reset_epoch: 3 })
   await task
   assert.equal(fakeSession.resetting, false)
   assert.equal(mem.store["lumenfolio-reset-epoch-aa:bb:cc:dd:ee:00"], 3)

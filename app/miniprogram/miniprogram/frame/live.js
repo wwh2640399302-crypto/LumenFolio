@@ -46,16 +46,19 @@ function portrait(page, session, status) {
   const card = status ? status.card_id : last.card
   const usb = status ? status.usb_revision : last.usb
   const version = status ? status.gallery_version : last.version
-  const key = JSON.stringify([thumbCacheKey({ identity, usb }, { id }), card, version])
+  const resetEpoch = (status ? status.factory_reset_epoch : last.resetEpoch) ?? 0
+  const scope = { identity, usb, resetEpoch }
+  const key = JSON.stringify([thumbCacheKey(scope, { id }), card, version])
   // 同一页收到电量或进度通知时，复用已解析的图库项，避免反复读取整份清单。
   const uploadKey = session?.readState?.uploadKey
   if (page.portrait?.key === key && page.portrait.uploadKey === uploadKey) return page.portrait
   const saved = readGallery(identity)
-  const compatible = saved && saved.card === card && saved.usb === usb && saved.version === version
+  const compatible = saved && saved.card === card && saved.usb === usb && saved.version === version &&
+    (saved.resetEpoch ?? 0) === resetEpoch
   const picture = (compatible && saved.pictures.find(item => item.id === id)) ||
-    uploadedPicture(identity, id, card, usb, version)
+    uploadedPicture(identity, id, card, usb, version, resetEpoch)
   const title = picture?.title || frameName(id)
-  const image = picture ? findThumb(thumbCacheKey({ identity, usb }, picture)) : ""
+  const image = picture ? findThumb(thumbCacheKey(scope, picture)) : ""
   page.portrait = { id, title, key, image, uploadKey }
   return page.portrait
 }

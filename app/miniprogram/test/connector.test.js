@@ -35,6 +35,8 @@ function makeSession(kind, options = {}) {
     link: { kind, connected: true, host: kind === "wifi" ? "192.168.1.100" : "127.0.0.1", deviceId: options.deviceId || "AA:BB:CC:DD:EE:02" },
     identity: options.identity || "aa:bb:cc:dd:ee:00",
     readState: options.readState || { marker: kind },
+    lastStatus: { identity: options.identity || "aa:bb:cc:dd:ee:00", mounted: true, card_id: 10,
+      storage_generation: 1, gallery_version: 3, usb_revision: 1, factory_reset_epoch: 1, ...options.status },
     wifiOrigin: options.wifiOrigin || (kind === "wifi" ? "manual" : ""),
     upgrading: false,
     onRequestOutcome: null,
@@ -42,7 +44,7 @@ function makeSession(kind, options = {}) {
     activeKind() { return kind },
     async status() {
       if (options.statusFn) return options.statusFn()
-      return { identity: this.identity }
+      return this.lastStatus
     },
     async close() {
       closed = true
@@ -147,6 +149,34 @@ test("纯 Wi-Fi 降级态在蓝牙重新打开后无缝升回 BLE 并保留 read
   assert.equal(wifi.closed, true)
   assert.equal(conn.getState().phase, "ble_ready")
   assert.equal(conn.getState().errorCode, "")
+})
+
+test("从 Wi-Fi 升回蓝牙时核对目标身份和全部存储代次", async () => {
+  for (const status of [{ card_id: 11 }, { gallery_version: 4 }, { storage_generation: 2 },
+    { usb_revision: 2 }, { factory_reset_epoch: 2 }, { mounted: false }, { card_id: undefined }]) {
+    const ws = makeWorkspace()
+    const wifi = makeSession("wifi")
+    const ble = makeSession("bluetooth", { status })
+    ws.open(wifi)
+    const conn = createConnector({
+      workspace: ws,
+      getSavedFrame: () => ({ identity: wifi.identity, deviceId: ble.link.deviceId }),
+      sessionApi: () => ({ FrameSession: { bluetooth: () => ble } }),
+    })
+    assert.equal(await conn.tryUpgradeToBle(), true)
+    assert.equal(ws.current(), ble)
+    assert.notEqual(ble.readState, wifi.readState)
+  }
+  const ws = makeWorkspace()
+  const wifi = makeSession("wifi")
+  ws.open(wifi)
+  const conn = createConnector({
+    workspace: ws,
+    getSavedFrame: () => ({ identity: "bb:bb:bb:bb:bb:00", deviceId: "bb:bb:bb:bb:bb:02" }),
+    sessionApi: () => assert.fail("不应连接上一次保存的其他设备"),
+  })
+  assert.equal(await conn.tryUpgradeToBle(), false)
+  assert.equal(ws.current(), wifi)
 })
 
 test("纯 Wi-Fi 降级态连续 2 次超时快退并清理死会话，单次成功会重置计数", async () => {

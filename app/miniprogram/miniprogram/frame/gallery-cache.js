@@ -16,8 +16,9 @@ function thumbCacheKey(session, picture) {
   const id = picture && picture.id ? picture.id : ""
   const rev = picture && picture.revision ? picture.revision : ""
   const day = picture && (picture.isWidget || /^(weather|LF-(calendar|memo|countdown)(-\d{13})?)\.bin$/i.test(id)) ? `:${localDateTag()}` : ""
-  const usb = session?.lastStatus?.usb_revision || session?.usb
-  return `${sessionScope(session)}::${id}::${rev}${day}${revisionTag(usb)}`
+  const usb = session?.lastStatus?.usb_revision ?? session?.usb
+  const epoch = session?.lastStatus?.factory_reset_epoch ?? session?.resetEpoch
+  return `${sessionScope(session)}::${id}::${rev}${epoch ? ":reset" + epoch : ""}${day}${revisionTag(usb)}`
 }
 function revisionTag(usb) {
   return usb ? ":usb" + usb : ""
@@ -44,7 +45,8 @@ function readGallery(identity) {
     if (saved && saved.identity === id && Array.isArray(saved.pictures) &&
         saved.pictures.every(item => item && typeof item.id === "string")) {
       const last = readCurrent(id)
-      if (last && last.card === saved.card && last.usb === saved.usb) saved.current = last.current
+      if (last && last.card === saved.card && last.usb === saved.usb &&
+          (last.resetEpoch ?? 0) === (saved.resetEpoch ?? 0)) saved.current = last.current
       return saved
     }
   } catch {}
@@ -53,7 +55,7 @@ function readGallery(identity) {
 
 /** 仅已核实的列表携带完整存储标记。本地乐观修改在相框确认前只用于预览。 */
 function saveGallery(session, data, storage = null) {
-  if (!session || !session.identity) return
+  if (!session?.identity || session.closed || session.resetting) return
   const { identity, lastStatus } = session
   if (storage && !sameStorage(storage, lastStatus)) return
   const pictures = data.pictures.map(({ id, name, revision, title, enabled, minutes, daily_minute }) =>
@@ -72,11 +74,12 @@ function rememberCurrent(identity, status) {
   if (!identity || typeof status?.current_frame !== "string" || status.mounted === false ||
       ["connected", "ejecting"].includes(status.usb_state)) return
   const last = readCurrent(identity)
-  if (last && last.current === status.current_frame && last.card === status.card_id &&
+  const resetEpoch = status.factory_reset_epoch ?? 0
+  if (last && last.resetEpoch === resetEpoch && last.current === status.current_frame && last.card === status.card_id &&
       last.usb === status.usb_revision && last.version === status.gallery_version) return
   try {
     wx.setStorageSync(currentPrefix + identity, {
-      identity, current: status.current_frame, card: status.card_id,
+      identity, resetEpoch, current: status.current_frame, card: status.card_id,
       usb: status.usb_revision, version: status.gallery_version,
     })
   } catch {}
@@ -92,24 +95,28 @@ async function cacheUpload(session, id, receipt, frame) {
   const { bmpFromThumb, writeThumbnail, cacheThumbnail } = require("./thumb")
   const bmp = bmpFromThumb(data, 600, 800)
   const picture = { id, revision: receipt.revision }
-  const key = thumbCacheKey({ identity, usb: receipt.usb_revision }, picture)
+  const resetEpoch = session.lastStatus?.factory_reset_epoch ?? 0
+  const current = () => !session.closed && !session.resetting && session.identity === identity &&
+    (session.lastStatus?.factory_reset_epoch ?? 0) === resetEpoch
+  const key = thumbCacheKey({ identity, usb: receipt.usb_revision, resetEpoch }, picture)
   await writeThumbnail(bmp, {
     kind: "thumb", autoReclaim: true,
-    commit: path => !session.closed && session.identity === identity && cacheThumbnail(null, key, path),
+    commit: path => current() && cacheThumbnail(null, key, path),
   })
-  if (session.closed || session.identity !== identity) return
+  if (!current()) return
   try {
     wx.setStorageSync(uploadedPrefix + identity, {
-      ...picture, version: receipt.gallery_version, card: receipt.card_id, usb: receipt.usb_revision,
+      ...picture, resetEpoch, version: receipt.gallery_version, card: receipt.card_id, usb: receipt.usb_revision,
     })
     if (session.readState) session.readState.uploadKey = key
   } catch {}
 }
 
-function uploadedPicture(identity, id, card, usb, version) {
+function uploadedPicture(identity, id, card, usb, version, resetEpoch = 0) {
   try {
     const saved = wx.getStorageSync(uploadedPrefix + identity)
-    if (saved && saved.id === id && saved.card === card && saved.usb === usb && saved.version === version) return saved
+    if (saved && saved.id === id && saved.card === card && saved.usb === usb &&
+        saved.version === version && (saved.resetEpoch ?? 0) === resetEpoch) return saved
   } catch {}
   return null
 }
@@ -127,7 +134,7 @@ function readWidgets(identity) {
 }
 
 function saveWidgets(session, items) {
-  if (!session || !session.identity || !Array.isArray(items)) return
+  if (!session?.identity || session.closed || session.resetting || !Array.isArray(items)) return
   const { identity, lastStatus } = session
   const snapshot = items.map((item) => ({
     id: item.id, revision: item.revision, kind: item.kind, title: item.title, label: item.label, hint: item.hint,

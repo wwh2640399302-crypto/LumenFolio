@@ -7,7 +7,7 @@ const DURATION_PRESETS = [
   { minutes: 60, label: "1h" },
   { minutes: 120, label: "2h" },
 ]
-const { clearMiniProgramCaches, rememberResetEpoch } = require("../../frame/local-cache")
+const { applyResetEpoch } = require("../../frame/local-cache")
 const workspace = require("../../frame/workspace")
 const connector = require("../../frame/connector")
 const { inspectFirmware } = require("../../frame/protocol")
@@ -896,14 +896,13 @@ Page({
     session.resetting = true
     this.setData({ resetBusy: true, resetError: "", resetMessage: "正在恢复出厂，相框即将重启…" })
     this.refreshUpgradeLock()
+    const targetIdentity = session.identity
+    const previousEpoch = session.lastStatus?.factory_reset_epoch ?? 0
     try {
-      await session.factoryReset()
-      // 只有设备明确回复 rebooting 才清理；恢复出厂后小程序也回到干净状态。
+      const receipt = await session.factoryReset()
+      // 预留代次以相框回执为准，回执未携带时只用请求前的快照推算。
+      applyResetEpoch(targetIdentity, receipt?.factory_reset_epoch ?? previousEpoch + 1)
       if (session !== workspace.current() && workspace.current()) return
-      const targetIdentity = session.identity || ""
-      const nextResetEpoch = (Number(session.lastStatus?.factory_reset_epoch) || 0) + 1
-      if (targetIdentity) rememberResetEpoch(targetIdentity, nextResetEpoch)
-      clearMiniProgramCaches({ preserveResetEpochs: true, targetIdentity })
       try { wx.setStorageSync("lf-repair-guide", true) } catch {}
       if (session === workspace.current()) workspace.close()
       if (token !== this.resetToken) return

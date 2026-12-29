@@ -1,7 +1,7 @@
 const { clearAllThumbCaches, forgetDeviceThumbs } = require("./thumb")
 const { forgetAddress } = require("./address-book")
 const { forgetGallery } = require("./gallery-cache")
-const { readStorage, removeStorage } = require("./storage")
+const { readStorage, removeStorage, writeStorage } = require("./storage")
 
 const KNOWN_KEYS = [
   "lastFrame",
@@ -49,17 +49,17 @@ function resetEpochKey(identity) {
 }
 
 function handledResetEpoch(identity) {
-  try {
-    return Number(wx.getStorageSync(resetEpochKey(identity))) || 0
-  } catch {
-    return 0
-  }
+  const epoch = readStorage(resetEpochKey(identity), 0)
+  return Number.isInteger(epoch) && epoch > 0 && epoch <= 0xffffffff ? epoch : 0
 }
 
-function rememberResetEpoch(identity, epoch) {
-  try {
-    wx.setStorageSync(resetEpochKey(identity), Number(epoch) || 0)
-  } catch {}
+/** @brief 提交回执与重连状态共用同一代次。迟到的回包不能清掉新建清单或回退水位。 */
+function applyResetEpoch(identity, epoch) {
+  if (!identity || !Number.isInteger(epoch) || epoch <= 0 || epoch > 0xffffffff ||
+      epoch <= handledResetEpoch(identity)) return false
+  clearMiniProgramCaches({ preserveResetEpochs: true, targetIdentity: identity })
+  writeStorage(resetEpochKey(identity), epoch)
+  return true
 }
 
-module.exports = { clearMiniProgramCaches, handledResetEpoch, rememberResetEpoch }
+module.exports = { clearMiniProgramCaches, applyResetEpoch }

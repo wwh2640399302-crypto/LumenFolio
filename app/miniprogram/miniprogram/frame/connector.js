@@ -14,6 +14,7 @@
  */
 
 const workspace = require("./workspace")
+const { storageSnapshot, isFreshStorage } = require("./widget-target")
 const { userMessage } = require("./errors")
 const { withTimeout } = require("./async")
 const { readStorage } = require("./storage")
@@ -350,13 +351,14 @@ function createConnector(deps = {}) {
 
   /**
    * 尝试从纯 Wi-Fi 降级态无缝升级回 BLE 主控通道。
-   * 升级成功时复用原会话的 readState 共享缓存，页面不闪烁；
+   * 仅同一台相框且完整存储快照一致时复用原会话缓存。
    * 升级失败时保留当前仍可用的 Wi-Fi 会话不破坏用户浏览。
    */
   function tryUpgradeToBle(reason = "bt-on") {
     const existing = ws.current()
     const saved = getSaved()
-    if (!isWifiOnlySession(existing) || !saved || !saved.deviceId || !btAvailable || manualOffline) {
+    if (!isWifiOnlySession(existing) || !saved?.deviceId || !saved.identity ||
+        saved.identity !== existing.identity || !btAvailable || manualOffline) {
       return Promise.resolve(false)
     }
     if (inflight) return inflight
@@ -376,13 +378,13 @@ function createConnector(deps = {}) {
           return false
         }
         const current = ws.current()
-        if (current && current !== existing) {
+        if (current !== existing || existing.closed) {
           await result.session.close?.().catch(() => {})
           return false
         }
-        if (existing && existing.readState) result.session.readState = existing.readState
-        if (existing && existing.lastStatus && !result.session.lastStatus) {
-          result.session.lastStatus = existing.lastStatus
+        if (existing.readState && existing.lastStatus?.mounted && result.session.lastStatus?.mounted &&
+            isFreshStorage(storageSnapshot(existing.lastStatus), result.session.lastStatus)) {
+          result.session.readState = existing.readState
         }
         clearError()
         failures = 0

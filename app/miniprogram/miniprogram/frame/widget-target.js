@@ -3,12 +3,14 @@ function storageSnapshot(status = {}) {
   return {
     identity: status?.identity, card: status?.card_id, usb: status?.usb_revision,
     generation: status?.storage_generation, version: status?.gallery_version,
+    resetEpoch: status?.factory_reset_epoch ?? 0,
   }
 }
 
 function sameStorage(snapshot, status) {
   if (!snapshot || status?.mounted === false) return false
   const current = storageSnapshot(status)
+  if ((snapshot.resetEpoch ?? 0) !== current.resetEpoch) return false
   return Object.keys(current).every(key => snapshot[key] == null || snapshot[key] === current[key])
 }
 
@@ -22,7 +24,7 @@ function sameVolume(snapshot, session) {
   return sameStorage({ ...snapshot, version: undefined }, { ...status, identity: status.identity || session.identity })
 }
 
-/** 仅当五个存储代次标记全部已知且与当前状态一致时，才允许跳过重新拉取。 */
+/** 仅当设备、卡、挂载、USB、图库与重置代次一致时，才允许跳过重新拉取。 */
 function isFreshStorage(snapshot, status) {
   return Boolean(
     snapshot &&

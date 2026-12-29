@@ -123,7 +123,7 @@ class FrameSession {
    * @param {number} version
    */
   cacheReadAt(key, value, version) {
-    if (version !== this.readVersion(key)) return value
+    if (this.closed || version !== this.readVersion(key)) return value
     this.readState.cache.set(key, value)
     return value
   }
@@ -164,7 +164,7 @@ class FrameSession {
    * @param {any} value
    */
   cacheRead(key, value) {
-    this.readState.cache.set(key, value)
+    if (!this.closed) this.readState.cache.set(key, value)
     return value
   }
 
@@ -201,30 +201,22 @@ class FrameSession {
     this.readState.inflight.clear()
   }
 
+  /** @brief 重置画面可能因低电推迟或被下一张图替代，按已核实身份与持久代次去重。 */
   recordStatus(status) {
-    const previousGeneration = this.lastStatus ? Number(this.lastStatus.storage_generation) : NaN
-    const nextGeneration = Number(status && status.storage_generation)
-    const changed = this.lastStatus && status && ["gallery_version", "card_id", "usb_revision", "mounted"]
-      .some(key => status[key] != null && status[key] !== this.lastStatus[key])
-    if (changed || (Number.isFinite(previousGeneration) && Number.isFinite(nextGeneration) &&
-        previousGeneration !== nextGeneration)) {
-      this.invalidateReads()
-    }
-    if (changed || !this.lastStatus || status?.current_frame !== this.lastStatus.current_frame ||
-        status?.usb_state !== this.lastStatus.usb_state) {
-      require("./gallery-cache").rememberCurrent(this.identity, status)
-    }
-    const resetEpoch = Number(status?.factory_reset_epoch) || 0
-    const resetDetected = status?.display_result === "factory-reset-ok" && (
-      resetEpoch > 0
-        ? resetEpoch > localCache.handledResetEpoch(this.identity)
-        : Boolean(this.lastStatus && this.lastStatus.display_result !== "factory-reset-ok")
-    )
+    if (this.closed) throw new Error("连接已关闭")
+    const previous = this.lastStatus
+    const epoch = status?.factory_reset_epoch
+    if (previous?.factory_reset_epoch > epoch) throw new Error("相框状态已过期，请重试")
+    const changed = previous && ["gallery_version", "card_id", "usb_revision", "mounted",
+      "storage_generation", "factory_reset_epoch"]
+      .some(key => status?.[key] != null && status[key] !== previous[key])
+    const resetDetected = epoch !== previous?.factory_reset_epoch && localCache.applyResetEpoch(this.identity, epoch)
+    if (changed || resetDetected) this.invalidateReads()
     if (resetDetected) {
-      localCache.clearMiniProgramCaches({ preserveResetEpochs: true, targetIdentity: this.identity })
-      if (resetEpoch > 0) localCache.rememberResetEpoch(this.identity, resetEpoch)
       writeStorage("lf-repair-guide", true)
-      this.invalidateReads()
+    } else if (changed || !previous || status?.current_frame !== previous.current_frame ||
+        status?.usb_state !== previous.usb_state) {
+      require("./gallery-cache").rememberCurrent(this.identity, status)
     }
     this.lastStatus = status
     this.lastStatusAt = Date.now()
@@ -319,6 +311,7 @@ class FrameSession {
     this.lanGeneration += 1
     this.preparing = null
     this.onStatusHint = null
+    this.lanSession?.close?.()
     this.lanSession = null
     this.statusPending = null
     this.wifiWarmState = "idle"
@@ -344,6 +337,7 @@ class FrameSession {
   }
 
   async status(timeout) {
+    if (this.closed) throw new Error("连接已关闭")
     let response
     this.link.expectedIdentity = this.identity || this.expectedIdentity
     try {
@@ -352,6 +346,7 @@ class FrameSession {
       this.reportRequestOutcome(false, error)
       throw error
     }
+    if (this.closed) throw new Error("连接已关闭")
     if (response.status < 200 || response.status >= 300) throw fail(response.status, response.body, "读不到相框状态")
     const status = json(response.body)
     const reported = parseMac(status.id)

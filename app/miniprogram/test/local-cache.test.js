@@ -186,3 +186,59 @@ test("旧地址指向另一相框时，在处理恢复出厂标记前终止", as
   assert.ok(storage.lastFrame)
   assert.equal(session.lastStatus, null)
 })
+
+test("错过重置画面也按代次清除该机清单，后到旧状态不能覆盖新代次", () => {
+  const { saveGallery, saveWidgets, thumbCacheKey } = require("../miniprogram/frame/gallery-cache")
+  const { storageSnapshot, sameVolume, isFreshStorage } = require("../miniprogram/frame/widget-target")
+  const { applyResetEpoch } = require("../miniprogram/frame/local-cache")
+  const storage = { "lf-widgets-v1:B": { items: ["keep"] }, "lumenfolio-reset-epoch-A": 1 }
+  installWx(storage, [])
+  const session = new FrameSession({ kind: "bluetooth" })
+  session.identity = "A"
+  const status = { identity: "A", factory_reset_epoch: 1, mounted: true, card_id: 10,
+    usb_revision: 0, gallery_version: 17, storage_generation: 0, display_result: "ok" }
+  const item = { id: "LF-memo-1798560000000.bin", revision: "r" }
+  const previous = storageSnapshot(status)
+  session.recordStatus(status)
+  saveGallery(session, { pictures: [item] }, previous)
+  saveWidgets(session, [item])
+  session.cacheRead("pictures:sd:", { pictures: [item] })
+  const key = thumbCacheKey(session, item)
+  session.recordStatus({ ...status, factory_reset_epoch: 2 })
+  assert.equal(storage["lf-gallery-v1:A"], undefined)
+  assert.equal(storage["lf-widgets-v1:A"], undefined)
+  assert.ok(storage["lf-widgets-v1:B"])
+  assert.equal(storage["lumenfolio-reset-epoch-A"], 2)
+  assert.equal(session.cachedRead("pictures:sd:"), null)
+  assert.equal(sameVolume(previous, session), false)
+  assert.equal(isFreshStorage(previous, session.lastStatus), false)
+  assert.notEqual(key, thumbCacheKey(session, item))
+  saveGallery(session, { pictures: [item] }, previous)
+  assert.equal(storage["lf-gallery-v1:A"], undefined)
+  saveWidgets(session, [item])
+  for (const epoch of [1, 2, 0, -1, 2.5, 0x100000000, "3", NaN]) {
+    assert.equal(applyResetEpoch("A", epoch), false)
+  }
+  assert.throws(() => session.recordStatus(status), /过期/)
+  assert.equal(session.lastStatus.factory_reset_epoch, 2)
+  assert.equal(storage["lf-widgets-v1:A"].items.length, 1)
+})
+
+test("关闭后迟到的局域网回包和列表不能清掉新连接的照片或重新写回旧组件", async () => {
+  const { saveGallery, saveWidgets } = require("../miniprogram/frame/gallery-cache")
+  const identity = "aa:aa:aa:aa:aa:aa"
+  const storage = { lastFrame: { identity } }
+  installWx(storage, [])
+  let finish
+  const lan = new FrameSession({ kind: "wifi", request: () => new Promise(r => { finish = r }), close() {} })
+  const session = new FrameSession({ kind: "bluetooth", close() {} })
+  session.identity = lan.identity = identity
+  session.lanSession = lan
+  const pending = lan.status()
+  await session.close()
+  finish({ status: 200, body: Buffer.from(JSON.stringify({ id: identity, factory_reset_epoch: 5 })) })
+  await assert.rejects(pending, /关闭/)
+  saveGallery(session, { pictures: [{ id: "lost.bin" }] })
+  saveWidgets(session, [{ id: "lost.bin" }])
+  assert.deepEqual(storage, { lastFrame: { identity } })
+})

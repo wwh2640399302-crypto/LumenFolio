@@ -210,7 +210,7 @@ Page({
       this.loadedSession = verified ? session : null
       this.loadedStorage = usable && session ? { ...storageSnapshot(status), version: saved.version } : null
     }
-    this.cacheOwner = session || (usable ? { identity: saved.identity, usb: saved.usb } : null)
+    this.cacheOwner = session || (usable ? { identity: saved.identity, usb: saved.usb, resetEpoch: saved.resetEpoch } : null)
     const pictures = usable ? grouped(saved.pictures.map(item => present(item, "sd"))) : []
     const retainedPicture = pictures.find(item => item.id === retain.selected)
     const keepPreview = retainedPicture && this.thumbCache?.get(thumbCacheKey(this.cacheOwner, retainedPicture)) === retain.preview
