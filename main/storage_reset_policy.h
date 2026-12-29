@@ -9,7 +9,7 @@ namespace lumenfolio::storage {
 enum class ResetEntryKind : uint8_t {
     unrelated,      /**< 非帧文件、目录或系统资源，保持原样。 */
     ordinary_photo, /**< 可确认的普通照片，可移入恢复出厂暂存区。 */
-    component,      /**< 天气画面、小组件或可确认的组件内容，必须保留。 */
+    component,      /**< 天气画面、保留名称或已验证的组件内容，由重置事务区分模板与实例。 */
     uncertain,      /**< 无法确认类型的 `.bin`，必须保留并报告。 */
 };
 
@@ -31,7 +31,7 @@ bool has_component_magic(const uint8_t *tail, size_t size);
 bool widget_payload_valid(const uint8_t *tail, size_t size);
 
 /**
- * @brief 将根目录条目归类，只有普通照片允许在恢复出厂时删除。
+ * @brief 按文件内容归类，目录与原稿去留由恢复出厂事务决定。
  * @param name                 目录项名称。
  * @param regular              是否为普通文件。
  * @param frame_valid          EPD1/EPD2 帧头与声明长度是否有效。

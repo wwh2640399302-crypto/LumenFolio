@@ -1001,6 +1001,85 @@ void test_weather_legacy_location_migration()
     cJSON_Delete(root);
 }
 
+/** @brief 使用小程序实际写入的 EPD1 + LFW4/LFW3 结构，在正常挂载后验证恢复与回滚。 */
+void test_factory_reset_user_widgets()
+{
+    const std::string memo_name = "LF-memo-1798560000000.bin";
+    const std::string countdown_name = "LF-countdown-1798560000001.bin";
+    const std::string memo_json = R"({"kind":"memo","title":"todo","body":"private note"})";
+    const std::string countdown_json = R"({"kind":"countdown","title":"event","body":"private date","target":23000})";
+    std::vector<uint8_t> photo(kBlankEpdFrameBytes);
+    check(build_blank_epd1(photo.data(), photo.size()) == photo.size(), "valid EPD1 photo");
+    auto memo = photo;
+    memo.insert(memo.end(), {'L', 'F', 'W', '4', static_cast<uint8_t>(memo_json.size()), 0, 0, 0});
+    memo.insert(memo.end(), memo_json.begin(), memo_json.end());
+    auto countdown = photo;
+    countdown.resize(photo.size() + kAnnivPrefixBytes);
+    std::memcpy(countdown.data() + photo.size(), "LFW3", 4);
+    countdown.insert(countdown.end(), countdown_json.begin(), countdown_json.end());
+
+    for (const std::string scenario : {"success", "wifi", "playlist", "interrupted"}) {
+        Fixture fixture;
+        hostSetSdSlotPresent(true);
+        hostSetSdMountResult(ESP_OK);
+        hostSetSdCardSerial(kCards.first.serial);
+        board_sd_test_clear_card();
+        check(board_sd_mount() == ESP_OK, "mount card with canonical templates");
+        write_playlist(R"({"enabled":false,"minutes":60,"photos":{}})");
+        load_playlist();
+        hostNvsPutStr("wifi", "ssid", "user-net");
+        check(board_sd_save_frame("photo.bin", photo.data(), photo.size(), false) == ESP_OK, "save photo");
+        check(board_sd_save_frame(memo_name.c_str(), memo.data(), memo.size(), true) == ESP_OK &&
+                  playlist_register_widget(memo_name.c_str()) == ESP_OK, "save and register memo");
+        check(board_sd_save_frame(countdown_name.c_str(), countdown.data(), countdown.size(), true) == ESP_OK &&
+                  playlist_register_widget(countdown_name.c_str()) == ESP_OK, "save and register countdown");
+        const auto original = read_text(test_path("LumenFolio/playlist.json"));
+        auto damaged = memo;
+        damaged.pop_back();
+        write_bytes(test_path("image/LF-memo-1798560000002.bin"), damaged);
+        write_bytes(test_path("image/LF-other.bin"), photo);
+        if (scenario == "wifi") hostNvsFailCommitsInNamespace("wifi", 1);
+        if (scenario == "playlist") hostArmFailure("sd.save_system_before_replace");
+        if (scenario == "interrupted") hostArmPowerLoss({"factory.stage_after_move"});
+
+        ResetApplyResult result = {};
+        esp_err_t err = ESP_FAIL;
+        try {
+            err = apply_factory_reset(false, result);
+            check(scenario != "interrupted", "power loss injected during user frame staging");
+        } catch (const HostPowerLoss &loss) {
+            check(scenario == "interrupted" && loss.point == "factory.stage_after_move", "expected power loss");
+        }
+        if (scenario == "wifi" || scenario == "playlist") {
+            check(err != ESP_OK && result.rolled_back && !factory_reset_pending(), scenario + " rolls back");
+            check(read_bytes(test_path("image/" + memo_name)) == memo &&
+                      read_bytes(test_path("image/" + countdown_name)) == countdown &&
+                      read_bytes(test_path("image/photo.bin")) == photo, "rollback restores exact originals");
+            check(read_text(test_path("LumenFolio/playlist.json")) == original &&
+                      hostNvsGetStr("wifi", "ssid") == "user-net", "rollback restores settings");
+        } else {
+            if (scenario == "success") {
+                check(err == ESP_OK && result.counts.photos == 1 && result.counts.templates == 4,
+                      "response counts photos separately from instances");
+            }
+            playlist_reset_restore_state();
+            check(board_sd_unmount() == ESP_OK && factory_reset_resume_pending(false), "restart with pending reset");
+            check(board_sd_mount() == ESP_OK && factory_reset_resume_sd(false), "complete on first restart");
+            load_playlist();
+            check(!factory_reset_pending() && !has_frame_anywhere("photo.bin"), "single reset removes photo");
+            for (const auto &name : {memo_name, countdown_name}) {
+                check(!has_frame_anywhere(name) && !playlist_widget_readable(name.c_str()) &&
+                          board_sd_frame_index(name.c_str()) < 0, "instance absent from storage and widget API");
+            }
+            check(!playlist_widget_readable("LF-memo.bin") && !playlist_widget_readable("LF-countdown.bin"),
+                  "templates have no user data");
+        }
+        check(read_bytes(test_path("image/LF-memo-1798560000002.bin")) == damaged &&
+                  read_bytes(test_path("image/LF-other.bin")) == photo, "preserve unknown and broken payloads");
+        check(!fs::exists(test_path("LumenFolio/factory-reset-photos")), "user staging removed");
+    }
+}
+
 void test_factory_reset_full_and_card_binding()
 {
     Fixture fixture;
@@ -1242,6 +1321,14 @@ void test_factory_reset_power_loss_resume()
 
 void test_factory_reset_marker_fail_closed()
 {
+    {
+        Fixture fixture;
+        write_bytes(test_path("image/test.bin"), photo_frame());
+        hostArmFailure("factory.scan_directory");
+        ResetApplyResult result = {};
+        check(apply_factory_reset(false, result) == ESP_FAIL && !factory_reset_pending() &&
+                  has_frame_anywhere("test.bin"), "unreadable directory aborts preflight");
+    }
     {
         Fixture fixture;
         write_bytes(test_path("photo.bin"), photo_frame());
@@ -2392,6 +2479,7 @@ int main(int argc, char **argv)
         {"rename_wrong_card_and_stale_display", test_rename_wrong_card_and_stale_display},
         {"blank_widget_visibility", test_blank_widget_visibility},
         {"weather_legacy_location_migration", test_weather_legacy_location_migration},
+        {"factory_reset_user_widgets", test_factory_reset_user_widgets},
         {"factory_reset_full_and_card_binding", test_factory_reset_full_and_card_binding},
         {"factory_reset_rollback_and_resume_interruptions", test_factory_reset_rollback_and_resume_interruptions},
         {"factory_reset_power_loss_resume", test_factory_reset_power_loss_resume},

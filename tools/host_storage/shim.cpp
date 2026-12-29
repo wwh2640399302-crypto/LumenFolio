@@ -2,6 +2,7 @@
 #include "compat.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -922,7 +923,9 @@ DIR *opendir(const char *path)
     auto *directory = new host_dir;
     directory->handle = FindFirstFileW(pattern.c_str(), &directory->data);
     if (directory->handle == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
         delete directory;
+        errno = error == ERROR_PATH_NOT_FOUND || error == ERROR_FILE_NOT_FOUND ? ENOENT : EIO;
         return nullptr;
     }
     directory->first = true;

@@ -968,7 +968,7 @@ bool factory_reset_resume_sd(bool preserve_power_screen)
         ESP_LOGE(kTag, "恢复出厂已完成但移除标记失败：%s", esp_err_to_name(cleared));
         return false;
     }
-    ESP_LOGI(kTag, "恢复出厂启动收尾完成：删除普通照片=%u，保留组件=%u，保留未确认=%u",
+    ESP_LOGI(kTag, "恢复出厂启动收尾完成：删除用户帧=%u，保留组件=%u，保留未确认=%u",
              static_cast<unsigned>(counts.deleted), static_cast<unsigned>(counts.components),
              static_cast<unsigned>(counts.uncertain));
     return true;

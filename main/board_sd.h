@@ -391,20 +391,20 @@ struct board_sd_reset_counts {
 
 /**
  * @brief 只读预检 image/、LumenFolio/ 与旧根目录，确认哪些条目是普通照片、组件或无法识别的文件。
- * @note 只把帧长完整且无附加区或仅含合法内嵌缩略图的普通文件归为照片；组件、未知附加区、
+ * @note 只把帧长完整且无附加区或仅含合法内嵌缩略图的普通文件归为照片；未知附加区、
  *       损坏帧和非帧文件均保留。不修改卡内容；若恢复出厂暂存目录已有内容或重命名日志
  *       尚未恢复则拒绝。同时返回当前卡的完整 CID 身份，供持久标记绑定原卡。
  */
 esp_err_t board_sd_reset_preflight(board_sd_reset_counts &counts, board_sd_card_id &card);
 
 /**
- * @brief 将预检确认的普通照片原子移入 LumenFolio 内部暂存目录。
+ * @brief 将预检确认的普通照片和用户组件实例原子移入 LumenFolio 内部暂存目录。
  * @note 整个过程持有 SD 锁并核对 card 与当前挂载卡一致；任一步失败会尽量移回原名并返回错误。
- *       成功后 image/ 与旧根目录不再出现普通照片，重启后由 board_sd_reset_finish_photos() 删除暂存文件。
+ *       用户组件实例以有效的组件尾部确认，重启后由 board_sd_reset_finish_photos() 删除暂存文件。
  */
 esp_err_t board_sd_reset_stage_photos(const board_sd_card_id &card, board_sd_reset_counts &counts);
 
-/** @brief 在 card 仍匹配时回滚尚未提交的普通照片暂存移动；无法确认的文件保持原样。 */
+/** @brief 在 card 仍匹配时回滚尚未提交的用户帧暂存移动；无法确认的文件保持原样。 */
 esp_err_t board_sd_reset_rollback_photos(const board_sd_card_id &card);
 
 /**
@@ -420,8 +420,8 @@ esp_err_t board_sd_reset_rollback_components(const board_sd_card_id &card);
 esp_err_t board_sd_reset_finish_components(const board_sd_card_id &card);
 
 /**
- * @brief 重启后完成恢复出厂：删除 image/、旧根目录和暂存区的普通照片，保留单模板与未知文件。
- * @note 仅删除 card 匹配且可确认的普通照片；暂存区未知文件会尽量移回根目录并报告。可重复执行。
+ * @brief 重启后完成恢复出厂：删除 image/、旧根目录和暂存区的普通照片及用户组件实例，保留单模板与未知文件。
+ * @note 仅删除 card 匹配且可确认的用户帧；暂存区未知文件会尽量移回根目录并报告。可重复执行。
  */
 esp_err_t board_sd_reset_finish_photos(const board_sd_card_id &card, board_sd_reset_counts &counts);
 

@@ -190,14 +190,6 @@ bool frame_entry_is_canonical(const char *folder, const char *name)
     return !frame_exists_in_folder(target, name);
 }
 
-/** @brief 恢复出厂需要看到全部目录条目，包括旧根目录与目标目录中的同名重复文件。 */
-bool reset_entry_visible(const char *folder, const char *name)
-{
-    (void)folder;
-    (void)name;
-    return true;
-}
-
 std::atomic<sdmmc_card_t *> s_card = nullptr;
 // 只在访问卡时持锁，避免深睡卸载与读卡交错，网络发送在锁外进行。
 std::mutex s_sd_mutex;
@@ -1129,7 +1121,7 @@ esp_err_t classify_reset_path(const char *path, const char *name, ResetEntryScan
     FILE *file = nullptr;
     esp_err_t err = open_browse_path(path, file, frame_bytes);
     if (err != ESP_OK) {
-        if (err == ESP_ERR_NOT_FOUND) return err;
+        if (err != ESP_ERR_INVALID_RESPONSE) return err;
         scan.kind = lumenfolio::storage::classify_reset_entry(
             name, true, false, lumenfolio::storage::ResetTailKind::none);
         return ESP_OK;
@@ -1384,9 +1376,19 @@ esp_err_t replace_root_file_locked(const char *name, const uint8_t *bytes, size_
     return ESP_OK;
 }
 
+/** @brief 暂存、回滚与重启收尾共用内容判定，普通 LF 前缀本身不能证明是用户组件。 */
+bool reset_user_frame(const ResetEntryScan &scan, const char *name)
+{
+    using namespace lumenfolio::storage;
+    return scan.kind == ResetEntryKind::ordinary_photo ||
+           (scan.kind == ResetEntryKind::component &&
+            (scan.tail_kind == ResetTailKind::component || system_template_name(name)));
+}
+
 struct ResetRootList {
-    char (*photos)[kFramePathBytes] = nullptr;
+    char (*user_frames)[kFramePathBytes] = nullptr;
     char (*components)[kFramePathBytes] = nullptr;
+    size_t user_count = 0;
     size_t photo_count = 0;
     size_t component_count = 0;
     size_t uncertain_count = 0;
@@ -1401,7 +1403,7 @@ const char *path_basename(const char *path)
 
 void free_reset_root_list(ResetRootList &list)
 {
-    heap_caps_free(list.photos);
+    heap_caps_free(list.user_frames);
     heap_caps_free(list.components);
     list = {};
 }
@@ -1415,10 +1417,18 @@ esp_err_t scan_root_reset_locked(ResetRootList &list, bool collect_entries)
     free_reset_root_list(list);
     for (int pass = 0; pass < 2; ++pass) {
         esp_err_t err = ESP_OK;
-        size_t photos = 0, components = 0, uncertain = 0;
+        size_t users = 0, photos = 0, components = 0, uncertain = 0;
         for (const char *folder : kFrameDirs) {
+            if (LUMEN_STORAGE_FAIL_POINT("factory.scan_directory")) {
+                err = ESP_FAIL;
+                break;
+            }
             DIR *dir = opendir(folder);
-            if (dir == nullptr) continue;
+            if (dir == nullptr) {
+                if (errno == ENOENT && strcmp(folder, BOARD_SD_MOUNT_POINT) != 0) continue;
+                err = ESP_FAIL;
+                break;
+            }
             for (;;) {
                 errno = 0;
                 const struct dirent *entry = readdir(dir);
@@ -1427,7 +1437,7 @@ esp_err_t scan_root_reset_locked(ResetRootList &list, bool collect_entries)
                     break;
                 }
                 const char *name = entry->d_name;
-                if (!frame_entry(entry) || !reset_entry_visible(folder, name)) continue;
+                if (!frame_entry(entry)) continue;
                 char path[kFramePathBytes];
                 err = frame_path_in_folder(folder, name, path, sizeof(path));
                 if (err != ESP_OK) break;
@@ -1438,31 +1448,25 @@ esp_err_t scan_root_reset_locked(ResetRootList &list, bool collect_entries)
                     continue;
                 }
                 if (err != ESP_OK) break;
-                if (strcmp(folder, kImageFolder) == 0 &&
-                    scan.kind == lumenfolio::storage::ResetEntryKind::component) {
-                    scan.kind = lumenfolio::storage::ResetEntryKind::ordinary_photo;
-                } else if (strcmp(folder, kSystemFolder) == 0 &&
-                           scan.kind == lumenfolio::storage::ResetEntryKind::component &&
-                           !lumenfolio::storage::system_template_name(name)) {
-                    scan.kind = lumenfolio::storage::ResetEntryKind::ordinary_photo;
-                }
-                if (strcmp(folder, BOARD_SD_MOUNT_POINT) == 0 &&
-                    scan.kind == lumenfolio::storage::ResetEntryKind::component &&
-                    frame_exists_in_folder(frame_folder(name), name)) {
-                    // 目标目录已有同名组件时，旧根目录这份属于重复用户文件；
-                    // 恢复出厂应删除它，而不是再次按组件名暂存造成冲突。
-                    scan.kind = lumenfolio::storage::ResetEntryKind::ordinary_photo;
-                }
-                if (scan.kind == lumenfolio::storage::ResetEntryKind::ordinary_photo) {
+                // 系统模板单独备份并重建。用户实例和重复副本与照片同区暂存，类型保持不变。
+                using lumenfolio::storage::ResetEntryKind;
+                const bool user_copy = scan.kind == ResetEntryKind::component &&
+                    (strcmp(folder, kImageFolder) == 0 ||
+                     (strcmp(folder, kSystemFolder) == 0 && !lumenfolio::storage::system_template_name(name)) ||
+                     (strcmp(folder, BOARD_SD_MOUNT_POINT) == 0 && frame_exists_in_folder(frame_folder(name), name)));
+                const bool user_frame = (user_copy || scan.kind == ResetEntryKind::ordinary_photo) &&
+                                        reset_user_frame(scan, name);
+                if (user_frame) {
                     if (pass == 1) {
-                        if (photos >= list.photo_count) {
+                        if (users >= list.user_count) {
                             err = ESP_FAIL;
                             break;
                         }
-                        strlcpy(list.photos[photos], path, kFramePathBytes);
+                        strlcpy(list.user_frames[users], path, kFramePathBytes);
                     }
-                    ++photos;
-                } else if (scan.kind == lumenfolio::storage::ResetEntryKind::component) {
+                    ++users;
+                    if (scan.kind == ResetEntryKind::ordinary_photo) ++photos;
+                } else if (scan.kind == ResetEntryKind::component && !user_copy) {
                     if (pass == 1) {
                         if (components >= list.component_count) {
                             err = ESP_FAIL;
@@ -1471,7 +1475,7 @@ esp_err_t scan_root_reset_locked(ResetRootList &list, bool collect_entries)
                         strlcpy(list.components[components], path, kFramePathBytes);
                     }
                     ++components;
-                } else if (scan.kind == lumenfolio::storage::ResetEntryKind::uncertain) {
+                } else if (user_copy || scan.kind == ResetEntryKind::uncertain) {
                     if (pass == 0 && uncertain < kResetLogNames) {
                         ESP_LOGW(kTag, "恢复出厂保留无法确认的文件：%s", name);
                     }
@@ -1486,19 +1490,20 @@ esp_err_t scan_root_reset_locked(ResetRootList &list, bool collect_entries)
             return err;
         }
         if (pass == 0) {
+            list.user_count = users;
             list.photo_count = photos;
             list.component_count = components;
             list.uncertain_count = uncertain;
-            if (!collect_entries || (photos == 0 && components == 0)) return ESP_OK;
-            if (photos > SIZE_MAX / sizeof(list.photos[0]) ||
+            if (!collect_entries || (users == 0 && components == 0)) return ESP_OK;
+            if (users > SIZE_MAX / sizeof(list.user_frames[0]) ||
                 components > SIZE_MAX / sizeof(list.components[0])) {
                 return ESP_ERR_NO_MEM;
             }
-            if (photos != 0) {
-                list.photos = static_cast<char (*)[kFramePathBytes]>(
-                    heap_caps_calloc(photos, sizeof(list.photos[0]),
+            if (users != 0) {
+                list.user_frames = static_cast<char (*)[kFramePathBytes]>(
+                    heap_caps_calloc(users, sizeof(list.user_frames[0]),
                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-                if (list.photos == nullptr) return ESP_ERR_NO_MEM;
+                if (list.user_frames == nullptr) return ESP_ERR_NO_MEM;
             }
             if (components != 0) {
                 list.components = static_cast<char (*)[kFramePathBytes]>(
@@ -1509,7 +1514,7 @@ esp_err_t scan_root_reset_locked(ResetRootList &list, bool collect_entries)
                     return ESP_ERR_NO_MEM;
                 }
             }
-        } else if (photos != list.photo_count || components != list.component_count ||
+        } else if (users != list.user_count || photos != list.photo_count || components != list.component_count ||
                    uncertain != list.uncertain_count) {
             free_reset_root_list(list);
             return ESP_FAIL;
@@ -1559,7 +1564,7 @@ esp_err_t rollback_staged_photos_locked()
         ResetEntryScan scan;
         err = classify_reset_path(source, name, scan);
         if (err != ESP_OK) break;
-        if (scan.kind != lumenfolio::storage::ResetEntryKind::ordinary_photo) {
+        if (!reset_user_frame(scan, name)) {
             ESP_LOGW(kTag, "暂存区存在无法确认的文件，保留原样：%s", name);
             err = ESP_ERR_NOT_ALLOWED;
             break;
@@ -4406,11 +4411,11 @@ esp_err_t board_sd_reset_stage_photos(const board_sd_card_id &card, board_sd_res
         free_reset_root_list(list);
         return err;
     }
-    if (list.photo_count != 0) {
+    if (list.user_count != 0) {
         err = prepare_reset_staging_locked(true, true);
     }
-    for (size_t index = 0; err == ESP_OK && index < list.photo_count; ++index) {
-        const char *path = list.photos[index];
+    for (size_t index = 0; err == ESP_OK && index < list.user_count; ++index) {
+        const char *path = list.user_frames[index];
         const char *name = path_basename(path);
         char target[sizeof(kResetStaging) + BOARD_SD_FRAME_NAME_BYTES + 2];
         int written = snprintf(target, sizeof(target), "%s/%s", kResetStaging, name);
@@ -4517,8 +4522,8 @@ esp_err_t board_sd_reset_finish_photos(const board_sd_card_id &card, board_sd_re
     counts.photos = list.photo_count;
     counts.components = list.component_count;
     counts.uncertain = list.uncertain_count;
-    for (size_t index = 0; err == ESP_OK && index < list.photo_count; ++index) {
-        const char *path = list.photos[index];
+    for (size_t index = 0; err == ESP_OK && index < list.user_count; ++index) {
+        const char *path = list.user_frames[index];
         if (unlink(path) != 0 && errno != ENOENT) {
             err = ESP_FAIL;
         } else {
@@ -4555,8 +4560,8 @@ esp_err_t board_sd_reset_finish_photos(const board_sd_card_id &card, board_sd_re
         ResetEntryScan scan;
         err = classify_reset_path(source, name, scan);
         if (err != ESP_OK) break;
-        if (scan.kind == lumenfolio::storage::ResetEntryKind::ordinary_photo) {
-            ++counts.photos;
+        if (reset_user_frame(scan, name)) {
+            if (scan.kind == lumenfolio::storage::ResetEntryKind::ordinary_photo) ++counts.photos;
             if (unlink(source) != 0) {
                 err = errno == ENOENT ? ESP_OK : ESP_FAIL;
                 if (err != ESP_OK) break;
@@ -4565,7 +4570,7 @@ esp_err_t board_sd_reset_finish_photos(const board_sd_card_id &card, board_sd_re
             }
             continue;
         }
-        // 只可能是异常中断留下的组件或未知文件；尽量原样移回根目录，不删除。
+        // 无法确认的文件原样移回根目录，避免误删。
         char target[sizeof(BOARD_SD_MOUNT_POINT) + 256];
         snprintf(target, sizeof(target), "%s/%s", BOARD_SD_MOUNT_POINT, name);
         struct stat target_info = {};
