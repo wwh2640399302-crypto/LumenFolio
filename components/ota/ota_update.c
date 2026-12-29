@@ -33,6 +33,8 @@ static int64_t deadline;
 static esp_err_t lastError;
 /** 外部互斥检查，启动阶段注册后只读；在 OTA 状态锁内调用。 */
 static bool (*blockedCheck)(void);
+/** 后台超时任务唤醒回调，启动阶段注册后只读；在释放锁后调用。 */
+static void (*wakeCallback)(void);
 
 /**
  * @brief 生成当前运行镜像的 app_elf_sha256 十六进制字符串。
@@ -90,6 +92,11 @@ esp_err_t otaUpdateInit(void)
 void otaUpdateSetBlockedCheck(bool (*check)(void))
 {
     blockedCheck = check;
+}
+
+void otaUpdateSetWakeCallback(void (*callback)(void))
+{
+    wakeCallback = callback;
 }
 
 bool otaUpdatePendingVerification(void)
@@ -201,7 +208,9 @@ esp_err_t otaUpdateFinish(void)
     if (error != ESP_OK) goto failed;
     phase = otaRebootPending;
     deadline = esp_timer_get_time() + OTA_RESTART_DELAY_US;
-    goto done;
+    xSemaphoreGive(lock);
+    if (wakeCallback) wakeCallback();
+    return ESP_OK;
 failed:
     abortUpdate(error);
 done:
@@ -242,17 +251,35 @@ done:
     return error;
 }
 
-void otaUpdatePoll(void)
+uint32_t otaUpdatePollWait(void)
 {
+    uint32_t wait_ms = UINT32_MAX;
     xSemaphoreTake(lock, portMAX_DELAY);
     const int64_t now = esp_timer_get_time();
     /* 超时驱动：reboot_pending 到点重启；pending_verify 到点请求 SDK 回滚。 */
-    if (phase == otaRebootPending && now >= deadline) {
-        esp_restart();
-    } else if (phase == otaPendingVerify && now >= deadline) {
-        lastError = esp_ota_mark_app_invalid_rollback_and_reboot();
-        // 成功不会返回；没有可回退镜像时保持当前镜像运行并允许读取错误状态。
-        phase = otaRollbackFailed;
+    if (phase == otaRebootPending) {
+        if (now >= deadline) {
+            esp_restart();
+        } else {
+            const int64_t left_us = deadline - now;
+            wait_ms = left_us <= 1000 ? 1U : (uint32_t)((left_us + 999) / 1000);
+        }
+    } else if (phase == otaPendingVerify) {
+        if (now >= deadline) {
+            lastError = esp_ota_mark_app_invalid_rollback_and_reboot();
+            // 成功不会返回；没有可回退镜像时保持当前镜像运行并允许读取错误状态。
+            phase = otaRollbackFailed;
+        } else {
+            const int64_t left_us = deadline - now;
+            wait_ms = left_us <= 1000 ? 1U : (uint32_t)((left_us + 999) / 1000);
+            if (wait_ms > 1000U) wait_ms = 1000U;
+        }
     }
     xSemaphoreGive(lock);
+    return wait_ms;
+}
+
+void otaUpdatePoll(void)
+{
+    (void)otaUpdatePollWait();
 }

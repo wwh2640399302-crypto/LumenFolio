@@ -146,6 +146,18 @@ esp_err_t otaUpdateConfirm(const char *partition, const char *version, const cha
  */
 void otaUpdatePoll(void);
 
+/**
+ * @brief 注册状态机进入定时阶段（如待重启）时的唤醒回调。
+ * @note 回调在释放内部 mutex 后执行，不得阻塞。
+ */
+void otaUpdateSetWakeCallback(void (*callback)(void));
+
+/**
+ * @brief 执行一次超时检查并返回距下次检查的等待毫秒数。
+ * @return 无需定时检查（空闲/接收中/回滚失败）时返回 UINT32_MAX。
+ */
+uint32_t otaUpdatePollWait(void);
+
 #ifdef __cplusplus
 }
 #endif

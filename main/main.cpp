@@ -42,6 +42,8 @@
 #include "embedded_frame.h"
 #include "driver/gpio.h"
 #include "driver/usb_serial_jtag.h"
+#include "hal/gpio_ll.h"
+#include "soc/gpio_struct.h"
 #include "esp_attr.h"
 #include "esp_event.h"
 #include "esp_netif.h"
@@ -253,16 +255,36 @@ uint8_t record_battery(const board_power_sample_t &sample, bool valid)
 #if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
 // PM 回调在双核空闲临界区执行，只累计整秒，读取端使用无锁 32 位快照。
 std::atomic<uint32_t> s_light_sleep_s{0};
+std::atomic<uint32_t> s_light_sleep_cycles{0};
+std::atomic<uint32_t> s_light_sleep_short{0};
+std::atomic<uint32_t> s_light_sleep_short_ms{0};
 bool s_measure_sleep = false;
+
+static_assert(lumenfolio::board::kPowerChgStat >= 32 && lumenfolio::board::kPowerFullStat >= 32,
+              "charge status pins expected on high GPIO bank");
+constexpr uint32_t kChargeIntrHighMask =
+    (1U << (lumenfolio::board::kPowerChgStat - 32)) |
+    (1U << (lumenfolio::board::kPowerFullStat - 32));
 
 esp_err_t IRAM_ATTR record_light_sleep(int64_t duration_us, void *)
 {
     static uint32_t remainder_us = 0;
+    static uint32_t short_rem_us = 0;
+    // ESP32-S3 浅睡恢复数字 GPIO 焊盘时会在非 RTC 充电脚产生假边沿，在开中断前清掉挂起位。
+    if (duration_us > 0) {
+        gpio_ll_clear_intr_status_high(&GPIO, kChargeIntrHighMask);
+    }
     if (duration_us >= 1000) {
         // 守护任务最多每 5 秒复查一次，保留不足 1 秒的尾数。
         const auto us = static_cast<uint32_t>(duration_us) + remainder_us;
         remainder_us = us % 1000000;
         if (us >= 1000000) s_light_sleep_s.fetch_add(us / 1000000, std::memory_order_relaxed);
+        s_light_sleep_cycles.fetch_add(1, std::memory_order_relaxed);
+    } else if (duration_us > 0) {
+        const auto us = static_cast<uint32_t>(duration_us) + short_rem_us;
+        short_rem_us = us % 1000;
+        if (us >= 1000) s_light_sleep_short_ms.fetch_add(us / 1000, std::memory_order_relaxed);
+        s_light_sleep_short.fetch_add(1, std::memory_order_relaxed);
     }
     return ESP_OK;
 }
@@ -272,7 +294,7 @@ TaskHandle_t s_env_task = nullptr;
 TaskHandle_t s_power_task = nullptr;
 TaskHandle_t s_guard_task = nullptr;
 TaskHandle_t s_hotplug_task = nullptr;
-bool s_hotplug_irq_installed = false;
+std::atomic<bool> s_hotplug_irq_installed{false};
 TaskHandle_t s_serial_task = nullptr;
 SemaphoreHandle_t s_serial_console_stopped = nullptr;
 std::atomic<bool> s_serial_console_stop_requested{false};
@@ -451,6 +473,7 @@ void IRAM_ATTR charge_edge_isr(void *context)
 
 void install_charge_edge_watch(TaskHandle_t target)
 {
+    if (target == nullptr) return;
     const esp_err_t err = gpio_install_isr_service(0);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         ESP_LOGW(kTag, "充电中断服务不可用：%s", esp_err_to_name(err));
@@ -916,7 +939,8 @@ bool present_back(const char *what, uint32_t transfer_id = 0)
 
 /** @brief 统一从 SD 根目录加载并刷新画面；目标为 weather.bin 时释放存储锁完成联网与重绘。 */
 esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_only = false,
-                       bool *sent = nullptr, std::unique_lock<std::mutex> *storage_lock = nullptr)
+                       bool *sent = nullptr, std::unique_lock<std::mutex> *storage_lock = nullptr,
+                       bool force_weather = true)
 {
     if (sd_name == nullptr || sd_name[0] == '\0') return ESP_ERR_INVALID_ARG;
     if (!playlist_frame_visible(sd_name)) {
@@ -935,7 +959,8 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_onl
         const bool relock = storage_lock != nullptr && storage_lock->owns_lock();
         if (relock) storage_lock->unlock();
         sample_environment();
-        const bool ready = weather_prepare(weather_cfg, true);
+        // 手动点选/重刷强制拉取；自动轮播复用 15 分钟内的新鲜缓存，避免反复开 Wi-Fi。
+        const bool ready = weather_prepare(weather_cfg, force_weather);
         if (relock) storage_lock->lock();
         if (s_going_to_sleep.load() || app_factory_reset_in_progress() || app_storage_maintenance_active()) {
             weather_finish(nullptr);
@@ -999,9 +1024,10 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_onl
 }
 
 /** @brief 只刷指定来源，读取失败时保留屏幕现有画面。 */
-esp_err_t show_picked_frame(const display_request &request, std::unique_lock<std::mutex> *storage_lock = nullptr)
+esp_err_t show_picked_frame(const display_request &request, std::unique_lock<std::mutex> *storage_lock = nullptr,
+                            bool force_weather = true)
 {
-    return show_sd_file(request.sd_name, request.transfer_id, false, nullptr, storage_lock);
+    return show_sd_file(request.sd_name, request.transfer_id, false, nullptr, storage_lock, force_weather);
 }
 
 struct embedded_frame_source {
@@ -1168,6 +1194,8 @@ void power_guard_task(void *)
     bool was_powered = board_wifi_active();
     bool was_online = false;
     bool was_standby = false;
+    bool charge_irq_enabled = true;
+    int64_t last_sd_poll_us = 0;
     TickType_t wait_ticks = 0;
 #if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
     const auto awake = s_awake_lock;
@@ -1179,6 +1207,12 @@ void power_guard_task(void *)
     for (;;) {
         (void)ulTaskNotifyTake(pdTRUE, wait_ticks);
         wait_ticks = pdMS_TO_TICKS(1000);
+        // 与守护任务对齐触发 SD 槽位兜底检查，避免两套未对齐的 5 秒定时器重复唤醒。
+        const int64_t guard_now_us = esp_timer_get_time();
+        if (s_hotplug_task && s_hotplug_irq_installed.load() && guard_now_us - last_sd_poll_us >= 5000000) {
+            last_sd_poll_us = guard_now_us;
+            xTaskNotifyGive(s_hotplug_task);
+        }
 
         otaStatus_t status = {};
         otaUpdateGetStatus(&status);
@@ -1256,6 +1290,20 @@ void power_guard_task(void *)
         }
         if (!panel && panel_locked) esp_pm_lock_release(panel_lock);
         panel_locked = panel;
+        // 电池浅睡期间关掉非 RTC 充电脚边沿中断，插拔由守护任务每 5 s 兜底发现；充电时恢复中断以捕捉充满脉冲。
+        const bool want_charge_irq = !(standby && !charging);
+        if (charge_irq_enabled != want_charge_irq) {
+            if (want_charge_irq) {
+                gpio_ll_clear_intr_status_high(&GPIO, kChargeIntrHighMask);
+                gpio_intr_enable(lumenfolio::board::kPowerChgStat);
+                gpio_intr_enable(lumenfolio::board::kPowerFullStat);
+            } else {
+                gpio_intr_disable(lumenfolio::board::kPowerChgStat);
+                gpio_intr_disable(lumenfolio::board::kPowerFullStat);
+                gpio_ll_clear_intr_status_high(&GPIO, kChargeIntrHighMask);
+            }
+            charge_irq_enabled = want_charge_irq;
+        }
         if (standby && (keep_ble || charge_sleep)) {
             wait_ticks = pdMS_TO_TICKS(5000);
             continue;
@@ -1718,7 +1766,7 @@ void display_task(void *)
         if (picked.cmd != display_cmd::refresh) {
             const bool is_weather =
                 lumenfolio::storage::same_name(picked.sd_name, kWeatherFile);
-            const esp_err_t err = show_picked_frame(picked, &storage_lock);
+            const esp_err_t err = show_picked_frame(picked, &storage_lock, !automatic);
             if (automatic && s_wake.timer && !s_interactive_wake.load() &&
                 (!s_cmds || uxQueueMessagesWaiting(s_cmds) == 0) &&
                 s_frame_transfer_count.load() == 0) {
@@ -2360,8 +2408,15 @@ int app_append_status(char *buf, size_t size, int used)
     cJSON_AddNumberToObject(live, "standby_mode", power::effective_mode(board_wifi_standby_mode(), level));
     cJSON_AddNumberToObject(live, "uptime_s", esp_timer_get_time() / 1000000);
 #if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
-    if (s_measure_sleep) cJSON_AddNumberToObject(live, "light_sleep_s", s_light_sleep_s.load());
+    if (s_measure_sleep) {
+        cJSON_AddNumberToObject(live, "light_sleep_s", s_light_sleep_s.load());
+        cJSON_AddNumberToObject(live, "sleep_cyc", s_light_sleep_cycles.load());
+        cJSON_AddNumberToObject(live, "sleep_short", s_light_sleep_short.load());
+        cJSON_AddNumberToObject(live, "sleep_short_ms", s_light_sleep_short_ms.load());
+    }
 #endif
+    cJSON_AddNumberToObject(live, "keys_irq", board_keys_irq_ready() ? 1 : 0);
+    cJSON_AddNumberToObject(live, "sd_irq", s_hotplug_irq_installed.load() ? 1 : 0);
     cJSON_AddNumberToObject(live, "rtc", widget_day() ? time(nullptr) : 0);
     cJSON_AddNumberToObject(live, "reset_reason", esp_reset_reason());
     cJSON_AddNumberToObject(live, "factory_reset_epoch", factory_reset_epoch());
@@ -2517,10 +2572,21 @@ void app_describe(char *buf, size_t size)
     }
 #if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
     append(buf, size, &used, "auto_sleep=%d ", s_awake_lock != nullptr);
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+    if (s_measure_sleep) {
+        append(buf, size, &used, "sleep_s=%u sleep_cyc=%u short=%u/%ums ",
+               static_cast<unsigned>(s_light_sleep_s.load()),
+               static_cast<unsigned>(s_light_sleep_cycles.load()),
+               static_cast<unsigned>(s_light_sleep_short.load()),
+               static_cast<unsigned>(s_light_sleep_short_ms.load()));
+    }
+#endif
 #if CONFIG_PM_ESP_SLEEP_POWER_DOWN_CPU
     append(buf, size, &used, "cpu_pd=%d ", cpu_domain_pd_allowed());
 #endif
 #endif
+    append(buf, size, &used, "keys_irq=%d sd_irq=%d\n",
+           board_keys_irq_ready() ? 1 : 0, s_hotplug_irq_installed.load() ? 1 : 0);
     append(buf, size, &used, "heap=%u/%u psram=%u largest=%u psram_min=%u alloc_fail=%u last_fail=%u/%08lx/%s\n",
            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
            static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),

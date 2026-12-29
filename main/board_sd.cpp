@@ -74,7 +74,6 @@ constexpr size_t kFramePathBytes =
 constexpr size_t kResetPathBytes = kFramePathBytes + sizeof("/factory-reset-photos") + 2;
 constexpr const char *kFrameDirs[] = {kImageFolder, kSystemFolder, BOARD_SD_MOUNT_POINT};
 
-esp_err_t component_has_user_data_locked(const char *path, bool &has_user_data);
 bool canonical_blank_matches_locked(const char *name, bool weather, WidgetKind kind);
 bool file_matches_canonical_blank_locked(const char *path, const char *name, bool weather, WidgetKind kind);
 bool valid_frame_file_locked(const char *path, const char *name);
@@ -200,7 +199,6 @@ bool reset_entry_visible(const char *folder, const char *name)
 }
 
 std::atomic<sdmmc_card_t *> s_card = nullptr;
-std::atomic<bool> s_legacy_migration_incomplete = false;
 // 只在访问卡时持锁，避免深睡卸载与读卡交错，网络发送在锁外进行。
 std::mutex s_sd_mutex;
 FILE *s_browse_file = nullptr;
@@ -285,65 +283,6 @@ bool sync_file(FILE *file)
 #endif
 }
 
-bool files_equal_locked(const char *left, const char *right)
-{
-    struct stat a = {};
-    struct stat b = {};
-    if (stat(left, &a) != 0 || stat(right, &b) != 0 || !S_ISREG(a.st_mode) ||
-        !S_ISREG(b.st_mode) || a.st_size != b.st_size) {
-        return false;
-    }
-    FILE *first = fopen(left, "rb");
-    FILE *second = fopen(right, "rb");
-    if (first == nullptr || second == nullptr) {
-        if (first) fclose(first);
-        if (second) fclose(second);
-        return false;
-    }
-    uint8_t a_chunk[512];
-    uint8_t b_chunk[512];
-    bool equal = true;
-    for (;;) {
-        const size_t a_read = fread(a_chunk, 1, sizeof(a_chunk), first);
-        const size_t b_read = fread(b_chunk, 1, sizeof(b_chunk), second);
-        if (a_read != b_read || (a_read && memcmp(a_chunk, b_chunk, a_read) != 0)) {
-            equal = false;
-            break;
-        }
-        if (a_read < sizeof(a_chunk)) {
-            if (ferror(first) || ferror(second)) equal = false;
-            break;
-        }
-    }
-    fclose(first);
-    fclose(second);
-    return equal;
-}
-
-bool legacy_system_file(const char *name)
-{
-    if (strncmp(name, "LF-", 3) == 0) return !lumenfolio::storage::valid_frame_name(name);
-    return strcmp(name, "weather.tmp") == 0 || strcmp(name, "weather.bak") == 0 ||
-           strcmp(name, "LumenFolio-upload.tmp") == 0 ||
-           strcmp(name, "LumenFolio-weather.tmp") == 0 ||
-           strcmp(name, "LumenFolio-weather.bak") == 0;
-}
-
-bool legacy_image_file(const char *name)
-{
-    const size_t length = strlen(name);
-    return strncmp(name, "LumenFolio-rename-", 18) == 0 && length >= 4 &&
-           strcmp(name + length - 4, ".tmp") == 0;
-}
-
-bool legacy_migration_name(const char *name)
-{
-    if (lumenfolio::storage::valid_frame_name(name)) return true;
-    const size_t length = strlen(name);
-    if (length >= 8 && strcmp(name + length - 8, ".bin.bak") == 0) return true;
-    return legacy_system_file(name) || legacy_image_file(name);
-}
-
 bool frame_name_exists_in_folder_locked(const char *folder, const char *name)
 {
     char path[kResetPathBytes];
@@ -387,207 +326,6 @@ esp_err_t unique_photo_name_locked(const char *folder, const char *name, char *o
     return ESP_FAIL;
 }
 
-/** @brief 为无法归入系统模板的旧组件生成 image/ 下可见的普通照片名。 */
-esp_err_t unique_legacy_component_photo_name_locked(const char *name, char *out, size_t size)
-{
-    const size_t length = strlen(name);
-    if (length < 5 || strcmp(name + length - 4, ".bin") != 0) return ESP_ERR_INVALID_ARG;
-    const char *stem = name;
-    size_t stem_length = length - 4;
-    if (stem_length > 3 && strncasecmp(stem, "LF-", 3) == 0) {
-        stem += 3;
-        stem_length -= 3;
-    }
-    if (stem_length == 0) return ESP_ERR_INVALID_ARG;
-    uint64_t seed = static_cast<uint64_t>(time(nullptr)) * 1000ULL;
-    if (seed < 1000000000000ULL) seed = 1790000000000ULL;
-    for (uint64_t candidate = seed; candidate < seed + 10000; ++candidate) {
-        constexpr size_t kTimestampSuffixBytes = 1 + 13 + 4;
-        const size_t max_stem = lumenfolio::storage::kFrameNameMaxBytes - kTimestampSuffixBytes;
-        size_t cut = stem_length < max_stem ? stem_length : max_stem;
-        while (cut > 0 && (static_cast<unsigned char>(stem[cut]) & 0xc0) == 0x80) --cut;
-        while (cut > 0 && (stem[cut - 1] == ' ' || stem[cut - 1] == '.')) --cut;
-        const char *base = stem;
-        size_t base_length = cut;
-        if (base_length == 0) {
-            base = "photo";
-            base_length = 5;
-        }
-        const int written = snprintf(out, size, "%.*s-%013llu.bin",
-                                     static_cast<int>(base_length), base,
-                                     static_cast<unsigned long long>(candidate));
-        if (written < 0 || static_cast<size_t>(written) >= size) return ESP_ERR_INVALID_SIZE;
-        if (!lumenfolio::storage::valid_frame_name(out)) continue;
-        if (lumenfolio::storage::system_component_name(out)) continue;
-        if (!frame_name_exists_in_folder_locked(kImageFolder, out)) return ESP_OK;
-    }
-    return ESP_FAIL;
-}
-
-esp_err_t unique_widget_instance_name_locked(WidgetKind kind, char *out, size_t size)
-{
-    if (kind != WidgetKind::memo && kind != WidgetKind::countdown) return ESP_ERR_INVALID_ARG;
-    uint64_t seed = static_cast<uint64_t>(time(nullptr)) * 1000ULL;
-    if (seed < 1000000000000ULL) seed = 1790000000000ULL;
-    for (uint64_t candidate = seed; candidate < seed + 10000; ++candidate) {
-        const int written = snprintf(out, size, "LF-%s-%013llu.bin", widget_kind_name(kind),
-                                     static_cast<unsigned long long>(candidate));
-        if (written < 0 || static_cast<size_t>(written) >= size) return ESP_ERR_INVALID_SIZE;
-        if (!lumenfolio::storage::valid_frame_name(out)) continue;
-        if (!frame_name_exists_in_folder_locked(kImageFolder, out)) return ESP_OK;
-    }
-    return ESP_FAIL;
-}
-
-/** @brief 迁移冲突时把源文件改到仍可寻址的名字；系统模板冲突优先保留用户内容。 */
-esp_err_t move_legacy_file_locked(const char *source, const char *name,
-                                  const char *target_folder, bool &moved)
-{
-    moved = false;
-    char target[kFramePathBytes];
-    esp_err_t err = ensure_folder(target_folder);
-    if (err != ESP_OK) return err;
-    err = frame_path_in_folder(target_folder, name, target, sizeof(target));
-    if (err != ESP_OK) return err;
-    struct stat target_info = {};
-    if (stat(target, &target_info) != 0) {
-        if (errno != ENOENT) return ESP_FAIL;
-        if (rename(source, target) != 0) return ESP_FAIL;
-        moved = true;
-        return ESP_OK;
-    }
-    if (S_ISREG(target_info.st_mode) && files_equal_locked(source, target)) {
-        if (unlink(source) != 0 && errno != ENOENT) return ESP_FAIL;
-        moved = true;
-        return ESP_OK;
-    }
-
-    const WidgetKind kind = widget_filename_kind(name);
-    if (kind == WidgetKind::memo || kind == WidgetKind::countdown) {
-        if (lumenfolio::storage::system_template_name(name)) {
-            bool source_user = false;
-            const esp_err_t inspect = component_has_user_data_locked(source, source_user);
-            if (inspect != ESP_OK) source_user = true;
-            if (!source_user) {
-                if (unlink(source) != 0 && errno != ENOENT) return ESP_FAIL;
-                moved = true;
-                return ESP_OK;
-            }
-        }
-        char unique[BOARD_SD_FRAME_NAME_BYTES] = {};
-        err = unique_widget_instance_name_locked(kind, unique, sizeof(unique));
-        if (err != ESP_OK) return err;
-        char unique_path[kFramePathBytes];
-        err = frame_path_in_folder(kImageFolder, unique, unique_path, sizeof(unique_path));
-        if (err != ESP_OK) return err;
-        if (rename(source, unique_path) != 0) return ESP_FAIL;
-        moved = true;
-        ESP_LOGW(kTag, "迁移冲突，已把 %s 改名为 %s", name, unique);
-        return ESP_OK;
-    }
-    if (lumenfolio::storage::same_name(name, kMemoName) ||
-        lumenfolio::storage::same_name(name, kCountdownName)) {
-        const WidgetKind template_kind = lumenfolio::storage::same_name(name, kMemoName)
-                                             ? WidgetKind::memo : WidgetKind::countdown;
-        char unique[BOARD_SD_FRAME_NAME_BYTES] = {};
-        err = unique_widget_instance_name_locked(template_kind, unique, sizeof(unique));
-        if (err != ESP_OK) return err;
-        char unique_path[kFramePathBytes];
-        err = frame_path_in_folder(kImageFolder, unique, unique_path, sizeof(unique_path));
-        if (err != ESP_OK) return err;
-        if (rename(source, unique_path) != 0) return ESP_FAIL;
-        moved = true;
-        ESP_LOGW(kTag, "模板名冲突，已把用户组件 %s 改名为 %s", name, unique);
-        return ESP_OK;
-    }
-    if (lumenfolio::storage::same_name(name, kCalendarName) ||
-        lumenfolio::storage::same_name(name, kWeatherName)) {
-        const bool weather = lumenfolio::storage::same_name(name, kWeatherName);
-        const bool target_blank = weather
-                                      ? canonical_blank_matches_locked(kWeatherName, true, WidgetKind::none)
-                                      : canonical_blank_matches_locked(kCalendarName, false, WidgetKind::calendar);
-        bool source_user = false;
-        if (weather) {
-            source_user = !file_matches_canonical_blank_locked(
-                source, kWeatherName, true, WidgetKind::none);
-        } else {
-            const esp_err_t inspect = component_has_user_data_locked(source, source_user);
-            if (inspect != ESP_OK) source_user = true;
-        }
-        if (target_blank && source_user && !valid_frame_file_locked(source, name)) {
-            char unique[BOARD_SD_FRAME_NAME_BYTES] = {};
-            err = unique_legacy_component_photo_name_locked(name, unique, sizeof(unique));
-            if (err != ESP_OK) return err;
-            char unique_path[kFramePathBytes];
-            err = frame_path_in_folder(kImageFolder, unique, unique_path, sizeof(unique_path));
-            if (err != ESP_OK) return err;
-            if (rename(source, unique_path) != 0) return ESP_FAIL;
-            moved = true;
-            ESP_LOGW(kTag, "旧文件损坏，已保留为 %s", unique);
-            return ESP_OK;
-        }
-        if (target_blank && source_user) {
-            char backup[kFramePathBytes + 8];
-            snprintf(backup, sizeof(backup), "%s.bak", target);
-            unlink(backup);
-            if (rename(target, backup) != 0) return ESP_FAIL;
-            if (rename(source, target) != 0) {
-                rename(backup, target);
-                return ESP_FAIL;
-            }
-            unlink(backup);
-            moved = true;
-            ESP_LOGI(kTag, "系统模板冲突，已保留用户内容：%s", name);
-            return ESP_OK;
-        }
-        if (!source_user) {
-            if (unlink(source) != 0 && errno != ENOENT) return ESP_FAIL;
-            moved = true;
-            return ESP_OK;
-        }
-        // 目标已有用户内容时，把旧根目录里的另一份用户内容保留为 image/ 下可见的普通照片。
-        char unique[BOARD_SD_FRAME_NAME_BYTES] = {};
-        err = unique_legacy_component_photo_name_locked(name, unique, sizeof(unique));
-        if (err != ESP_OK) return err;
-        char unique_path[kFramePathBytes];
-        err = frame_path_in_folder(kImageFolder, unique, unique_path, sizeof(unique_path));
-        if (err != ESP_OK) return err;
-        if (rename(source, unique_path) != 0) return ESP_FAIL;
-        moved = true;
-        ESP_LOGW(kTag, "系统模板冲突，已把旧文件保留为 %s", unique);
-        return ESP_OK;
-    }
-
-    char unique[BOARD_SD_FRAME_NAME_BYTES] = {};
-    err = unique_photo_name_locked(target_folder, name, unique, sizeof(unique));
-    if (err != ESP_OK) return err;
-    char unique_path[kFramePathBytes];
-    err = frame_path_in_folder(target_folder, unique, unique_path, sizeof(unique_path));
-    if (err != ESP_OK) return err;
-    if (rename(source, unique_path) != 0) return ESP_FAIL;
-    moved = true;
-    ESP_LOGW(kTag, "迁移冲突，已把 %s 改名为 %s", name, unique);
-    return ESP_OK;
-}
-
-const char *migration_folder(const char *name)
-{
-    if (legacy_image_file(name)) return kImageFolder;
-    if (legacy_system_file(name)) return kSystemFolder;
-    if (lumenfolio::storage::system_template_name(name)) return kSystemFolder;
-    const size_t length = strlen(name);
-    if (length > 8 && strcmp(name + length - 8, ".bin.bak") == 0) {
-        char base[BOARD_SD_FRAME_NAME_BYTES] = {};
-        const size_t base_length = length - 4;
-        if (base_length < sizeof(base)) {
-            memcpy(base, name, base_length);
-            return frame_folder(base);
-        }
-    }
-    return frame_folder(name);
-}
-
-esp_err_t cleanup_system_folder_locked();
 esp_err_t ensure_canonical_templates_locked();
 
 /** @brief 移除空的恢复出厂事务目录；非空目录保留，避免打断可回滚事务。 */
@@ -621,93 +359,6 @@ bool reset_transaction_present_locked()
         if (nonempty) return true;
     }
     return false;
-}
-
-/** @brief 把旧根目录的帧和系统临时文件迁入 image/ 或 LumenFolio/，不覆盖不同内容。 */
-esp_err_t migrate_legacy_frames_locked()
-{
-    if (reset_transaction_present_locked()) {
-        ESP_LOGW(kTag, "恢复出厂事务尚未完成，跳过目录整理");
-        return ESP_OK;
-    }
-    esp_err_t err = ensure_folder(kSystemFolder);
-    if (err == ESP_OK) err = ensure_folder(kImageFolder);
-    if (err != ESP_OK) return err;
-
-    DIR *root = opendir(BOARD_SD_MOUNT_POINT);
-    if (root == nullptr) return ESP_FAIL;
-    size_t count = 0;
-    for (;;) {
-        errno = 0;
-        const struct dirent *entry = readdir(root);
-        if (entry == nullptr) {
-            if (errno != 0) {
-                closedir(root);
-                return ESP_FAIL;
-            }
-            break;
-        }
-        if (entry->d_type != DT_REG || !legacy_migration_name(entry->d_name)) continue;
-        ++count;
-    }
-    closedir(root);
-    if (count == 0) {
-        err = cleanup_system_folder_locked();
-        if (err == ESP_OK) err = remove_empty_reset_directories_locked();
-        return err;
-    }
-    auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
-        heap_caps_calloc(count, BOARD_SD_FRAME_NAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (names == nullptr) return ESP_ERR_NO_MEM;
-
-    root = opendir(BOARD_SD_MOUNT_POINT);
-    if (root == nullptr) {
-        heap_caps_free(names);
-        return ESP_FAIL;
-    }
-    size_t used = 0;
-    for (;;) {
-        errno = 0;
-        const struct dirent *entry = readdir(root);
-        if (entry == nullptr) {
-            if (errno != 0) err = ESP_FAIL;
-            break;
-        }
-        if (entry->d_type != DT_REG || !legacy_migration_name(entry->d_name)) continue;
-        if (used >= count) {
-            err = ESP_FAIL;
-            break;
-        }
-        strlcpy(names[used++], entry->d_name, BOARD_SD_FRAME_NAME_BYTES);
-    }
-    closedir(root);
-    if (err != ESP_OK) {
-        heap_caps_free(names);
-        return err;
-    }
-
-    bool incomplete = false;
-    for (size_t index = 0; index < used; ++index) {
-        const char *name = names[index];
-        const char *folder = migration_folder(name);
-        char source[kFramePathBytes];
-        err = frame_path_in_folder(BOARD_SD_MOUNT_POINT, name, source, sizeof(source));
-        if (err != ESP_OK) break;
-        struct stat source_info = {};
-        if (stat(source, &source_info) != 0) continue;
-        bool moved = false;
-        err = move_legacy_file_locked(source, name, folder, moved);
-        if (err != ESP_OK) {
-            ESP_LOGW(kTag, "旧根目录文件迁移失败，保留原文件：%s", name);
-            incomplete = true;
-            err = ESP_OK;
-        }
-    }
-    heap_caps_free(names);
-    if (err == ESP_OK) err = cleanup_system_folder_locked();
-    if (err == ESP_OK) err = remove_empty_reset_directories_locked();
-    if (err == ESP_OK && incomplete) err = ESP_FAIL;
-    return err;
 }
 
 esp_err_t open_browse_path(const char *path, FILE *&file, size_t &size,
@@ -1015,7 +666,6 @@ esp_err_t board_sd_unmount()
     }
     const esp_err_t err = esp_vfs_fat_sdcard_unmount(BOARD_SD_MOUNT_POINT, s_card);
     s_card = nullptr;
-    s_legacy_migration_incomplete = false;
     return err;
 }
 
@@ -1058,16 +708,18 @@ esp_err_t board_sd_mount()
         return err;
     }
 
-    const esp_err_t migrate_err = migrate_legacy_frames_locked();
-    s_legacy_migration_incomplete = migrate_err != ESP_OK;
-    if (migrate_err != ESP_OK) {
-        ESP_LOGW(kTag, "旧根目录文件迁移未完成：%s，继续兼容根目录读取",
-                 esp_err_to_name(migrate_err));
+    if (!reset_transaction_present_locked()) {
+        esp_err_t dir_err = ensure_folder(kSystemFolder);
+        if (dir_err == ESP_OK) dir_err = ensure_folder(kImageFolder);
+        if (dir_err == ESP_OK) dir_err = remove_empty_reset_directories_locked();
+        if (dir_err != ESP_OK) {
+            ESP_LOGW(kTag, "业务目录准备未完成：%s", esp_err_to_name(dir_err));
+        }
     }
     // FAT 覆盖需两次改名。掉电时优先保留已提交的文件，否则恢复最近一份有效组件。
     recover_component_backups_locked();
     recover_system_backups_locked();
-    if (!reset_transaction_present_locked() && migrate_err == ESP_OK) {
+    if (!reset_transaction_present_locked()) {
         const esp_err_t template_err = ensure_canonical_templates_locked();
         if (template_err != ESP_OK) {
             ESP_LOGW(kTag, "系统模板补齐未完成：%s", esp_err_to_name(template_err));
@@ -1170,8 +822,8 @@ uint32_t board_sd_hotplug_wait_ms(uint32_t now_ms)
     if (s_hotplug_stable && !s_card.load()) {
         return time_reached(now_ms, s_hotplug_retry_at_ms) ? 50 : s_hotplug_retry_at_ms - now_ms;
     }
-    // 浅睡时错过 GPIO 边沿仍有低频兜底。
-    return 5000;
+    // 浅睡时错过 GPIO 边沿由守护任务每 5 秒对齐唤醒兜底，此处仅留 30 秒防卡死保底。
+    return 30000;
 }
 
 int board_sd_list(const char *path, int max_entries)
@@ -1427,49 +1079,6 @@ esp_err_t open_browse_path(const char *path, FILE *&file, size_t &size, board_sd
         revision->bytes = static_cast<size_t>(stat_info.st_size);
         revision->modified = stat_info.st_mtime;
     }
-    return ESP_OK;
-}
-
-/** @brief 读取组件尾部 JSON，判断是否包含用户内容；结构不合法时不删除。 */
-esp_err_t component_has_user_data_locked(const char *path, bool &has_user_data)
-{
-    has_user_data = false;
-    FILE *file = nullptr;
-    size_t frame_bytes = 0;
-    esp_err_t err = open_browse_path(path, file, frame_bytes);
-    if (err != ESP_OK) return err;
-    struct stat info = {};
-    if (stat(path, &info) != 0 || !S_ISREG(info.st_mode) ||
-        info.st_size < static_cast<off_t>(frame_bytes)) {
-        fclose(file);
-        return ESP_ERR_INVALID_RESPONSE;
-    }
-    const size_t total = static_cast<size_t>(info.st_size);
-    const size_t tail_bytes = total - frame_bytes;
-    if (tail_bytes == 0 || tail_bytes > kWidgetLimit) {
-        fclose(file);
-        return ESP_OK;
-    }
-    auto *tail = static_cast<uint8_t *>(
-        heap_caps_malloc(tail_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (tail == nullptr) {
-        fclose(file);
-        return ESP_ERR_NO_MEM;
-    }
-    const bool read = fseek(file, static_cast<long>(frame_bytes), SEEK_SET) == 0 &&
-                      fread(tail, 1, tail_bytes, file) == tail_bytes;
-    fclose(file);
-    if (!read) {
-        heap_caps_free(tail);
-        return ESP_FAIL;
-    }
-    WidgetPayloadInfo payload;
-    if (!widget_payload_inspect(tail, tail_bytes, &payload)) {
-        heap_caps_free(tail);
-        return ESP_ERR_INVALID_RESPONSE;
-    }
-    has_user_data = payload.user_data;
-    heap_caps_free(tail);
     return ESP_OK;
 }
 
@@ -2332,17 +1941,6 @@ struct ResetComponentPresence {
     bool countdown = false;
 };
 
-WidgetKind legacy_widget_name_kind(const char *name)
-{
-    if (name == nullptr) return WidgetKind::none;
-    if (lumenfolio::storage::same_name(name, kCalendarName)) return WidgetKind::calendar;
-    if (lumenfolio::storage::same_name(name, kMemoName)) return WidgetKind::memo;
-    if (lumenfolio::storage::same_name(name, kCountdownName)) return WidgetKind::countdown;
-    if (strncasecmp(name, "LF-memo", 7) == 0) return WidgetKind::memo;
-    if (strncasecmp(name, "LF-countdown", 12) == 0) return WidgetKind::countdown;
-    return WidgetKind::none;
-}
-
 esp_err_t component_kind_from_path_locked(const char *path, const char *name, bool &weather,
                                           WidgetKind &kind)
 {
@@ -2366,7 +1964,6 @@ esp_err_t component_kind_from_path_locked(const char *path, const char *name, bo
     const size_t tail_bytes = total - frame_bytes;
     if (tail_bytes == 0 || tail_bytes > kWidgetLimit) {
         fclose(file);
-        if (tail_bytes == 0) kind = legacy_widget_name_kind(name);
         return ESP_OK;
     }
     auto *tail = static_cast<uint8_t *>(
@@ -2384,7 +1981,6 @@ esp_err_t component_kind_from_path_locked(const char *path, const char *name, bo
     }
     WidgetPayloadInfo payload;
     if (widget_payload_inspect(tail, tail_bytes, &payload)) kind = payload.kind;
-    else kind = legacy_widget_name_kind(name);
     heap_caps_free(tail);
     return ESP_OK;
 }
@@ -2550,96 +2146,6 @@ esp_err_t ensure_canonical_templates_locked()
     if (err == ESP_OK) {
         err = ensure_canonical_template_locked(kCountdownName, false, WidgetKind::countdown);
     }
-    return err;
-}
-
-/** @brief 清理 LumenFolio/ 中旧版本留下的重复空白模板，并把用户组件迁入 image/。 */
-esp_err_t cleanup_system_folder_locked()
-{
-    DIR *dir = opendir(kSystemFolder);
-    if (dir == nullptr) return errno == ENOENT ? ESP_OK : ESP_FAIL;
-    size_t count = 0;
-    for (;;) {
-        errno = 0;
-        const struct dirent *entry = readdir(dir);
-        if (entry == nullptr) {
-            if (errno != 0) {
-                closedir(dir);
-                return ESP_FAIL;
-            }
-            break;
-        }
-        if (entry->d_type != DT_REG || !has_bin_suffix(entry->d_name) ||
-            !lumenfolio::storage::valid_frame_name(entry->d_name) ||
-            lumenfolio::storage::system_template_name(entry->d_name)) {
-            continue;
-        }
-        ++count;
-    }
-    closedir(dir);
-    if (count == 0) return ESP_OK;
-
-    auto *names = static_cast<char (*)[BOARD_SD_FRAME_NAME_BYTES]>(
-        heap_caps_calloc(count, BOARD_SD_FRAME_NAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (names == nullptr) return ESP_ERR_NO_MEM;
-    esp_err_t err = ESP_OK;
-    dir = opendir(kSystemFolder);
-    if (dir == nullptr) {
-        heap_caps_free(names);
-        return ESP_FAIL;
-    }
-    size_t used = 0;
-    for (;;) {
-        errno = 0;
-        const struct dirent *entry = readdir(dir);
-        if (entry == nullptr) {
-            if (errno != 0) err = ESP_FAIL;
-            break;
-        }
-        if (entry->d_type != DT_REG || !has_bin_suffix(entry->d_name) ||
-            !lumenfolio::storage::valid_frame_name(entry->d_name) ||
-            lumenfolio::storage::system_template_name(entry->d_name)) {
-            continue;
-        }
-        if (used >= count) {
-            err = ESP_FAIL;
-            break;
-        }
-        strlcpy(names[used++], entry->d_name, BOARD_SD_FRAME_NAME_BYTES);
-    }
-    closedir(dir);
-    if (err != ESP_OK) {
-        heap_caps_free(names);
-        return err;
-    }
-
-    for (size_t index = 0; index < used && err == ESP_OK; ++index) {
-        const char *name = names[index];
-        char source[kFramePathBytes];
-        err = frame_path_in_folder(kSystemFolder, name, source, sizeof(source));
-        if (err != ESP_OK) break;
-        if (widget_filename_kind(name) != WidgetKind::none) {
-            bool has_user_data = false;
-            const esp_err_t inspect = component_has_user_data_locked(source, has_user_data);
-            if (inspect != ESP_OK) {
-                ESP_LOGW(kTag, "无法确认组件内容，保留原文件：%s", name);
-                continue;
-            }
-            if (!has_user_data) {
-                if (unlink(source) != 0 && errno != ENOENT) {
-                    err = ESP_FAIL;
-                    break;
-                }
-                ESP_LOGI(kTag, "已清理重复空白模板：%s", name);
-                continue;
-            }
-        }
-        bool moved = false;
-        err = move_legacy_file_locked(source, name, kImageFolder, moved);
-        if (err != ESP_OK) break;
-        if (moved) ESP_LOGI(kTag, "已把用户内容迁入 image/：%s", name);
-    }
-    heap_caps_free(names);
     return err;
 }
 
@@ -4844,10 +4350,6 @@ esp_err_t board_sd_reset_preflight(board_sd_reset_counts &counts, board_sd_card_
     card = {};
     std::lock_guard lock(s_sd_mutex);
     if (s_card == nullptr) return ESP_ERR_INVALID_STATE;
-    if (s_legacy_migration_incomplete) {
-        ESP_LOGW(kTag, "旧根目录迁移未完成，拒绝开始恢复出厂");
-        return ESP_ERR_NOT_ALLOWED;
-    }
     if (rename_journal_slots_present_locked()) {
         ESP_LOGW(kTag, "重命名日志尚未恢复，拒绝开始恢复出厂");
         return ESP_ERR_NOT_ALLOWED;

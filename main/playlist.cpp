@@ -1019,13 +1019,6 @@ bool saved_widget_registry_version(const cJSON *root)
            version->valueint >= kWidgetRegistryVersion;
 }
 
-bool legacy_default_location(double latitude, double longitude)
-{
-    return std::fabs(latitude - 39.12) <= 1e-9 &&
-           (std::fabs(longitude - 117.20) <= 1e-9 ||
-            std::fabs(longitude - 117.16) <= 1e-9);
-}
-
 bool normalize_weather_config(cJSON *root)
 {
     cJSON *weather = field(root, "weather");
@@ -1054,8 +1047,7 @@ bool normalize_weather_config(cJSON *root)
         confirmed = cJSON_IsTrue(flag) && valid_coordinates;
         if (cJSON_IsTrue(flag) && !valid_coordinates) changed = true;
     } else {
-        confirmed = valid_coordinates && !legacy_default_location(
-            latitude ? latitude->valuedouble : 0.0, longitude ? longitude->valuedouble : 0.0);
+        confirmed = false;
         changed = true;
     }
 

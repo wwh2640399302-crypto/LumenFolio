@@ -1,15 +1,17 @@
 module.exports = {
-  "name": "0.6.1-Release",
+  "name": "0.6.1-release",
   "version": "0.6.1",
-  "build": 6001,
+  "build": 6010,
   "hardware": "Board1",
   "notes": [
-    "瘦身内部 DRAM 并提升运行余量，保留大帧传输窗口",
-    "天气接口非 200 时在串口记录响应体与时间，便于排查异常",
-    "包含 0.6.0 充电浅睡、满电脉冲锁存绿灯与重刷键 5 秒提示"
+    "修复浅睡唤醒触发充电脚假边沿导致的频繁采样耗电",
+    "OTA 工作线程改为按需唤醒，消除空闲 10 Hz 轮询",
+    "常亮灯语锁存后释放 RMT 频率锁，并复用天气缓存",
+    "对齐 5 秒检查周期并降低浅睡 RTC 校准开销",
+    "清理早期固件兼容与旧目录迁移代码"
   ],
   "project": "LumenFolio",
-  "imageId": "3a684699ef331b16bb200dd2e317782b3da421365a2f5a4b32a15838427b8313",
-  "size": 2363392,
-  "sha256": "3d64061097da633f845f71354e491949025ebb3fbfd07354a6680c2b6342ed7a"
+  "imageId": "2f6f46d125d934d60c47dc830e1e49eed0ebce47e02ca98ad238fdfac54dedf4",
+  "size": 2297856,
+  "sha256": "828556cf3fe59aca8e75fd3af984d74fefb9f73da13512ce980229b73cbf36f0"
 }

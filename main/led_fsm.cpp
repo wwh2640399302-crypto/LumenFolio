@@ -362,6 +362,8 @@ void beat(led_state_t state)
         if (!fade_to(kGreen, kSteadyFadeMs, true, true, state)) {
             return;
         }
+        // WS2812 已锁存绿灯，等待 2.4 秒期间关闭 RMT 以释放 PM 锁，避免阻碍充电浅睡。
+        (void)board_led_idle();
         // 满电绿灯常亮，间歇平滑暗一下再恢复，便于肉眼区分充电态。
         if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(kFullHoldMs)) != 0) {
             return;
@@ -373,7 +375,8 @@ void beat(led_state_t state)
         if (!fade_to(state_color(state), kSteadyFadeMs, true, true, state)) {
             return;
         }
-        // WS2812 锁存颜色，下一次状态变化或事件投递才需要运行。
+        // WS2812 锁存颜色，关闭 RMT 释放 PM 锁，下一次状态变化或事件投递才需要运行。
+        (void)board_led_idle();
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         return;
     }

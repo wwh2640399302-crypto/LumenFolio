@@ -533,16 +533,6 @@ esp_err_t board_wifi_set_standby_mode(uint8_t mode)
     return err;
 }
 
-bool board_wifi_standby()
-{
-    return standby_mode.load() != 0;
-}
-
-esp_err_t board_wifi_set_standby(bool enabled)
-{
-    return board_wifi_set_standby_mode(enabled ? 1 : 0);
-}
-
 bool board_wifi_usb_disk_mode()
 {
     return usb_disk_mode.load();

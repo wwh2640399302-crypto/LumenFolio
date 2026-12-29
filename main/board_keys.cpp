@@ -342,6 +342,11 @@ bool board_keys_has_pending()
     return s_queue != nullptr && uxQueueMessagesWaiting(s_queue) > 0;
 }
 
+bool board_keys_irq_ready()
+{
+    return s_irq_ready;
+}
+
 esp_err_t board_keys_init(bool aux_wake, bool released)
 {
     if (s_queue != nullptr) {

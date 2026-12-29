@@ -234,10 +234,17 @@ static esp_err_t confirm(httpd_req_t *request)
     return sendStatus(request);
 }
 
+static TaskHandle_t workerTask;
+
+static void wakeWorker(void)
+{
+    if (workerTask != NULL) xTaskNotifyGive(workerTask);
+}
+
 /**
- * @brief OTA 后台任务：每 100 ms 驱动一次状态机。
+ * @brief OTA 后台任务：仅在待重启与待确认阶段定时唤醒，其余阶段阻塞等待通知。
  *
- * 负责到达重启延迟后重启，以及待确认镜像超时后的回滚。
+ * 负责到达重启延迟后重启，以及待确认镜像超时后的回滚，避免空闲时 10 Hz 空转阻碍浅睡。
  *
  * @param[in] arg 未使用。
  */
@@ -245,8 +252,11 @@ static void otaWorker(void *arg)
 {
     (void)arg;
     for (;;) {
-        otaUpdatePoll();
-        vTaskDelay(pdMS_TO_TICKS(100));
+        const uint32_t wait_ms = otaUpdatePollWait();
+        const TickType_t ticks = wait_ms == UINT32_MAX
+            ? portMAX_DELAY
+            : pdMS_TO_TICKS(wait_ms == 0 ? 1U : wait_ms + portTICK_PERIOD_MS - 1);
+        (void)ulTaskNotifyTake(pdTRUE, ticks);
     }
 }
 
@@ -254,8 +264,12 @@ esp_err_t otaServiceInit(void)
 {
     esp_err_t error = otaUpdateInit();
     if (error != ESP_OK) return error;
-    return xTaskCreatePinnedToCore(otaWorker, "OTA", 4096, NULL, 2, NULL, OTA_TASK_CORE) == pdPASS ?
-        ESP_OK : ESP_ERR_NO_MEM;
+    if (xTaskCreatePinnedToCore(otaWorker, "OTA", 4096, NULL, 2, &workerTask, OTA_TASK_CORE) != pdPASS) {
+        workerTask = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+    otaUpdateSetWakeCallback(wakeWorker);
+    return ESP_OK;
 }
 
 static esp_err_t configureSocket(httpd_handle_t hd, int sockfd)

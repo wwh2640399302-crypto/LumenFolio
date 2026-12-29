@@ -35,11 +35,10 @@ esp_err_t handle_status(httpd_req_t *request)
     http_escape_json(escaped, sizeof(escaped), status.ssid);
     snprintf(json, sizeof(json),
              "{\"configured\":%s,\"connected\":%s,\"active\":%s,\"ssid\":\"%s\",\"ip\":\"%s\",\"reason\":%d,"
-             "\"standby\":%s,\"standby_mode\":%u,\"usb_disk\":%s,\"usb_state\":\"%s\","
+             "\"standby_mode\":%u,\"usb_disk\":%s,\"usb_state\":\"%s\","
              "\"usb_error\":\"%s\",\"storage_generation\":%u}",
              status.configured ? "true" : "false", status.connected ? "true" : "false",
              status.active ? "true" : "false", escaped, status.ip, status.reason,
-             board_wifi_standby() ? "true" : "false",
              static_cast<unsigned>(board_wifi_standby_mode()),
              board_wifi_usb_disk_mode() ? "true" : "false", usb_disk_state_name(),
              usb_disk_error_name(), static_cast<unsigned>(app_storage_generation()));

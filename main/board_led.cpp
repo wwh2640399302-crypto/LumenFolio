@@ -83,11 +83,20 @@ esp_err_t board_led_set(uint8_t red, uint8_t green, uint8_t blue)
         result = rmt_tx_wait_all_done(s_channel, 1000);
     }
     if (red == 0 && green == 0 && blue == 0 && s_enabled) {
-        const esp_err_t disabled = rmt_disable(s_channel);
-        if (disabled == ESP_OK) {
-            s_enabled = false;
-        }
+        const esp_err_t disabled = board_led_idle();
         return result == ESP_OK ? disabled : result;
     }
     return result;
+}
+
+esp_err_t board_led_idle(void)
+{
+    if (!s_enabled || s_channel == nullptr) {
+        return ESP_OK;
+    }
+    const esp_err_t disabled = rmt_disable(s_channel);
+    if (disabled == ESP_OK) {
+        s_enabled = false;
+    }
+    return disabled;
 }

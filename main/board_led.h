@@ -25,3 +25,9 @@ esp_err_t board_led_init(void);
  * @note 阻塞最多约 1 s，不可重入。通道队列深度为 4。
  */
 esp_err_t board_led_set(uint8_t red, uint8_t green, uint8_t blue);
+
+/**
+ * @brief 在常亮颜色已锁存到 WS2812B 后关闭 RMT 通道，释放 PM 频率锁以允许浅睡。
+ * @note 不改变已锁存的灯光颜色；下次调用 board_led_set() 时会自动重新使能。
+ */
+esp_err_t board_led_idle(void);

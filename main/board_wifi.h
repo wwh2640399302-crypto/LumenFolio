@@ -72,10 +72,6 @@ bool board_wifi_rf_info(int *rssi, int *channel, int *ps);
 uint8_t board_wifi_standby_mode();
 /** @brief 持久化电池待机模式（0/1/2）并刷新 BLE 广播间隔。 */
 esp_err_t board_wifi_set_standby_mode(uint8_t mode);
-/** @brief 电池待机时是否保持 BLE 可连接（兼容旧接口：mode != 0）。 */
-bool board_wifi_standby();
-/** @brief 持久化电池待机策略（兼容旧接口）。 */
-esp_err_t board_wifi_set_standby(bool enabled);
 
 /** @brief USB 连接模式：false=仅供电与正常运行，true=连接电脑作为移动磁盘。 */
 bool board_wifi_usb_disk_mode();

@@ -51,6 +51,9 @@ bool board_keys_interacting();
 /** @brief 按键事件队列中是否仍有待显示任务消费的事件。 */
 bool board_keys_has_pending();
 
+/** @brief 查询按键中断与浅睡唤醒源是否已启用（false 表示已回退轮询）。 */
+bool board_keys_irq_ready();
+
 /**
  * @brief 查询 KEY3 唤醒后的 5 秒二次判定窗口是否已过期。
  *
