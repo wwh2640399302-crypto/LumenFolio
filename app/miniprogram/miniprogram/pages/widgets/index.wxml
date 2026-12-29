@@ -23,10 +23,10 @@
     <view class="section-head" wx:if="{{items.length || itemsLoading}}">
       <view class="section-title">相框上的组件 · {{itemsLoading && !items.length ? '正在读取…' : '共 ' + items.length + ' 项'}}</view>
       <view class="section-status" wx:if="{{itemsLoading || items.length}}">
-        <view class="loading-bar-shell section-loading" wx:if="{{itemsLoading && !items.length}}">
+        <view class="loading-bar-shell section-loading" wx:if="{{itemsLoading}}">
           <view class="loading-bar-track"><view class="loading-bar-fill"></view></view>
         </view>
-        <view class="section-hint" wx:else>{{itemsLoading ? '同步中…' : itemsReady && connected ? '点击组件编辑' : '上次同步'}}</view>
+        <view class="section-hint" wx:else>{{itemsReady && connected ? '点击组件编辑' : '上次同步'}}</view>
       </view>
     </view>
     <button class="task-bar tone-mint widget-item" wx:for="{{items}}" wx:key="id" data-id="{{item.id}}" bindtap="edit" disabled="{{!connected || !itemsReady || busy || diskBusy}}">
