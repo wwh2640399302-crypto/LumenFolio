@@ -11,7 +11,7 @@ const { clearMiniProgramCaches, rememberResetEpoch } = require("../../frame/loca
 const workspace = require("../../frame/workspace")
 const connector = require("../../frame/connector")
 const { inspectFirmware } = require("../../frame/protocol")
-const { release, updateInfo, loadFirmware } = require("../../frame/firmware")
+const { release, shortReleaseName, currentVersionLabel, updateInfo, loadFirmware } = require("../../frame/firmware")
 const wifiApi = require("../../frame/wifi")
 const { wifiBrief, standbyInfo, usbDiskInfo } = wifiApi
 const { userMessage } = require("../../frame/errors")
@@ -72,6 +72,8 @@ Page({
     wifiDirty: false,
 
     currentVersion: "",
+    currentVersionText: "",
+    bundledVersionText: shortReleaseName(release.name, release.version),
     release,
     update: {},
     selected: "",
@@ -123,7 +125,10 @@ Page({
       connected: Boolean(session),
       connectionKind,
       connectionLabel: session ? session.label() : "",
-      ...(keepConfirmed ? {} : { currentVersion: session && session.lastStatus ? session.lastStatus.version || "" : "" }),
+      ...(keepConfirmed ? {} : {
+        currentVersion: session && session.lastStatus ? session.lastStatus.version || "" : "",
+        currentVersionText: session && session.lastStatus ? currentVersionLabel(session.lastStatus) : "",
+      }),
       resetBusy: Boolean(session?.resetting),
     })
     if (this.owner !== session) {
@@ -347,7 +352,13 @@ Page({
     const deviceName = status?.device_name || status?.project ||
       this.data.deviceName || savedName || "LumenFolio"
     const nameUpdate = this.data.deviceNameEditing ? {} : { deviceNameDraft: deviceName }
-    this.setData({ currentVersion: status?.version || "", update: updateInfo(status), deviceName, ...nameUpdate })
+    this.setData({
+      currentVersion: status?.version || "",
+      currentVersionText: currentVersionLabel(status),
+      update: updateInfo(status),
+      deviceName,
+      ...nameUpdate,
+    })
     if (this.data.diskBusy) {
       clearTimeout(this.usbTimer)
       this.usbTimer = null
@@ -372,7 +383,7 @@ Page({
     const remaining = capacity > 0 && Number.isFinite(status.battery_percent)
       ? Math.round(capacity * status.battery_percent / 100) : null
     const deviceInfo = [
-      ["固件版本", status.version || "未知"],
+      ["固件版本", currentVersionLabel(status) || "未知"],
       ["屏幕", "1200 × 1600 · 六色电子纸"],
       ["连接", session?.link?.kind === "bluetooth" ? "蓝牙" : "Wi-Fi"],
       ...(bleMac ? [["蓝牙 MAC", bleMac]] : []),
@@ -835,7 +846,7 @@ Page({
     const image = this.image
     if (!session || this.data.upgradeBlocked || this.data.diskBusy || this.data.liveBusy) return
     if (bundled ? !updateInfo(session.lastStatus).available : !image) return
-    const version = bundled ? (release.name || release.version) : this.data.version
+    const version = bundled ? shortReleaseName(release.name, release.version) : this.data.version
     wx.showModal({
       title: "确认升级",
       content: `升级到 ${version}。升级期间保持相框供电和小程序打开。`,
@@ -946,11 +957,13 @@ Page({
       const reconnecting = !current
       this.confirmedOta = reconnecting ? version : ""
       this.image = null
+      const displayVersion = bundled ? shortReleaseName(release.name, version) : version
       this.setData({
         selected: "",
         version: "",
         currentVersion: version,
-        progress: reconnecting ? `新固件 ${version} 已启动并确认，正在重连蓝牙…` : `新固件 ${version} 已启动并确认`,
+        currentVersionText: displayVersion,
+        progress: reconnecting ? `新固件 ${displayVersion} 已启动并确认，正在重连蓝牙…` : `新固件 ${displayVersion} 已启动并确认`,
         otaPercent: 100,
       })
     } catch (error) {
