@@ -35,7 +35,9 @@ void configure_input(gpio_num_t pin, bool internal_pullup)
 void board_gpio_init()
 {
     // 3V3_EXT 默认关断：只有真的要刷屏时才打开，定时唤醒的空转不碰这条轨。
+    // 关闭 sleep_sel，避免 ESP_SLEEP_GPIO_RESET_WORKAROUND 在浅睡期间把输出脚切到高阻浮空。
     configure_output(lumenfolio::board::kPeriphPowerEn, 0);
+    gpio_sleep_sel_dis(lumenfolio::board::kPeriphPowerEn);
 
     // 三按键：外部 10kΩ 上拉已就位，内部上拉不再开。
     configure_input(lumenfolio::board::kKey1, false);
@@ -51,6 +53,7 @@ void board_gpio_init()
 
     // 电池分压默认断开，测量前拉高、测完拉低，避免漏电。
     configure_output(lumenfolio::board::kBatteryAdcCtl, 0);
+    gpio_sleep_sel_dis(lumenfolio::board::kBatteryAdcCtl);
 
     // GPIO14 交给 board_led_init() 的 RMT 通道，这里不配。
 }

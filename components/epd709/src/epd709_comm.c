@@ -49,12 +49,32 @@ uint8_t *epdChunkBuffer(void)
     return s_chunk;
 }
 
+static void gpio_sleep_sel_disable_mask(uint64_t pin_mask)
+{
+    for (int pin = 0; pin < GPIO_NUM_MAX; ++pin) {
+        if ((pin_mask & (1ULL << pin)) != 0) {
+            (void)gpio_sleep_sel_dis((gpio_num_t)pin);
+        }
+    }
+}
+
+static void gpio_sleep_sel_enable_mask(uint64_t pin_mask)
+{
+    for (int pin = 0; pin < GPIO_NUM_MAX; ++pin) {
+        if ((pin_mask & (1ULL << pin)) != 0) {
+            (void)gpio_sleep_sel_en((gpio_num_t)pin);
+        }
+    }
+}
+
 void epdFloatControlPins(void)
 {
-    gpio_float(EPD_PIN_MASK(PIN_EPD_RST) | EPD_PIN_MASK(PIN_EPD_DC) |
-               EPD_PIN_MASK(PIN_EPD_CS0) | EPD_PIN_MASK(PIN_EPD_CS1) |
-               EPD_PIN_MASK(PIN_EPD_SCK) | EPD_PIN_MASK(PIN_EPD_D0) |
-               EPD_PIN_MASK(PIN_EPD_D1));
+    const uint64_t mask = EPD_PIN_MASK(PIN_EPD_RST) | EPD_PIN_MASK(PIN_EPD_DC) |
+                          EPD_PIN_MASK(PIN_EPD_CS0) | EPD_PIN_MASK(PIN_EPD_CS1) |
+                          EPD_PIN_MASK(PIN_EPD_SCK) | EPD_PIN_MASK(PIN_EPD_D0) |
+                          EPD_PIN_MASK(PIN_EPD_D1);
+    gpio_sleep_sel_enable_mask(mask);
+    gpio_float(mask);
 }
 
 void delayms(unsigned int delay_time)
@@ -96,6 +116,9 @@ void initialGpioDefault(void)
     gpio_set_level(PIN_EPD_CS0, GPIO_HIGH);
     gpio_set_level(PIN_EPD_CS1, GPIO_HIGH);
     gpio_set_level(PIN_EPD_RST, GPIO_HIGH);
+    /* 浅睡期间保持 EPD 控制脚输出驱动，避免 ESP_SLEEP_GPIO_RESET_WORKAROUND 把 RST/DC/CS 切到浮空复位 DDIC。 */
+    gpio_sleep_sel_disable_mask(EPD_PIN_MASK(PIN_EPD_DC) | EPD_PIN_MASK(PIN_EPD_RST) |
+                                EPD_PIN_MASK(PIN_EPD_CS0) | EPD_PIN_MASK(PIN_EPD_CS1));
 
     /* 移植改动：本板 SI2/SI3 未引出（PIN_EPD_D2/D3 = NC），用 EPD_PIN_MASK 跳过 NC 脚，
      * 否则 1ULL << -1 是未定义行为。*/
@@ -122,6 +145,9 @@ void initialGpio(void)
     gpio_set_level(PIN_EPD_CS0, GPIO_HIGH);
     gpio_set_level(PIN_EPD_CS1, GPIO_HIGH);
     gpio_set_level(PIN_EPD_RST, GPIO_HIGH);
+    /* 浅睡期间保持 EPD 控制脚输出驱动，避免 ESP_SLEEP_GPIO_RESET_WORKAROUND 把 RST/DC/CS 切到浮空复位 DDIC。 */
+    gpio_sleep_sel_disable_mask(EPD_PIN_MASK(PIN_EPD_DC) | EPD_PIN_MASK(PIN_EPD_RST) |
+                                EPD_PIN_MASK(PIN_EPD_CS0) | EPD_PIN_MASK(PIN_EPD_CS1));
 }
 
 void diagnoseBusyPin(void)
@@ -143,17 +169,15 @@ void diagnoseBusyPin(void)
 
 uint8_t initialSpi(void)
 {
-    if (s_spi_faulted) {
-        if (spi != NULL) {
-            if (spi_bus_remove_device(spi) != ESP_OK) {
-                ESP_LOGE(TAG, "SPI previous DMA still pending; cannot reinitialize");
-                return ERROR;
-            }
-            spi = NULL;
-            (void)spi_bus_free(EPD_SPI_HOST);
+    if (spi != NULL) {
+        if (spi_bus_remove_device(spi) != ESP_OK) {
+            ESP_LOGE(TAG, "SPI previous DMA still pending; cannot reinitialize");
+            return ERROR;
         }
-        s_spi_faulted = false;
+        spi = NULL;
+        (void)spi_bus_free(EPD_SPI_HOST);
     }
+    s_spi_faulted = false;
     if (s_chunk == NULL) {
         s_chunk = heap_caps_aligned_alloc(32, SPI_MAX_BUFFER_SIZE, MALLOC_CAP_DMA);
         if (s_chunk == NULL) {
@@ -194,6 +218,7 @@ uint8_t initialSpi(void)
         return ERROR;
     }
 
+    gpio_sleep_sel_disable_mask(EPD_PIN_MASK(PIN_EPD_SCK) | EPD_PIN_MASK(PIN_EPD_D0));
     ESP_LOGI(TAG, "initialSpi() 4-wire command_bits=8 half-duplex");
     return DONE;
 }

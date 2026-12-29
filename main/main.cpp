@@ -920,13 +920,55 @@ public:
     }
 };
 
-/** @brief 把 back buffer 刷上屏；刷屏灯语由 display_task 统一管理。 */
+std::atomic<bool> s_panel_powered{false};
+
+/** @brief 上电 3V3_EXT 并初始化 EPD 与 SPI；已在供电态时直接返回。 */
+bool ensure_panel_powered()
+{
+    if (s_panel_powered.load()) return true;
+    board_power_rail_on();
+    if (initEPD() != DONE) {
+        ESP_LOGE(kTag, "EPD init 失败：BUSY 未拉高，先查 3V3_EXT(POWER_CTL) / RST / BUSY 走线");
+        epdParkBus();
+        board_power_rail_off();
+        return false;
+    }
+    s_panel_powered.store(true);
+    return true;
+}
+
+/** @brief 先浮空 EPD 控制脚防倒灌，再关断 3V3_EXT（浅睡与深睡共用）。 */
+void power_down_panel()
+{
+    epdParkBus();
+    board_power_rail_off();
+    s_panel_powered.store(false);
+}
+
+/** @brief 把 back buffer 刷上屏；按需上电并在完成后断电 3V3_EXT，失败时断电重初始化重试一次。 */
 bool present_back(const char *what, uint32_t transfer_id = 0)
 {
     update_transfer(transfer_id, transfer_stage::spi, "正在向面板发送画面");
-    const esp_err_t err = epd_fb_present(transfer_refresh_started, &transfer_id);
+    if (!ensure_panel_powered()) {
+        led_event_post(LED_EV_ANOMALY, 0);
+        return false;
+    }
+    esp_err_t err = epd_fb_present(transfer_refresh_started, &transfer_id);
     s_panel_wait = false;
     app_wake_guard();
+    if (err != ESP_OK) {
+        ESP_LOGW(kTag, "刷屏失败（%s），尝试断电重初始化面板后重试一次", esp_err_to_name(err));
+        power_down_panel();
+        vTaskDelay(pdMS_TO_TICKS(50));
+        if (ensure_panel_powered()) {
+            err = epd_fb_present(transfer_refresh_started, &transfer_id);
+            s_panel_wait = false;
+            app_wake_guard();
+        } else {
+            ESP_LOGE(kTag, "面板重初始化失败");
+        }
+    }
+    power_down_panel();
     if (err != ESP_OK) {
         ESP_LOGE(kTag, "刷屏失败：%s", esp_err_to_name(err));
         led_event_post(LED_EV_ANOMALY, 0);
@@ -1056,13 +1098,11 @@ esp_err_t read_embedded_frame(void *context, size_t offset, uint8_t *data, size_
 /** @brief 首次进入低电关机锁存前刷新内嵌低电提示图，不依赖 SD 卡。 */
 void present_shutdown_screen()
 {
-    const bool manage_rail = !epd_fb_ready();
+    const bool manage_rail = !s_panel_powered.load();
     if (manage_rail) {
-        board_power_rail_on();
-        if (initEPD() != DONE || epd_fb_init() != ESP_OK) {
+        if (!ensure_panel_powered() || (!epd_fb_ready() && epd_fb_init() != ESP_OK)) {
             ESP_LOGW(kTag, "关机提示图跳过：面板初始化不可用");
-            epdParkBus();
-            board_power_rail_off();
+            power_down_panel();
             return;
         }
     } else if (s_display_state.load() == display_state::dead) {
@@ -1089,8 +1129,7 @@ void present_shutdown_screen()
     }
 
     if (manage_rail) {
-        epdParkBus();
-        board_power_rail_off();
+        power_down_panel();
     }
 }
 
@@ -1158,8 +1197,7 @@ bool present_factory_reset_screen()
     if (shutdown && !s_shutdown_latched) {
         present_shutdown_screen();
     }
-    epdParkBus();
-    board_power_rail_off();
+    power_down_panel();
     s_shutdown_latched = shutdown;
     lumenfolio::board_sleep::enter(shutdown ? power::kChargeCheckSeconds : playlist_sleep_seconds());
 }
@@ -1529,13 +1567,8 @@ void report_startup_success()
 /** @brief 只在有未完成刷新或关机画面时补刷；普通开机保留双稳态画面。 */
 void display_task(void *)
 {
-    // 3V3_EXT 在这里才打开：定时唤醒的空转走不到本任务，面板也就不会被上电。
-    board_power_rail_on();
-
-    if (initEPD() != DONE) {
-        ESP_LOGE(kTag, "EPD init 失败：BUSY 未拉高，先查 3V3_EXT(POWER_CTL) / RST / BUSY 走线");
-        epdParkBus();
-        board_power_rail_off();
+    // 3V3_EXT 在这里才打开做开机自检；完成帧缓冲分配后即断电，后续每次刷屏按需上电、刷完即关。
+    if (!ensure_panel_powered()) {
         s_display_state = display_state::dead;
         s_last_result = "epd-init-failed";
         led_event_post(LED_EV_ANOMALY, 0);
@@ -1556,12 +1589,12 @@ void display_task(void *)
         }
         s_display_state = display_state::dead;
         s_last_result = "no-fb";
-        epdParkBus();
-        board_power_rail_off();
+        power_down_panel();
         vTaskDelete(nullptr);  // 没有帧缓冲，翻页也无从谈起
         return;
     }
 
+    power_down_panel();
     s_idle_since_us = esp_timer_get_time();
     s_display_state = display_state::idle;
     report_startup_success();
