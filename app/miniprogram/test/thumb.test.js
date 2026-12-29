@@ -340,7 +340,7 @@ async function testPreviewAfterBridgeLoss() {
   })
   session.identity = id
   global.wx = {
-    getStorageSync: () => "192.168.1.103",
+    getStorageSync: (key) => key === "lumenfolio-frame-addresses" ? { [id]: "192.168.1.103" } : null,
     request({ url, success, fail }) {
       assert.equal(url, "http://192.168.1.103:8080/ota/status")
       probes += 1

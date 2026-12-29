@@ -47,16 +47,12 @@ async function checkWidgetTarget(session, snapshot, id, revision, editing) {
       if (error.status !== 404) throw error
       return null
     })
-    if (!list) {
-      if (status.build >= 5004 || !sameStorage(snapshot, status)) throw new Error("无法核实组件版本，请重新打开")
-      return null
-    }
+    if (!list) throw new Error("无法核实组件版本，请重新打开")
     const current = list.widgets.find(item => item.id === id)
     if (!current?.exists || current.revision !== revision) throw new Error("组件已变化，请返回列表重新打开")
   }
   if ([status.card_id, status.usb_revision, status.storage_generation, status.gallery_version].some(value => value == null)) {
-    if (status.build >= 5004) throw new Error("相框存储状态不完整，请刷新后重试")
-    return null
+    throw new Error("相框存储状态不完整，请刷新后重试")
   }
   return [status.card_id, status.usb_revision, status.storage_generation, status.gallery_version,
     revision || (editing ? "existing" : "new")].join("/")

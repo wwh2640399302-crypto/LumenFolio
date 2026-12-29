@@ -88,27 +88,26 @@ test("同名多设备仍按 deviceId 区分", async () => {
   assert.deepEqual(found.map((item) => item.deviceId).sort(), ["AA:BB:CC:DD:EE:02", "AA:BB:CC:DD:EE:12"])
 })
 
-test("Wi-Fi 地址按唯一设备 ID 分开记忆，并兼容旧版单地址", () => {
+test("Wi-Fi 地址按唯一设备 ID 分开记忆，不再借用旧版单地址", () => {
   const storage = installWx()
   storage["lumenfolio-frame"] = "192.168.1.30"
-  assert.equal(rememberedAddress("aa:bb:cc:dd:ee:00"), "192.168.1.30")
+  assert.equal(rememberedAddress("aa:bb:cc:dd:ee:00"), "")
 
   rememberAddress("aa:bb:cc:dd:ee:00", "192.168.1.10")
   rememberAddress("aa:bb:cc:dd:ee:10", "192.168.1.20")
   assert.equal(rememberedAddress("aa:bb:cc:dd:ee:00"), "192.168.1.10")
   assert.equal(rememberedAddress("aa:bb:cc:dd:ee:10"), "192.168.1.20")
   assert.equal(rememberedAddress("aa:bb:cc:dd:ee:20"), "", "未知设备不能借用其他设备的地址")
-  assert.equal(rememberedAddress(), "192.168.1.20", "旧版无身份调用仍读取最后地址")
+  assert.equal(rememberedAddress(), "")
 })
 
 test("恢复出厂只清除目标设备的 Wi-Fi 地址记忆", () => {
-  const storage = installWx()
+  installWx()
   rememberAddress("aa:bb:cc:dd:ee:00", "192.168.1.10")
   rememberAddress("aa:bb:cc:dd:ee:10", "192.168.1.20")
   forgetAddress("aa:bb:cc:dd:ee:00")
   assert.equal(rememberedAddress("aa:bb:cc:dd:ee:00"), "")
   assert.equal(rememberedAddress("aa:bb:cc:dd:ee:10"), "192.168.1.20")
-  assert.equal(storage["lumenfolio-frame"], "192.168.1.20")
 })
 
 test("状态接口的 device_name 优先作为会话名称，旧固件回退链路名称", async () => {
@@ -144,26 +143,7 @@ test("renameDevice 通过可信蓝牙接口改名并同步历史记录", async (
   assert.equal(Buffer.from(request.options.body).toString("utf8"), "name=%E6%96%B0%E5%90%8D%E5%AD%97")
 })
 
-test("renameDevice 兼容只接受 JSON 的固件实现", async () => {
-  installWx()
-  const link = fakeLink("bluetooth")
-  const original = link.request.bind(link)
-  link.request = async (method, path, options = {}) => {
-    if (path === "/device/name" && (options.headers["Content-Type"] || "").includes("form")) {
-      link.requests.push({ method, path, options })
-      return { status: 400, body: Buffer.from("{}") }
-    }
-    return original(method, path, options)
-  }
-  const session = new FrameSession(link)
-  await session.status()
-  assert.equal(await session.renameDevice("新名字"), "新名字")
-  const requests = link.requests.filter((item) => item.path === "/device/name")
-  assert.equal(requests.length, 2)
-  assert.deepEqual(JSON.parse(Buffer.from(requests[1].options.body).toString("utf8")), { name: "新名字" })
-})
-
-test("renameDevice 对旧固件和 Wi-Fi 会话给出明确错误", async () => {
+test("renameDevice 对未支持接口和 Wi-Fi 会话给出明确错误", async () => {
   installWx()
   const wifi = new FrameSession(fakeLink("wifi"))
   wifi.link.request = async () => ({ status: 403, body: Buffer.from("{}") })

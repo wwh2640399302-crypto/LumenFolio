@@ -178,7 +178,6 @@ assert.throws(() => widget.paint(mockCtx(), { kind: "countdown", target: 20800, 
   assert.equal(stored.marks, undefined)
   assert.equal(stored.runs, "IA" + body.length.toString(36))
   assert.deepEqual(widget.restoreMemo(stored), model)
-  assert.throws(() => widget.memoFrame(frame.buffer, model, true), /升级/)
   for (const runs of ["IA0", "IA1", "IAzzzzzzz", "!!1", "__1"]) {
     assert.throws(() => widget.restoreMemo({ ...stored, runs }), /损坏/)
   }
@@ -192,9 +191,6 @@ assert.throws(() => widget.paint(mockCtx(), { kind: "countdown", target: 20800, 
   const mixed = { kind: "memo", layout: "lined", title: "短文", body: "风🌷\n雨", marks: "IAEKSQ" }
   const compact = Buffer.from(widget.memoFrame(frame.buffer, mixed))
   assert.deepEqual(widget.restoreMemo(JSON.parse(compact.toString("utf8", 960020))), mixed)
-  const legacy = Buffer.from(widget.memoFrame(frame.buffer, mixed, true))
-  assert.equal(legacy.toString("ascii", 960012, 960016), "LFW1")
-  assert.deepEqual(widget.restoreMemo(JSON.parse(legacy.toString("utf8", 960012 + 7684))), mixed)
 }
 
 // 宋体标记位往返不丢，且不破坏旧稿 sans-serif 默认行为。

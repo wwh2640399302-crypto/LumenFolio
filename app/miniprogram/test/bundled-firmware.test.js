@@ -10,14 +10,18 @@ const source = require("../../../main/release.json")
 const target = { version: "0.3.10", build: 3010, hardware: "Board1", project: "LumenFolio", size: 2000000, imageId: "new" }
 const older = { project: "LumenFolio", version: "0.3.9", hardware: "Board1", build: 3009, image_id: "old" }
 
-test("升级提示按数字比较，兼容旧 Board1；同版本、新版本和跨硬件不推送", () => {
+test("升级提示按硬件型号和 build 号比较；同构建、新构建和缺少 build 不推送", () => {
   const available = patch => !!updateInfo({ ...older, ...patch }, target).available
   assert.ok(available({}))
-  assert.ok(available({ version: "0.3.10-dev", hardware: undefined, build: undefined }))
+  assert.ok(available({ version: "0.3.10" }))
+  assert.ok(available({ version: "0.4.0" }))
   for (const patch of [
-    { version: "0.3.10" }, { version: "0.4.0" }, { version: "unknown" }, { project: "Other" },
-    { hardware: "Board2" }, { build: 3010 }, { pending_verify: true }, { capacity: 1000 }, { image_id: "new" },
+    { project: "Other" }, { hardware: undefined }, { hardware: "Board2" },
+    { build: undefined }, { build: 3010 }, { build: 3011 }, { build: "invalid" },
+    { pending_verify: true }, { capacity: 1000 }, { image_id: "new" },
   ]) assert.equal(available(patch), false)
+  assert.equal(updateInfo({ ...older, build: 3010 }, target).label, "已是最新版本")
+  assert.equal(updateInfo({ ...older, build: 3011 }, target).label, "相框版本高于内置版本")
 })
 
 test("完整镜像 SHA-256 覆盖尾块边界", () => {
@@ -63,7 +67,7 @@ test("上传回执丢失后只核对目标分区，不重发镜像", async () =>
   session.status = async () => uploads ? {
     ...release, image_id: release.imageId, running_partition: "ota_0", ready: true, phase: "idle",
   } : {
-    project: release.project, hardware: release.hardware, version: "0.0.1", update_partition: "ota_0",
+    project: release.project, hardware: release.hardware, version: "0.0.1", build: 1, update_partition: "ota_0",
   }
   assert.equal(await session.sendFirmware(bundledImage(), () => {}, release), release.version)
   assert.equal(uploads, 1)

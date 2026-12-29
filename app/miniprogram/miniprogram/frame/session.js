@@ -374,17 +374,10 @@ class FrameSession {
     const nextName = String(name || "").trim()
     if (!nextName) throw new Error("设备名称不能为空")
     const bleHeaders = this.link.kind === "bluetooth" ? { "X-Lumen-BLE": "1" } : {}
-    let response = await this.link.request("POST", "/device/name", {
+    const response = await this.link.request("POST", "/device/name", {
       headers: { "Content-Type": "application/x-www-form-urlencoded", ...bleHeaders },
       body: textBytes(`name=${encodeURIComponent(nextName)}`),
     })
-    if (response.status === 400 || response.status === 415) {
-      // 兼容以 JSON 解析请求体的固件实现。
-      response = await this.link.request("POST", "/device/name", {
-        headers: { "Content-Type": "application/json", ...bleHeaders },
-        body: textBytes(JSON.stringify({ name: nextName })),
-      })
-    }
     if (response.status === 404) throw new Error("请升级相框固件以支持设备改名")
     if (response.status === 403) throw new Error("只能通过蓝牙修改设备名称")
     if (response.status !== 200) throw fail(response.status, response.body, "设备改名失败")
@@ -1117,10 +1110,7 @@ class FrameSession {
     this.upgrading = true
     try {
       progress("正在选择传输通道…")
-      // 首次迁移时旧固件不能交付局域网密钥，必须在蓝牙链路上完成重启确认。
-      const migrate = !(this.lastStatus?.build >= 5004)
-      if (migrate && this.link.kind === "wifi") throw new Error("本次升级请通过蓝牙连接相框")
-      const channel = migrate ? this : await this.transport()
+      const channel = await this.transport()
       if (this.closed) throw new Error("连接已变化，请重新选择相框")
       const version = await channel.sendFirmware(image, progress, target, this)
       if (channel !== this && !this.closed) {

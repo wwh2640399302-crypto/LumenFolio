@@ -603,28 +603,25 @@ function calendarDays(today) {
   return out
 }
 
-/** 旧固件只识别 LFW1。新备忘录在 EPD1 后直接追加 LFW4 与小端 JSON 字节数。 */
-function memoFrame(frame, model, legacy = false) {
-  const data = legacy ? model : memoMetadata(model)
-  const metadata = new Uint8Array(textBytes(JSON.stringify(data)))
-  if (legacy && metadata.length > 4096) throw new Error("请升级相框固件到 0.5.2 或以上，再保存这份长文")
+/** 备忘录在 EPD1 后直接追加 LFW4 与小端 JSON 字节数。 */
+function memoFrame(frame, model) {
+  const metadata = new Uint8Array(textBytes(JSON.stringify(memoMetadata(model))))
   if (metadata.length > 16384) throw new Error("备忘录排版数据超过 16 KiB，请精简格式")
-  const prefix = legacy ? 7684 : 8
-  const result = new Uint8Array(frame.byteLength + prefix + metadata.length)
+  const result = new Uint8Array(frame.byteLength + 8 + metadata.length)
   result.set(new Uint8Array(frame))
-  result.set([76, 70, 87, legacy ? 49 : 52], frame.byteLength)
-  if (!legacy) new DataView(result.buffer).setUint32(frame.byteLength + 4, metadata.length, true)
-  result.set(metadata, frame.byteLength + prefix)
+  result.set([76, 70, 87, 52], frame.byteLength)
+  new DataView(result.buffer).setUint32(frame.byteLength + 4, metadata.length, true)
+  result.set(metadata, frame.byteLength + 8)
   return result.buffer
 }
 
-function encode(model, today = localDay(), legacyMemo = false) {
+function encode(model, today = localDay()) {
   const canvas = wx.createOffscreenCanvas({ type: "2d", width: 1200, height: 1600 })
   const ctx = canvas.getContext("2d")
   paint(ctx, model, today)
   const image = ctx.getImageData(0, 0, 1200, 1600)
   const frame = dither.encode(dither.renderPureSync(image.data, 1200, 1600))
-  if (model.kind === "memo") return memoFrame(frame, model, legacyMemo)
+  if (model.kind === "memo") return memoFrame(frame, model)
   const metadata = new Uint8Array(textBytes(JSON.stringify(model)))
   if (metadata.length > 4096) throw new Error("组件内容过长")
   if (model.kind === "calendar") {

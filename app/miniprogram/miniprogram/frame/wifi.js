@@ -83,13 +83,12 @@ const STANDBY_META = {
   2: { short: "持续", desc: "持续 · 高频广播不休眠" },
 }
 
-/** 统一解析固件返回的蓝牙待机档位，兼容旧版布尔值字段 standby。 */
+/** 解析固件返回的蓝牙待机档位 standby_mode（0/1/2）。 */
 function standbyMode(wifi) {
   if (!wifi) return null
   if (typeof wifi.standby_mode === "number" && Number.isFinite(wifi.standby_mode)) {
     return Math.min(2, Math.max(0, Math.trunc(wifi.standby_mode)))
   }
-  if (typeof wifi.standby === "boolean") return wifi.standby ? 1 : 0
   return null
 }
 

@@ -57,10 +57,7 @@ test("上传与删除签入完整 URI，保留原请求头，授权失败不重�
   await assert.rejects(lanRequest(link, "POST", base() + path, {}, async () => ({ status: 200 }), assert.fail), /授权/)
 })
 
-test("旧固件仍能返回状态，首次升级提示改用蓝牙", async () => {
-  const status = { status: 200, body: "legacy" }
+test("未返回挑战头的 200 状态可直接透传", async () => {
+  const status = { status: 200, body: "ok" }
   assert.equal(await lanRequest({ base }, "GET", base() + "/ota/status", {}, async () => status, assert.fail), status)
-  const session = new FrameSession({ kind: "wifi" })
-  session.lastStatus = { build: 5003, mounted: true }
-  await assert.rejects(session.upgrade(new ArrayBuffer(0), () => {}), /蓝牙/)
 })

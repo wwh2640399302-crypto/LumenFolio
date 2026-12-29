@@ -655,8 +655,7 @@ Page({
       this.setData({ progress: "正在生成六色画面…" })
       await new Promise((resolve) => wx.nextTick(resolve))
       if (!active()) return
-      const legacyMemo = model.kind === "memo" && !(Number(session.lastStatus?.build) >= 5002)
-      const frame = widget.encode(model, widget.localDay(), legacyMemo)
+      const frame = widget.encode(model, widget.localDay())
       const track = createUploadProgress("正在上传")
       this.setData({ progress: "正在上传 0% · 正在估算剩余时间", uploadPercent: 5 })
       const result = await session.saveWidget(frame, id, (sent, total) => {
