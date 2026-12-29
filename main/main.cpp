@@ -2292,7 +2292,6 @@ void app_factory_reset_commit(bool preserve_power_screen)
 {
     std::lock_guard lock(s_storage_mutex);
     clear_user_restore_state(preserve_power_screen);
-    factory_reset_bump_epoch();
     s_factory_reset_wifi_active = false;
 }
 
@@ -2316,7 +2315,6 @@ void app_storage_hold_boot_pending(bool preserve_power_screen)
 void app_factory_reset_clear_boot_restore_state(bool preserve_power_screen)
 {
     clear_user_restore_state(preserve_power_screen);
-    factory_reset_bump_epoch();
 }
 
 void app_request_sleep()

@@ -370,9 +370,11 @@ void test_marker_and_policy()
 {
     const auto &card = kCards.first;
     uint8_t encoded[kResetMarkerBytes] = {};
-    reset_marker_encode(card, encoded);
+    reset_marker_encode(card, encoded, 42);
     board_sd_card_id decoded = {};
-    check(reset_marker_decode(encoded, sizeof(encoded), decoded), "marker decodes");
+    uint32_t decoded_epoch = 0;
+    check(reset_marker_decode(encoded, sizeof(encoded), decoded, &decoded_epoch) && decoded_epoch == 42,
+          "bound reset epoch round trips");
     check(std::memcmp(&decoded, &card, sizeof(card)) == 0, "marker round-trips full CID");
     encoded[17] ^= 0x01;
     check(!reset_marker_decode(encoded, sizeof(encoded), decoded), "marker rejects CRC mismatch");
@@ -914,6 +916,7 @@ void verify_reset_playlist_defaults(bool expect_extensions = true)
 void verify_factory_rollback_state(const std::string &original_playlist)
 {
     check(!factory_reset_pending(), "failed reset clears marker after rollback");
+    check(factory_reset_epoch() == 0, "rollback leaves reset epoch unchanged");
     check(has_frame_anywhere("photo one.bin") && has_frame_anywhere("照片.bin"),
           "failed reset restores both ordinary photos");
     check(!fs::exists(test_path("LumenFolio/factory-reset-photos")),
@@ -1117,6 +1120,7 @@ void test_factory_reset_full_and_card_binding()
               !info.user_data && !playlist_frame_visible(name), std::string("hidden empty template ") + name);
     }
     check(factory_reset_pending(), "marker remains until reboot resume");
+    check(result.target_epoch == 1 && factory_reset_epoch() == 0, "epoch reserved until reboot cleanup");
     verify_reset_nvs(false);
     verify_reset_playlist_defaults();
 
@@ -1141,6 +1145,7 @@ void test_factory_reset_full_and_card_binding()
     board_sd_test_set_card_identity(kCards.first);
     check(factory_reset_resume_sd(false), "original card resumes reset");
     check(!factory_reset_pending(), "marker cleared after resume");
+    check(factory_reset_epoch() == result.target_epoch, "publish reserved epoch once");
     check(!fs::exists(test_path("LumenFolio/factory-reset-photos")), "staging directory removed");
     check(has_exact_name(root_path, "unknown.tmp"), "staging unknown moved back to root");
     check(has_exact_name(test_path("LumenFolio"), "weather.bin") &&
@@ -1253,7 +1258,9 @@ void test_factory_reset_rollback_and_resume_interruptions()
         verify_reset_nvs(false);
         verify_reset_playlist_defaults();
     }
-    for (const char *point_text : {"factory.resume_after_components", "factory.resume_after_sd", "factory.resume_after_playlist"}) {
+    for (const char *point_text :
+         {"factory.resume_after_components", "factory.resume_after_sd", "factory.resume_after_playlist",
+          "factory.resume_after_screen_marker", "factory.resume_after_epoch"}) {
         const std::string point = point_text;
         Fixture fixture;
         seed_reset_settings_and_files();
@@ -1271,6 +1278,7 @@ void test_factory_reset_rollback_and_resume_interruptions()
         check(factory_reset_pending(), "marker survives interrupted resume " + point);
         check(factory_reset_resume_sd(false), "retry completes interrupted resume " + point);
         check(!factory_reset_pending(), "marker clears after resumed reset " + point);
+        check(factory_reset_epoch() == 1, "retry publishes the original epoch " + point);
         check(!has_frame_anywhere("photo one.bin") && !has_frame_anywhere("照片.bin"),
               "photos remain removed after interrupted resume " + point);
         check(has_exact_name(test_path("LumenFolio"), "weather.bin") &&
@@ -1281,6 +1289,8 @@ void test_factory_reset_rollback_and_resume_interruptions()
               "components survive interrupted resume " + point);
         verify_reset_nvs(false);
         verify_reset_playlist_defaults();
+        check(apply_factory_reset(false, result) == ESP_OK && result.target_epoch == 2 &&
+                  factory_reset_resume_sd(false) && factory_reset_epoch() == 2, "second transaction advances once");
     }
 }
 
@@ -1420,6 +1430,8 @@ void test_http_reset_response_and_ble_cleanup()
     check(hostResponseBody().find("\"reboot_in_ms\":1500") != std::string::npos, "response carries reboot delay");
     check(hostResponseBody().find("\"photos_removed\":2") != std::string::npos,
           "response reports staged photo count");
+    check(hostResponseBody().find("\"factory_reset_epoch\":1") != std::string::npos,
+          "successful response returns the reserved epoch");
     check(hostFactoryResetCommitted(), "reset commit state set");
     check(hostBleSuspendCount() == 1 && hostWifiStopCount() == 1, "wireless stopped after response");
     int response_index = -1;

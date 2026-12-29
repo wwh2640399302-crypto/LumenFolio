@@ -6,7 +6,7 @@
 esp_err_t app_register_factory_reset();
 
 /**
- * @brief 在 NVS 初始化后、加载用户配置和启动 BLE/Wi-Fi 前清除用户设置与天气凭据。
+ * @brief 在 NVS 初始化后、加载用户配置和启动 BLE/Wi-Fi 前清除用户设置，保留天气服务凭据。
  * @param preserve_power_screen 是否保留低电关机/关机中安全屏幕标记。
  * @return 发现恢复出厂标记并尝试清理时返回 true；失败时标记保留。
  */
@@ -23,9 +23,6 @@ bool factory_reset_pending();
 
 /** @brief 已成功完成的恢复出厂次数，用于小程序只清理一次旧缓存。 */
 uint32_t factory_reset_epoch();
-
-/** @brief 恢复出厂提交成功后递增持久化次数。 */
-void factory_reset_bump_epoch();
 
 /** @brief 是否仍有等待显示的恢复出厂单次画面标记。 */
 bool factory_reset_screen_pending();

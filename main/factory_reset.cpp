@@ -73,6 +73,7 @@ struct Backup {
 
 struct ResetApplyResult {
     board_sd_reset_counts counts;
+    uint32_t target_epoch;
     bool rolled_back;
 };
 
@@ -418,23 +419,41 @@ bool restore_backup(const Backup &backup)
     return err == ESP_OK;
 }
 
-esp_err_t read_pending_marker(bool &pending, MarkerState &state, board_sd_card_id &card);
+esp_err_t read_pending_marker(bool &pending, MarkerState &state, board_sd_card_id &card,
+                              uint32_t *target_epoch = nullptr);
 
-esp_err_t write_pending_marker(const board_sd_card_id &card)
+esp_err_t read_reset_epoch(uint32_t &epoch)
 {
+    epoch = 0;
+    lumenfolio::nvs::NvsHandle handle;
+    esp_err_t err = handle.open(kPowerNamespace, NVS_READONLY);
+    if (err == ESP_OK) err = nvs_get_u32(handle, "reset_epoch", &epoch);
+    return err == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : err;
+}
+
+/** @brief 在写入事务标记时确定下一代，重试时始终使用标记中的值。 */
+esp_err_t write_pending_marker(const board_sd_card_id &card, uint32_t *target_epoch = nullptr)
+{
+    uint32_t epoch = 0;
+    esp_err_t err = read_reset_epoch(epoch);
+    if (err != ESP_OK) return err;
+    if (epoch == UINT32_MAX) return ESP_ERR_INVALID_STATE;
+    ++epoch;
     uint8_t bytes[kResetMarkerBytes] = {};
-    reset_marker_encode(card, bytes);
-    esp_err_t err = lumenfolio::nvs::write_blob(kMarkerNamespace, kMarkerKey, bytes, sizeof(bytes));
+    reset_marker_encode(card, bytes, epoch);
+    err = lumenfolio::nvs::write_blob(kMarkerNamespace, kMarkerKey, bytes, sizeof(bytes));
     if (err == ESP_OK) {
         bool pending = false;
         MarkerState state = MarkerState::none;
         board_sd_card_id stored = {};
-        err = read_pending_marker(pending, state, stored);
-        if (err == ESP_OK &&
-            (!pending || state != MarkerState::valid || memcmp(&stored, &card, sizeof(card)) != 0)) {
+        uint32_t stored_epoch = 0;
+        err = read_pending_marker(pending, state, stored, &stored_epoch);
+        if (err == ESP_OK && (!pending || state != MarkerState::valid ||
+                              stored_epoch != epoch || memcmp(&stored, &card, sizeof(card)) != 0)) {
             err = ESP_ERR_INVALID_CRC;
         }
     }
+    if (err == ESP_OK && target_epoch) *target_epoch = epoch;
     return err;
 }
 
@@ -449,7 +468,8 @@ esp_err_t clear_failed_pending_marker()
     return err;
 }
 
-esp_err_t read_pending_marker(bool &pending, MarkerState &state, board_sd_card_id &card)
+esp_err_t read_pending_marker(bool &pending, MarkerState &state, board_sd_card_id &card,
+                              uint32_t *target_epoch)
 {
     pending = false;
     state = MarkerState::none;
@@ -466,7 +486,7 @@ esp_err_t read_pending_marker(bool &pending, MarkerState &state, board_sd_card_i
         if (size == kResetMarkerBytes) {
             uint8_t bytes[kResetMarkerBytes] = {};
             err = nvs_get_blob(handle, kMarkerKey, bytes, &size);
-            if (err == ESP_OK && size == sizeof(bytes) && reset_marker_decode(bytes, size, card)) {
+            if (err == ESP_OK && size == sizeof(bytes) && reset_marker_decode(bytes, size, card, target_epoch)) {
                 state = MarkerState::valid;
             } else {
                 state = MarkerState::invalid;
@@ -660,7 +680,7 @@ esp_err_t apply_factory_reset(bool preserve_power_screen, ResetApplyResult &resu
         return err;
     }
 
-    err = write_pending_marker(card);
+    err = write_pending_marker(card, &result.target_epoch);
     if (err != ESP_OK) {
         const esp_err_t cleanup = clear_failed_pending_marker();
         if (cleanup != ESP_OK) {
@@ -854,8 +874,10 @@ esp_err_t handle_factory_reset(httpd_req_t *request)
     char reply[240];
     snprintf(reply, sizeof(reply),
              "{\"ok\":true,\"state\":\"rebooting\",\"reboot_in_ms\":%u,"
-             "\"photos_removed\":%u,\"components_preserved\":%u,\"uncertain_files_preserved\":%u}",
-             static_cast<unsigned>(kRebootDelayMs), static_cast<unsigned>(result.counts.photos),
+             "\"factory_reset_epoch\":%u,\"photos_removed\":%u,\"components_preserved\":%u,"
+             "\"uncertain_files_preserved\":%u}",
+             static_cast<unsigned>(kRebootDelayMs), static_cast<unsigned>(result.target_epoch),
+             static_cast<unsigned>(result.counts.photos),
              static_cast<unsigned>(result.counts.templates),
              static_cast<unsigned>(result.counts.uncertain));
     httpd_resp_set_status(request, "200 OK");
@@ -871,23 +893,19 @@ esp_err_t handle_factory_reset(httpd_req_t *request)
 
 uint32_t factory_reset_epoch()
 {
-    lumenfolio::nvs::NvsHandle handle;
     uint32_t epoch = 0;
-    if (handle.open(kPowerNamespace, NVS_READONLY) == ESP_OK) {
-        (void)nvs_get_u32(handle, "reset_epoch", &epoch);
-    }
+    (void)read_reset_epoch(epoch);
     return epoch;
 }
 
-void factory_reset_bump_epoch()
+/** @brief 仅在 SD 与设置收尾成功后发布代次。清标记前掉电会重写同一个值。 */
+static esp_err_t commit_reset_epoch(uint32_t epoch)
 {
     lumenfolio::nvs::NvsHandle handle;
-    if (handle.open(kPowerNamespace, NVS_READWRITE) != ESP_OK) return;
-    uint32_t epoch = 0;
-    (void)nvs_get_u32(handle, "reset_epoch", &epoch);
-    if (nvs_set_u32(handle, "reset_epoch", epoch + 1) == ESP_OK) {
-        (void)nvs_commit(handle);
-    }
+    esp_err_t err = handle.open(kPowerNamespace, NVS_READWRITE);
+    if (err == ESP_OK) err = nvs_set_u32(handle, "reset_epoch", epoch);
+    if (err == ESP_OK) err = nvs_commit(handle);
+    return err;
 }
 
 bool factory_reset_resume_pending(bool preserve_power_screen)
@@ -928,7 +946,8 @@ bool factory_reset_resume_sd(bool preserve_power_screen)
     bool pending = false;
     MarkerState state = MarkerState::none;
     board_sd_card_id card = {};
-    const esp_err_t marker = read_pending_marker(pending, state, card);
+    uint32_t target_epoch = 0;
+    const esp_err_t marker = read_pending_marker(pending, state, card, &target_epoch);
     if (marker != ESP_OK || !pending) return false;
     if (state != MarkerState::valid) {
         ESP_LOGE(kTag, "恢复出厂标记未绑定完整 SD CID，拒绝修改当前卡");
@@ -939,6 +958,8 @@ bool factory_reset_resume_sd(bool preserve_power_screen)
         return false;
     }
 
+    // v2 早期标记的保留区为零。先补全事务目标，确保后续任意断电均可幂等续做。
+    if (!target_epoch && write_pending_marker(card, &target_epoch) != ESP_OK) return false;
     esp_err_t err = erase_user_settings(preserve_power_screen);
     if (err == ESP_OK) err = device_name_factory_reset();
     if (err == ESP_OK) board_wifi_load_config();
@@ -963,6 +984,12 @@ bool factory_reset_resume_sd(bool preserve_power_screen)
         return false;
     }
     LUMEN_STORAGE_FAULT_POINT("factory.resume_after_screen_marker");
+    err = commit_reset_epoch(target_epoch);
+    if (err != ESP_OK) {
+        ESP_LOGE(kTag, "重置代次保存失败，保留恢复标记：%s", esp_err_to_name(err));
+        return false;
+    }
+    LUMEN_STORAGE_FAULT_POINT("factory.resume_after_epoch");
     const esp_err_t cleared = clear_pending_marker(card);
     if (cleared != ESP_OK) {
         ESP_LOGE(kTag, "恢复出厂已完成但移除标记失败：%s", esp_err_to_name(cleared));

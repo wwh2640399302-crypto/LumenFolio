@@ -7,6 +7,7 @@ namespace {
 constexpr uint32_t kMagic = 0x4d52464cU;
 constexpr uint16_t kVersion = 2;
 constexpr size_t kCardOffset = 8;
+constexpr size_t kEpochOffset = kCardOffset + 28;  // v2 的保留区，0 表示尚未分配代次
 constexpr size_t kCrcOffset = kResetMarkerBytes - 4;
 
 void put_u16(uint8_t *out, uint16_t value)
@@ -50,7 +51,8 @@ uint32_t crc32(const uint8_t *data, size_t size)
 
 }  // namespace
 
-void reset_marker_encode(const board_sd_card_id &card, uint8_t (&out)[kResetMarkerBytes])
+void reset_marker_encode(const board_sd_card_id &card, uint8_t (&out)[kResetMarkerBytes],
+                         uint32_t target_epoch)
 {
     memset(out, 0, kResetMarkerBytes);
     put_u32(out + 0, kMagic);
@@ -61,11 +63,14 @@ void reset_marker_encode(const board_sd_card_id &card, uint8_t (&out)[kResetMark
     put_u32(out + kCardOffset + 16, card.revision);
     put_u32(out + kCardOffset + 20, card.serial);
     put_u32(out + kCardOffset + 24, card.date);
+    put_u32(out + kEpochOffset, target_epoch);
     put_u32(out + kCrcOffset, crc32(out, kCrcOffset));
 }
 
-bool reset_marker_decode(const uint8_t *bytes, size_t size, board_sd_card_id &card)
+bool reset_marker_decode(const uint8_t *bytes, size_t size, board_sd_card_id &card,
+                         uint32_t *target_epoch)
 {
+    if (target_epoch) *target_epoch = 0;
     memset(&card, 0, sizeof(card));
     if (bytes == nullptr || size != kResetMarkerBytes ||
         get_u32(bytes + 0) != kMagic || get_u16(bytes + 4) != kVersion ||
@@ -79,5 +84,6 @@ bool reset_marker_decode(const uint8_t *bytes, size_t size, board_sd_card_id &ca
     card.revision = get_u32(identity + 16);
     card.serial = get_u32(identity + 20);
     card.date = get_u32(identity + 24);
+    if (target_epoch) *target_epoch = get_u32(bytes + kEpochOffset);
     return true;
 }
