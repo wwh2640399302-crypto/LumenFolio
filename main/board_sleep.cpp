@@ -88,13 +88,12 @@ bool lumenfolio::board_sleep::take_refresh_slot()
 
 void lumenfolio::board_sleep::enter(uint32_t timer_seconds)
 {
-    // SY8089 的 EN 上没有下拉电阻。深睡后 GPIO40 变成高阻，EN 会浮空，
-    // 3V3_EXT 有可能自己又起来，面板就白吃电——必须把低电平锁住。
+    // Board1 的 U4 EN 有外部下拉；主动保持 GPIO40 低电平，避免睡眠切换误开启 3V3_EXT。
     gpio_set_direction(lumenfolio::board::kPeriphPowerEn, GPIO_MODE_OUTPUT);
     gpio_set_level(lumenfolio::board::kPeriphPowerEn, 0);
     gpio_hold_en(lumenfolio::board::kPeriphPowerEn);
 
-    // 分压开关同理：Q7 栅极浮空可能导通，220k/110k 支路会一直漏电。
+    // 保持 ADC_CTL 低电平，确保 Q7/Q8 关闭分压支路。
     gpio_set_direction(lumenfolio::board::kBatteryAdcCtl, GPIO_MODE_OUTPUT);
     gpio_set_level(lumenfolio::board::kBatteryAdcCtl, 0);
     gpio_hold_en(lumenfolio::board::kBatteryAdcCtl);

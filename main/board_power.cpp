@@ -17,7 +17,7 @@ constexpr const char *kTag = "power";
 // 实测板端焊盘 3.592–4.180 V 区间与 ADC1_CH0 分压还原值存在约 -108 mV 系统偏置，
 // 补偿后全段残差收敛到 -8～+14 mV，避免低电保护与 5% 关机阈值提前触发。
 constexpr int kAdcOffsetMv = 108;
-// 分压接通到稳定：220k+110k 源阻抗配 C58 10nF，时间常数约 3.3 ms，留三倍余量。
+// 分压接通时 C58 看到的等效源阻抗为 220k ∥ 110k，配 10 nF 时间常数约 0.73 ms。
 constexpr uint32_t kSettleMs = 10;
 // 取中位数而不是平均值：Wi-Fi 突发时 ADC 偶有单点毛刺，平均值会被带偏。
 constexpr int kSampleCount = 15;
