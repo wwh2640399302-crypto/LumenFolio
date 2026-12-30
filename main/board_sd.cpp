@@ -1070,6 +1070,38 @@ esp_err_t open_browse_path(const char *path, FILE *&file, size_t &size, board_sd
     if (revision != nullptr) {
         revision->bytes = static_cast<size_t>(stat_info.st_size);
         revision->modified = stat_info.st_mtime;
+        // FAT 修改时间精度仅 2 秒，混入帧头与末尾最多 4 KiB 摘要以区分同窗口等长改写。
+        uint32_t hash = 2166136261u;
+        auto mix = [&](const uint8_t *data, size_t len) {
+            for (size_t i = 0; i < len; ++i) {
+                hash ^= data[i];
+                hash *= 16777619u;
+            }
+        };
+        mix(header, sizeof(header));
+        const off_t total = stat_info.st_size;
+        const off_t tail_start = total > 4096 ? total - 4096 : 0;
+        if (fseek(opened, static_cast<long>(tail_start), SEEK_SET) != 0) {
+            fclose(opened);
+            return ESP_FAIL;
+        }
+        uint8_t chunk[512];
+        off_t remaining = total - tail_start;
+        while (remaining > 0) {
+            const size_t want = static_cast<size_t>(remaining > static_cast<off_t>(sizeof(chunk)) ? sizeof(chunk) : remaining);
+            if (fread(chunk, 1, want, opened) != want) {
+                const bool io_err = ferror(opened) != 0;
+                fclose(opened);
+                return io_err ? ESP_FAIL : ESP_ERR_INVALID_RESPONSE;
+            }
+            mix(chunk, want);
+            remaining -= static_cast<off_t>(want);
+        }
+        if (fseek(opened, 0, SEEK_SET) != 0) {
+            fclose(opened);
+            return ESP_FAIL;
+        }
+        revision->digest = hash;
     }
     return ESP_OK;
 }

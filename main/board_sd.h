@@ -44,6 +44,7 @@ struct board_sd_card_id {
 struct board_sd_frame_revision {
     size_t bytes;
     int64_t modified;
+    uint32_t digest;
 };
 
 /** @brief 由 HTTP 任务持有的一页目录快照，卡标识与文件元数据在同一次查询中取出。 */

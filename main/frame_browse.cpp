@@ -614,8 +614,8 @@ esp_err_t save_sd_upload(httpd_req_t *request, const char *name, const uint8_t *
 void format_revision(char (&out)[64], uint32_t manufacturer, uint32_t serial,
                      const board_sd_frame_revision &file)
 {
-    snprintf(out, sizeof(out), "%" PRIx32 ":%" PRIx32 ":%zu:%" PRId64,
-             manufacturer, serial, file.bytes, file.modified);
+    snprintf(out, sizeof(out), "%" PRIx32 ":%" PRIx32 ":%zu:%" PRId64 ":%08" PRIx32,
+             manufacturer, serial, file.bytes, file.modified, file.digest);
 }
 
 /** @brief HTTP 串行处理且调用方持有 FrameTransfer。核对编辑时的卡与文件版本，兼容旧端。 */

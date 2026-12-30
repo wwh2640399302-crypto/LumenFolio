@@ -1,11 +1,12 @@
 {
-  "name": "0.6.8-release",
-  "version": "0.6.8",
-  "build": 6019,
+  "name": "0.6.2-release",
+  "version": "0.6.2",
+  "build": 6020,
   "hardware": "Board1",
   "notes": [
-    "Wi-Fi 关闭期间挂起 lwIP 周期定时器并清理 DNS 缓存以停止 dns_tmr 每秒唤醒",
-    "关闭 IPv6，缩短 TCP MSL/FIN_WAIT 消除回环 HTTP 关闭后的 250 ms tcp_tmr 拖尾",
-    "RTC 慢时钟改用 RC_FAST_D256，消除 BLE 控制器对 RC_SLOW 施加的 7%（70 ms/s）提前唤醒"
+    "停网时停止 SNTP 校时服务，避免满 60 分钟后在 Wi-Fi 关闭期间触发 DNS 重试",
+    "修复 stop_sta_locked 与 on_got_ip 回调交错导致的已连接但无线已停状态竞态",
+    "帧修订号混入帧头与末尾 4 KiB 摘要，防止 FAT 2 秒时间窗口内等长改写备忘录碰撞",
+    "低功耗延续：停网挂起 lwIP 与 dns_tmr、关 IPv6、RC_FAST_D256 消除 7% 提前唤醒"
   ]
 }

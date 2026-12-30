@@ -38,8 +38,34 @@ constexpr char kPasswordKey[] = "password";
 
 std::atomic<bool> started{false};
 std::atomic<bool> s_lwip_cyclic_active{true};
+std::mutex s_sntp_mutex;
+bool s_sntp_active = false;
+std::atomic<int64_t> s_last_sntp_sync_us{0};
 std::atomic<uint32_t> last_use;
 std::atomic<bool> weather_owned;
+
+void stop_sntp()
+{
+    std::lock_guard lock(s_sntp_mutex);
+    if (!s_sntp_active) return;
+    esp_netif_sntp_deinit();
+    s_sntp_active = false;
+}
+
+void start_sntp()
+{
+    const int64_t last = s_last_sntp_sync_us.load(std::memory_order_relaxed);
+    if (last > 0 && esp_timer_get_time() - last < 6LL * 3600 * 1000000) return;
+    std::lock_guard lock(s_sntp_mutex);
+    if (s_sntp_active) return;
+    esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("ntp.aliyun.com");
+    cfg.sync_cb = [](struct timeval *) {
+        s_last_sntp_sync_us.store(esp_timer_get_time(), std::memory_order_relaxed);
+        app_wake_display();
+        app_status_changed();
+    };
+    s_sntp_active = esp_netif_sntp_init(&cfg) == ESP_OK;
+}
 
 void set_lwip_cyclic_timers_cb(void *ctx)
 {
@@ -241,14 +267,13 @@ void retry_task(void *)
 
 void on_wifi_event(void *, esp_event_base_t base, int32_t id, void *data)
 {
-    if (stopping.load() || base != WIFI_EVENT || id != WIFI_EVENT_STA_DISCONNECTED) {
+    if (base != WIFI_EVENT || id != WIFI_EVENT_STA_DISCONNECTED) {
         return;
     }
-    const uint32_t gen = s_sta_gen.load();
     const auto *event = static_cast<const wifi_event_sta_disconnected_t *>(data);
     {
         std::lock_guard lock(state_mutex);
-        if (stopping.load() || gen != s_sta_gen.load()) {
+        if (stopping.load() || !started.load()) {
             return;
         }
         connected.store(false);
@@ -264,19 +289,20 @@ void on_wifi_event(void *, esp_event_base_t base, int32_t id, void *data)
 
 void on_got_ip(void *, esp_event_base_t base, int32_t id, void *data)
 {
-    if (stopping.load() || base != IP_EVENT || id != IP_EVENT_STA_GOT_IP) {
+    if (base != IP_EVENT || id != IP_EVENT_STA_GOT_IP) {
         return;
     }
-    const uint32_t gen = s_sta_gen.load();
     const auto *event = static_cast<const ip_event_got_ip_t *>(data);
     char ip[16];
     char ssid[33];
+    uint32_t gen = 0;
     snprintf(ip, sizeof(ip), IPSTR, IP2STR(&event->ip_info.ip));
     {
         std::lock_guard lock(state_mutex);
-        if (stopping.load() || gen != s_sta_gen.load()) {
+        if (stopping.load() || !started.load()) {
             return;
         }
+        gen = s_sta_gen.load();
         connected.store(true);
         disconnect_reason.store(0);
         snprintf(current_ip, sizeof(current_ip), "%s", ip);
@@ -284,18 +310,17 @@ void on_got_ip(void *, esp_event_base_t base, int32_t id, void *data)
     }
     ESP_LOGI(kTag, "已连上 %s，IP " IPSTR "，网关 " IPSTR "，OTA 端口 8080",
              ssid, IP2STR(&event->ip_info.ip), IP2STR(&event->ip_info.gw));
+    if (stopping.load() || !started.load() || gen != s_sta_gen.load()) {
+        return;
+    }
     // 关联完成后再次关闭 modem sleep，防止省电模式拖慢局域网传图与预览；从拿到 IP 起重算空闲期。
     esp_wifi_set_ps(WIFI_PS_NONE);
     last_use.store(now_ms());
-    // 日期组件独立于天气，DHCP 成功即启动一次网络校时。
-    static bool syncing;
-    if (!syncing) {
-        esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("ntp.aliyun.com");
-        cfg.sync_cb = [](struct timeval *) {
-            app_wake_display();
-            app_status_changed();
-        };
-        syncing = esp_netif_sntp_init(&cfg) == ESP_OK;
+    // 日期组件独立于天气，DHCP 成功时按需校时；停网会立即卸载 SNTP 防止 60 分钟后触发离线 DNS 重试。
+    start_sntp();
+    if (stopping.load() || !started.load() || gen != s_sta_gen.load()) {
+        stop_sntp();
+        return;
     }
     led_event_post(LED_EV_WIFI_CONNECTED, 0);
 }
@@ -375,14 +400,14 @@ esp_err_t board_wifi_start_sta(bool for_weather)
     if (!for_weather) board_wifi_touch();
     if (started.load()) return ESP_OK;
     ESP_RETURN_ON_ERROR(init_sta(), kTag, "初始化 STA");
-    s_sta_gen.fetch_add(1);
-    retry_gen.fetch_add(1);
-    stopping.store(false);
-    disconnect_reason.store(0);
     char ssid[33];
     char password[64];
     {
-        std::lock_guard lock(state_mutex);
+        std::lock_guard state_lock(state_mutex);
+        s_sta_gen.fetch_add(1);
+        retry_gen.fetch_add(1);
+        stopping.store(false);
+        disconnect_reason.store(0);
         snprintf(ssid, sizeof(ssid), "%s", current_ssid);
         snprintf(password, sizeof(password), "%s", current_password);
     }
@@ -401,7 +426,10 @@ esp_err_t board_wifi_start_sta(bool for_weather)
 
     weather_owned.store(for_weather);
     last_use.store(now_ms());
-    started.store(true);
+    {
+        std::lock_guard state_lock(state_mutex);
+        started.store(true);
+    }
     app_wake_guard();
 
     if (kScanOnBoot) {
@@ -484,19 +512,30 @@ void board_wifi_get_status(lumenfolio::board_wifi::status_t *out)
 /** @brief 调用者持有 operation_mutex，检查归属和关停之间禁止重启 STA。 */
 static void stop_sta_locked()
 {
-    s_sta_gen.fetch_add(1);
-    retry_gen.fetch_add(1);
-    stopping.store(true);
-    if (!started.load()) {
+    bool was_started = false;
+    {
+        std::lock_guard state_lock(state_mutex);
+        s_sta_gen.fetch_add(1);
+        retry_gen.fetch_add(1);
+        stopping.store(true);
+        connected.store(false);
+        current_ip[0] = 0;
+        was_started = started.load();
+    }
+    if (!was_started) {
+        stop_sntp();
         return;
     }
-    connected.store(false);
     (void)esp_wifi_disconnect();
     (void)esp_wifi_stop();
-    started.store(false);
+    {
+        std::lock_guard state_lock(state_mutex);
+        started.store(false);
+        connected.store(false);
+        current_ip[0] = 0;
+    }
+    stop_sntp();
     set_lwip_cyclic_timers(false);
-    std::lock_guard state_lock(state_mutex);
-    current_ip[0] = 0;
 }
 
 void board_wifi_suspend_lwip_timers()
