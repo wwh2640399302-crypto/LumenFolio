@@ -47,6 +47,11 @@ async function testAlreadyOpenedIgnored() {
     getConnectedBluetoothDevices({ success }) {
       success({ devices: [{ name: "LumenFolio", deviceId: "38:44:be:cf:25:8a" }] })
     },
+    onBluetoothDeviceFound() {},
+    offBluetoothDeviceFound() {},
+    startBluetoothDevicesDiscovery({ success }) {
+      if (success) success({})
+    },
     stopBluetoothDevicesDiscovery({ success }) {
       stopped = true
       if (success) success({})

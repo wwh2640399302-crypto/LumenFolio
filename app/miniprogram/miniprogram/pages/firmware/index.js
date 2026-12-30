@@ -20,7 +20,7 @@ const { withTimeout } = require("../../frame/async")
 const { readStorage, writeStorage, removeStorage } = require("../../frame/storage")
 const { subscribeSession, unsubscribePage } = require("../../frame/page-session")
 const { bumpWifiToken, submitWifiForm } = require("../../frame/wifi-form")
-const { storageSnapshot, isFreshStorage } = require("../../frame/widget-target")
+const { storageSnapshot, isFreshStorage, frameVolumeGuard } = require("../../frame/widget-target")
 const memoFont = require("../../frame/memo-font")
 
 function bluetoothMacFromIdentity(identity) {
@@ -571,7 +571,8 @@ Page({
     this.setData({ playlistBusy: true, playlistError: "" })
     this.refreshUpgradeLock()
     try {
-      const playlist = await withTimeout(session.playlist(rule), 10000, "读取相框设置超时，请重试")
+      const guard = rule ? frameVolumeGuard(this.playlistStorage || storageSnapshot(session.lastStatus)) : ""
+      const playlist = await withTimeout(session.playlist(rule, guard), 10000, "读取相框设置超时，请重试")
       if (session !== workspace.current() || ticket !== this.playlistTicket) return
       this.playlistSession = session
       this.playlistStorage = snap

@@ -1197,7 +1197,7 @@ function watchFrames(onFound) {
       const found = await promisify("getConnectedBluetoothDevices", { services: [service] }).catch(() => ({ devices: [] }))
       deliver(found.devices)
     }
-    if (stopped || seen.size) return
+    if (stopped) return
     listening = (result) => deliver(result.devices)
     wx.onBluetoothDeviceFound(listening)
     if (stopped) {

@@ -12,6 +12,10 @@ function installWx({ devices = [], storage = {} } = {}) {
     removeStorageSync: (key) => { delete storage[key] },
     openBluetoothAdapter(opts) { setTimeout(opts.success, 0) },
     getConnectedBluetoothDevices(opts) { setTimeout(() => opts.success({ devices }), 0) },
+    startBluetoothDevicesDiscovery(opts) {
+      if (opts && opts.onStart) opts.onStart()
+      setTimeout(() => opts.success && opts.success({}), 0)
+    },
     stopBluetoothDevicesDiscovery(opts) { if (opts.success) opts.success({}) },
     onBluetoothDeviceFound() {},
     offBluetoothDeviceFound() {},
@@ -54,7 +58,12 @@ function fakeLink(kind = "bluetooth", status = {}) {
 }
 
 test("watchFrames 只按服务发现，不依赖 LumenFolio 名称前缀", async () => {
+  let discoveryStarts = 0
   installWx({ devices: [{ name: "书房相框", deviceId: "AA:BB:CC:DD:EE:02" }] })
+  global.wx.startBluetoothDevicesDiscovery = (opts) => {
+    discoveryStarts += 1
+    setTimeout(() => opts.success && opts.success({}), 0)
+  }
   const found = []
   const watcher = watchFrames((list) => found.push(...list))
   await watcher.ready
@@ -62,6 +71,7 @@ test("watchFrames 只按服务发现，不依赖 LumenFolio 名称前缀", async
   assert.equal(found.length, 1)
   assert.equal(found[0].name, "书房相框")
   assert.equal(found[0].deviceId, "AA:BB:CC:DD:EE:02")
+  assert.equal(discoveryStarts, 1, "发现已连接设备 A 后仍须继续扫描附近的 B")
 })
 
 test("watchFrames 对没有广播名称的设备给出占位名", async () => {

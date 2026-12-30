@@ -407,14 +407,14 @@ Page({
     this.stopWatch()
     this.connectFailures = 0
     this.setData({ error: "", message: "", busy: false })
-    this.refresh()
+    this.refresh({ autoConnect: !this.data.connected && !workspace.current() })
   },
 
   choose(event) {
     const step = event.currentTarget.dataset.step
     this.connectFailures = 0
     this.setData({ step, error: "", message: "", keyboardBottom: 0 })
-    if (step === "bluetooth") this.refresh()
+    if (step === "bluetooth") this.refresh({ autoConnect: !this.data.connected && !workspace.current() })
     else this.stopWatch()
   },
 
@@ -585,7 +585,7 @@ Page({
     })
   },
 
-  async refresh() {
+  async refresh({ autoConnect = true } = {}) {
     this.stopWatch()
     this.pick = (this.pick || 0) + 1
     // 新一轮扫描会让旧连接结果失效；先解除旧尝试的 busy，避免旧结果被丢弃后界面永久卡在连接中。
@@ -598,6 +598,11 @@ Page({
       if (found.length > 1) {
         this.pick += 1
         this.setData({ busy: false, message: "找到多台相框，请选择一台。" })
+        return
+      }
+      // 显式「重新查找」时保留完整扫描窗口，避免已连接的 A 板抢先自动建连截断附近的 B 板。
+      if (!autoConnect) {
+        this.setData({ message: "找到 1 台相框，正在继续查找附近设备…" })
         return
       }
       const saved = readStorage("lastFrame", null)
@@ -627,6 +632,8 @@ Page({
       })
       if (this.watch === watch && !this.data.devices.length) {
         this.setData({ message: "未找到相框，等白色慢闪后点「重新查找」。" })
+      } else if (this.watch === watch && !autoConnect && this.data.devices.length === 1) {
+        this.setData({ message: "找到 1 台相框，点击设备名称连接。" })
       }
     } catch (error) {
       if (this.watch === watch) this.setData({ error: bluetoothError(error) })

@@ -15,7 +15,9 @@ const { readStorage } = require("../../frame/storage")
 const { fetchThumbnailWithRetry } = require("../../frame/thumb-loader")
 
 const { types, readWidgetList } = require("../../frame/widget-list")
-const { storageSnapshot, sameStorage, sameVolume, isFreshStorage, checkWidgetTarget } = require("../../frame/widget-target")
+const {
+  storageSnapshot, sameStorage, sameVolume, isFreshStorage, checkWidgetTarget, frameVolumeGuard,
+} = require("../../frame/widget-target")
 
 function isDarkTheme() {
   try {
@@ -822,7 +824,8 @@ Page({
     const snap = rule ? null : storageSnapshot(session.lastStatus)
     this.setData({ playlistBusy: true, playlistError: "" })
     try {
-      const playlist = await session.playlist(rule)
+      const guard = rule ? frameVolumeGuard(this.playlistStorage || storageSnapshot(session.lastStatus)) : ""
+      const playlist = await session.playlist(rule, guard)
       if (rule) this.invalidateList(session)
       if (session !== workspace.current() || ticket !== this.playlistTicket) return
       this.playlistSession = session
@@ -1188,9 +1191,10 @@ Page({
     const next = { ...rule, ...change }
     this.setData({ playlistBusy: true, error: "" })
     try {
-      await checkWidgetTarget(session, this.editStorage, next.id, this.editRevision, true)
+      const guard = await checkWidgetTarget(session, this.editStorage, next.id, this.editRevision, true)
       if (session !== workspace.current() || ticket !== this.playlistTicket) return
-      await session.playlist({ id: next.id, enabled: next.enabled, minutes: next.minutes })
+      const frameGuard = typeof guard === "string" ? guard.split("/").slice(0, 3).join("/") : ""
+      await session.playlist({ id: next.id, enabled: next.enabled, minutes: next.minutes }, frameGuard)
       this.invalidateList(session)
       if (session === workspace.current() && ticket === this.playlistTicket) {
         this.setData({ editingRule: { ...next, label: durationLabel(next.minutes) } })
