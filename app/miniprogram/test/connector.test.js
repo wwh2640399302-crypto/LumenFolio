@@ -179,6 +179,30 @@ test("从 Wi-Fi 升回蓝牙时核对目标身份和全部存储代次", async (
   assert.equal(ws.current(), wifi)
 })
 
+test("局域网 OTA 期间拒绝蓝牙接管，包含蓝牙探测先开始的竞态", async () => {
+  const ws = makeWorkspace()
+  const wifi = makeSession("wifi")
+  let finish
+  const ble = makeSession("bluetooth", { statusFn: () => new Promise(resolve => { finish = resolve }) })
+  const conn = createConnector({
+    workspace: ws,
+    getSavedFrame: () => ({ identity: wifi.identity, deviceId: ble.link.deviceId }),
+    sessionApi: () => ({ FrameSession: { bluetooth: () => ble } }),
+  })
+  ws.open(wifi)
+  wifi.upgrading = true
+  assert.equal(await conn.tryUpgradeToBle(), false)
+  assert.equal(finish, undefined)
+  wifi.upgrading = false
+  const pending = conn.tryUpgradeToBle()
+  wifi.upgrading = true
+  finish(ble.lastStatus)
+  assert.equal(await pending, false)
+  assert.equal(ble.closed, true)
+  assert.equal(ws.current(), wifi)
+  assert.equal(wifi.closed, false)
+})
+
 test("纯 Wi-Fi 降级态连续 2 次超时快退并清理死会话，单次成功会重置计数", async () => {
   const ws = makeWorkspace()
   const clock = makeFakeClock()

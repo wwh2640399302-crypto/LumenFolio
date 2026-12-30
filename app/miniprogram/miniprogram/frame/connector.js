@@ -357,7 +357,7 @@ function createConnector(deps = {}) {
   function tryUpgradeToBle(reason = "bt-on") {
     const existing = ws.current()
     const saved = getSaved()
-    if (!isWifiOnlySession(existing) || !saved?.deviceId || !saved.identity ||
+    if (!isWifiOnlySession(existing) || existing.upgrading || !saved?.deviceId || !saved.identity ||
         saved.identity !== existing.identity || !btAvailable || manualOffline) {
       return Promise.resolve(false)
     }
@@ -378,7 +378,7 @@ function createConnector(deps = {}) {
           return false
         }
         const current = ws.current()
-        if (current !== existing || existing.closed) {
+        if (current !== existing || existing.closed || existing.upgrading) {
           await result.session.close?.().catch(() => {})
           return false
         }

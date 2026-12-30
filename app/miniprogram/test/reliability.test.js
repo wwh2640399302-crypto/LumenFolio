@@ -38,25 +38,112 @@ function otaImage() {
   return image
 }
 
-test("OTA 显示初始化失败时即使旧固件上报就绪也停止确认", async () => {
-  const session = new FrameSession({ kind: "wifi", request: async () => ({ status: 200, body: Buffer.from("{}") }) })
-  session.status = async () => ({
-    update_partition: "ota_0", running_partition: "ota_0", project: "LumenFolio",
-    version: "same", ready: true, image_id: "aa".repeat(32), pending_verify: true, display_state: "dead",
-  })
-  session.confirm = () => assert.fail("确认了显示初始化失败的固件")
-  await assert.rejects(session.sendFirmware(otaImage(), () => {}), /显示初始化失败/)
+const beforeOta = {
+  identity: "A", hardware: "Board1", project: "LumenFolio", version: "same", image_id: "bb".repeat(32),
+  running_partition: "ota_1", boot_partition: "ota_1", update_partition: "ota_0", capacity: 4194304,
+  build: 6012, pending_verify: false, ready: true, phase: "idle", display_state: "idle",
+}
+const verifying = {
+  ...beforeOta, image_id: "aa".repeat(32), running_partition: "ota_0", boot_partition: "ota_0",
+  update_partition: "ota_1", build: 6020, pending_verify: true, phase: "pending_verify",
+}
+
+test("OTA 重启后分区、设备、构建、自检或阶段异常时均停止确认", async () => {
+  const image = otaImage()
+  const target = { version: "same", build: 6020, size: image.byteLength, imageId: verifying.image_id,
+    project: "LumenFolio", hardware: "Board1" }
+  for (const [patch, message] of [
+    [{ display_state: "dead" }, /显示初始化失败/],
+    [{ display_state: undefined }, /显示自检/],
+    [{ phase: "idle" }, /验证状态/],
+    [{ phase: "rollback_failed" }, /回退失败/],
+    [{ pending_verify: false }, /验证状态/],
+    [{ pending_verify: undefined, phase: "idle" }, /验证状态/],
+    [{ identity: "B" }, /变化/],
+    [{ hardware: "Board2" }, /不一致/],
+    [{ project: "other" }, /不一致/],
+    [{ build: 6012 }, /不一致/],
+    [{ version: "other" }, /不一致/],
+    [{ image_id: beforeOta.image_id }, /不一致/],
+    [{ boot_partition: "ota_1" }, /不一致/],
+    [{ running_partition: "ota_1" }, /不一致/],
+  ]) {
+    const paths = []
+    const session = new FrameSession({ kind: "wifi", request: async (_, path) => {
+      paths.push(path)
+      return { status: 202, body: Buffer.from("{}") }
+    } })
+    session.status = async () => paths.length ? { ...verifying, ...patch } : beforeOta
+    await assert.rejects(session.sendFirmware(image, () => {}, target), message)
+    assert.deepEqual(paths, ["/ota"])
+  }
 })
 
-test("OTA 同版本不同构建不得确认", async () => {
-  const image = otaImage()
-  const session = new FrameSession({ kind: "wifi", request: async () => ({ status: 200, body: Buffer.from("{}") }) })
-  session.status = async () => ({
-    update_partition: "ota_0", running_partition: "ota_0", project: "LumenFolio",
-    version: "same", ready: true, image_id: "bb".repeat(32), pending_verify: true,
-  })
-  session.confirm = () => assert.fail("确认了不匹配的固件")
-  await assert.rejects(session.sendFirmware(image, () => {}), /不一致/)
+test("OTA 上传回执不能改写目标槽，关闭后的回包也不能确认", async () => {
+  for (const receipt of [{ update_partition: "ota_1" }, { boot_partition: "ota_1" }, {}]) {
+    const paths = []
+    const session = new FrameSession({ kind: "wifi", request: async (_, path) => {
+      paths.push(path)
+      return { status: 202, body: Buffer.from(JSON.stringify(receipt)) }
+    } })
+    session.status = async () => {
+      if (!paths.length) return beforeOta
+      session.closed = true
+      return verifying
+    }
+    await assert.rejects(session.sendFirmware(otaImage(), () => {}), Object.keys(receipt).length ? /回执/ : /连接已变化/)
+    assert.deepEqual(paths, ["/ota"])
+  }
+})
+
+test("Wi-Fi OTA 重启换址后经原蓝牙核对，确认回执丢失时查状态且仅上传一次", async t => {
+  t.mock.method(global, "setTimeout", fn => { queueMicrotask(fn) })
+  const paths = []
+  const wifi = new FrameSession({ kind: "wifi", request: async (_, path) => {
+    paths.push(path)
+    return { status: 202, body: Buffer.from('{"boot_partition":"ota_0","update_partition":"ota_0"}') }
+  } })
+  let probes = 0
+  wifi.status = async () => {
+    if (!probes++) return beforeOta
+    throw new Error("STA 地址变化")
+  }
+  let confirmation
+  const owner = new FrameSession({ kind: "bluetooth", connected: true, request: async (_, path, options) => {
+    paths.push(path)
+    confirmation = options.headers
+    throw new Error("response lost")
+  } })
+  owner.identity = "A"
+  owner.lanSession = wifi
+  owner.transport = async () => wifi
+  const statuses = [
+    { ...verifying, ready: false, display_state: "starting" },
+    verifying,
+    { ...verifying, phase: "idle", pending_verify: false },
+  ]
+  owner.status = async () => {
+    if (!statuses.length) throw Object.assign(new Error("多余的确认"), { identityMismatch: true })
+    return owner.recordStatus(statuses.shift())
+  }
+  assert.equal(await owner.upgrade(otaImage(), () => {}), "same")
+  assert.equal(probes, 3)
+  assert.deepEqual(paths, ["/ota", "/ota/confirm"])
+  assert.equal(confirmation["X-OTA-Partition"], "ota_0")
+  assert.equal(confirmation["X-OTA-Image"], verifying.image_id)
+  assert.equal(confirmation["X-OTA-Version"], verifying.version)
+  assert.equal(owner.lastStatus.build, 6020)
+  assert.equal(owner.lastStatus.pending_verify, false)
+  assert.equal(owner.lanSession, null)
+})
+
+test("OTA 自检尚未完成就回退，立即结束等待且不确认", async t => {
+  t.mock.method(global, "setTimeout", fn => { queueMicrotask(fn) })
+  const session = new FrameSession({ kind: "wifi", request: async () => ({ status: 202, body: Buffer.from("{}") }) })
+  const statuses = [beforeOta, { ...verifying, ready: false }, beforeOta]
+  session.status = async () => statuses.shift()
+  session.confirm = () => assert.fail("启动自检未通过")
+  await assert.rejects(session.sendFirmware(otaImage(), () => {}), /自动回退/)
 })
 
 test("换图后清除旧预览，上一台设备分页不能回填", async () => {
@@ -90,6 +177,7 @@ test("Wi-Fi OTA 确认后蓝牙暂未恢复时保留已确认版本与重连提�
     const session = new FrameSession({ kind: "bluetooth", request: async () => ({ status: 200, body: Buffer.from("{}") }) })
     session.lastStatus = { version: "0.5.4", build: 5004 }
     session.requireStorage = () => {}
+    session.lanSession = channel
     session.transport = async () => channel
     const statusTimeouts = []
     session.status = async (timeout) => {

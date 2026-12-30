@@ -18,7 +18,8 @@ test("升级提示按硬件型号和 build 号比较；同构建、新构建和�
   for (const patch of [
     { project: "Other" }, { hardware: undefined }, { hardware: "Board2" },
     { build: undefined }, { build: 3010 }, { build: 3011 }, { build: "invalid" },
-    { pending_verify: true }, { capacity: 1000 }, { image_id: "new" },
+    { pending_verify: true }, { capacity: 0 }, { capacity: 1000 }, { image_id: "new" },
+    { phase: "rollback_failed" },
   ]) assert.equal(available(patch), false)
   assert.equal(updateInfo({ ...older, build: 3010 }, target).label, "已是最新版本")
   assert.equal(updateInfo({ ...older, build: 3011 }, target).label, "相框版本高于内置版本")
@@ -52,13 +53,22 @@ test("内置分包解压结果匹配完整摘要、发布清单和项目镜像�
   assert.throws(() => unpack(require("../miniprogram/ota-b/image"), require("../miniprogram/ota-a/image")))
 })
 
+const beforeUpload = {
+  project: release.project, hardware: release.hardware, version: "0.0.1", build: 1, identity: "A",
+  phase: "idle", pending_verify: false, running_partition: "factory", boot_partition: "factory",
+  update_partition: "ota_0", capacity: 4194304,
+}
+
 test("升级前重新读取状态，电量保护、刷屏、换板和已升级都阻止上传", async () => {
   const image = bundledImage()
   let uploads = 0
   const session = new FrameSession({ kind: "wifi", request: async () => { uploads++ } })
   for (const patch of [{ power_mode: "protect", charge: "idle" }, { display_state: "busy" },
-    { hardware: "other" }, { version: release.version }, { usb_state: "connected" }]) {
-    session.status = async () => ({ project: release.project, version: "0.0.1", hardware: release.hardware, ...patch })
+    { hardware: "other" }, { build: release.build }, { usb_state: "connected" },
+    { update_partition: undefined }, { update_partition: "factory" }, { capacity: 0 },
+    { phase: "pending_verify" }, { pending_verify: true }, { phase: "rollback_failed" },
+    { running_partition: "ota_0", boot_partition: "ota_0" }, { identity: "" }, { boot_partition: "ota_1" }]) {
+    session.status = async () => ({ ...beforeUpload, ...patch })
     await assert.rejects(session.sendFirmware(image, () => {}, release))
   }
   assert.equal(uploads, 0)
@@ -71,10 +81,9 @@ test("上传回执丢失后只核对目标分区，不重发镜像", async () =>
     throw new Error("response lost")
   } })
   session.status = async () => uploads ? {
-    ...release, image_id: release.imageId, running_partition: "ota_0", ready: true, phase: "idle",
-  } : {
-    project: release.project, hardware: release.hardware, version: "0.0.1", build: 1, update_partition: "ota_0",
-  }
+    ...release, identity: "A", image_id: release.imageId, running_partition: "ota_0", boot_partition: "ota_0",
+    pending_verify: false, ready: true, phase: "idle", display_state: "idle",
+  } : beforeUpload
   assert.equal(await session.sendFirmware(bundledImage(), () => {}, release), release.version)
   assert.equal(uploads, 1)
 })

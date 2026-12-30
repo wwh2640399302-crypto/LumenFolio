@@ -7,7 +7,7 @@ const { stripThumbTrailer } = require("./dither")
 const { decodeText } = require("./http")
 const { FrameLink, textBytes } = require("./link")
 const weatherService = require("./weather")
-const { updateInfo } = require("./firmware")
+const { otaDestination, otaVerification } = require("./firmware")
 const localCache = require("./local-cache")
 const { rememberKey, identityError } = require("./lan-auth")
 const { readStorage, writeStorage } = require("./storage")
@@ -352,7 +352,9 @@ class FrameSession {
     const reported = parseMac(status.id)
     if (this.link.kind === "bluetooth") {
       const expected = identityFromBluetooth(this.link.deviceId)
-      if (reported && expected && reported !== expected) throw new Error("连上了另一台相框")
+      if (reported && expected && reported !== expected) {
+        throw Object.assign(new Error("连上了另一台相框"), { identityMismatch: true })
+      }
     }
     const expected = this.identity || this.expectedIdentity || this.link.lanIdentity
     if (expected && reported !== expected) throw identityError()
@@ -1108,7 +1110,7 @@ class FrameSession {
       const channel = await this.transport()
       if (this.closed) throw new Error("连接已变化，请重新选择相框")
       const version = await channel.sendFirmware(image, progress, target, this)
-      if (channel !== this && !this.closed) {
+      if (channel !== this && !this.closed && this.lanSession === channel) {
         this.recordStatus(channel.lastStatus)
         progress("固件已确认，正在恢复蓝牙连接…")
         const startedAt = Date.now()
@@ -1132,18 +1134,15 @@ class FrameSession {
   async sendFirmware(image, progress, target = null, owner = this) {
     const firmware = inspectFirmware(image)
     const before = await this.status()
-    if (owner.closed || (owner.identity && owner.identity !== before.identity)) {
+    if (owner.closed || this.closed || (owner.identity && owner.identity !== before.identity)) {
       throw new Error("连接已变化，请重新选择相框")
     }
-    if (target && (!updateInfo(before, target).available || target.imageId !== firmware.imageId)) {
-      throw new Error("相框版本或型号已变化，请重新检查更新")
-    }
-    if ((before.phase && before.phase !== "idle") || diskBusy(before) || before.display_state === "busy" ||
+    const destination = otaDestination(before, firmware, target)
+    if (diskBusy(before) || before.display_state === "busy" || before.display_state === "starting" ||
         before.weather_busy || before.pending_frame) throw new Error("请等待相框完成当前任务再升级")
     if (["protect", "shutdown"].includes(before.power_mode) && !["charging", "full"].includes(before.charge)) {
       throw new Error("相框电量过低，请接通电源后升级")
     }
-    if (before.capacity && image.byteLength > before.capacity) throw new Error("固件超出升级分区容量")
     progress(`正在上传固件 ${firmware.version}…`)
     const track = createUploadProgress("正在上传固件")
     // 重启可能先于上传回执到达。只按原先读到的目标分区查询，绝不重复 POST。
@@ -1155,49 +1154,70 @@ class FrameSession {
         if (total > 0) progress(track(sent, total, "等待相框校验").text)
       },
     }).catch(error => {
-      if (!before.update_partition || owner.closed) throw error
+      if (owner.closed || error.identityMismatch || error.cancelled) throw error
       uploadError = error
       return null
     })
     if (response && (response.status < 200 || response.status >= 300)) {
       throw fail(response.status, response.body, "相框没有接收固件")
     }
-    const uploaded = response ? json(response.body) : {}
+    if (response) {
+      let receipt
+      try { receipt = json(response.body) } catch { /* 回执截断时通过重启后的状态核实。 */ }
+      if ((receipt?.update_partition && receipt.update_partition !== destination.slot) ||
+          (receipt?.boot_partition && receipt.boot_partition !== destination.slot)) {
+        throw new Error("上传回执与原定升级分区不一致，已停止确认")
+      }
+    }
     progress(uploadError ? "正在核对相框是否收到固件…" : "固件已上传，等待相框重启")
     const deadline = Date.now() + 120000
     let awaitingVerification = false
+    let verifier = this
+    let missed = 0
     while (Date.now() < deadline) {
-      if (owner.closed) throw new Error("连接已变化，已停止确认升级")
-      const status = await this.status(3500).catch(() => null)
-      if (status && status.phase === "rollback_failed") throw new Error("相框回退失败，请改用 USB 重新烧录")
-      const matches = status && status.version === firmware.version &&
-        status.running_partition === (uploaded.update_partition || before.update_partition)
-      if (status?.phase === "idle" && status.running_partition === before.running_partition &&
-          status.image_id === before.image_id && !matches) {
-        if (awaitingVerification) throw new Error("相框已自动回退到原固件")
-        if (uploadError) throw uploadError
+      if (owner.closed || this.closed) throw new Error("连接已变化，已停止确认升级")
+      const status = await verifier.status(3500).catch(error => {
+        if (error.identityMismatch || error.cancelled) throw error
+        return null
+      })
+      if (owner.closed || this.closed) throw new Error("连接已变化，已停止确认升级")
+      if (status) {
+        missed = 0
+      } else if (++missed >= 2 && owner !== this && owner.link.kind === "bluetooth") {
+        // DHCP 换址或 STA 未能重连时，仅切换查询与确认通道，不再上传。
+        verifier = verifier === this ? owner : this
+        missed = 0
       }
-      if (matches && status.ready && (status.project !== firmware.project || status.image_id !== firmware.imageId ||
-          (target && (status.hardware !== target.hardware || status.build !== target.build)))) {
-        throw new Error("运行中的固件与所选文件不一致，已停止确认，请等待相框回退")
-      }
-      if (matches && status.pending_verify && status.display_state === "dead") {
-        throw new Error("新固件显示初始化失败，已停止确认。请保持供电，等待相框自动回退")
-      }
-      if (matches && status.pending_verify && (!status.ready || status.display_state === "starting")) {
-        if (!awaitingVerification) progress("正在等待相框完成启动自检")
-        awaitingVerification = true
-      } else if (matches && status.ready && status.pending_verify) {
-        if (owner.closed) throw new Error("连接已变化，已停止确认升级")
-        awaitingVerification = true
-        progress("启动自检通过，正在确认固件…")
-        await this.confirm(status.running_partition, firmware.version, firmware.imageId).catch(() => {})
-      } else if (matches && status.ready && !status.pending_verify && status.phase === "idle") {
+      const step = otaVerification(status, destination)
+      if (step === "done") {
+        if (verifier !== this && owner.lanSession === this) {
+          owner.lanSession = null
+          owner.lastLanOkAt = 0
+          owner.setWifiWarmState("idle")
+        }
         return firmware.version
       }
-      await new Promise((resolve) => setTimeout(resolve, 1500))
+      if (step === "waiting" && status?.phase === "idle" &&
+          status.running_partition === before.running_partition && status.boot_partition === before.running_partition &&
+          status.image_id === before.image_id) {
+        if (awaitingVerification) throw new Error("相框已自动回退到原固件")
+        if (uploadError) throw uploadError
+        throw new Error("相框未运行目标固件，可能已回退，请检查当前版本")
+      }
+      if (step === "starting") {
+        if (!awaitingVerification) progress("正在等待相框完成启动自检")
+        awaitingVerification = true
+      } else if (step === "confirm") {
+        awaitingVerification = true
+        progress("启动自检通过，正在确认固件…")
+        // 只在下一轮仍为同一待验证镜像时补发确认，禁止重发固件。
+        await verifier.confirm(destination.slot, firmware.version, firmware.imageId).catch(error => {
+          if (error.identityMismatch || error.cancelled) throw error
+        })
+      }
+      await new Promise(resolve => setTimeout(resolve, 1500))
     }
-    throw new Error("新固件尚未确认。保持相框供电，选择同一固件再试")
+    throw new Error("新固件尚未确认，请保持相框供电并重新读取相框状态")
   }
 
   confirm(partition, version, imageId) {
