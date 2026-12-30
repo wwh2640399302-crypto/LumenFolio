@@ -74,6 +74,7 @@
 #include "freertos/semphr.h"
 #include "status.h"
 #include "storage_name.h"
+#include "startup_check.h"
 #include "transfer_light.h"
 #include "usb_disk.h"
 #include "wifi_config.h"
@@ -1583,23 +1584,28 @@ bool recovery_power_ready()
     return sample.percent > 5 && power::current() != power::Level::shutdown;
 }
 
-// 启动任务和显示任务各报告一次成功，后到的一方开放 OTA 确认。
-void report_startup_success()
+/** @brief 三路启动回调并发到达，只有最后完成的一方可以开放 OTA 确认。 */
+void report_startup_success(lumenfolio::StartupCheck::Part part)
 {
-    static std::atomic<bool> first_ready{false};
-    if (first_ready.exchange(true)) otaServiceReady();
+    static lumenfolio::StartupCheck check;
+    if (check.report(part)) otaServiceReady();
 }
 
-/** @brief 只在有未完成刷新或关机画面时补刷；普通开机保留双稳态画面。 */
-void display_task(void *)
+/** @brief 与正常刷屏共用存储锁，避免维修上传和首次 PSRAM 自检同时进行。 */
+bool init_display()
 {
+    std::unique_lock lock(s_storage_mutex);
+    while (ota_writing()) {
+        lock.unlock();
+        vTaskDelay(pdMS_TO_TICKS(200));
+        lock.lock();
+    }
     // 3V3_EXT 在这里才打开做开机自检；完成帧缓冲分配后即断电，后续每次刷屏按需上电、刷完即关。
     if (!ensure_panel_powered()) {
         s_display_state = display_state::dead;
         s_last_result = "epd-init-failed";
         led_event_post(LED_EV_ANOMALY, 0);
-        vTaskDelete(nullptr);
-        return;
+        return false;
     }
     ESP_LOGI(kTag, "PSRAM 空闲 %u B", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
@@ -1616,14 +1622,23 @@ void display_task(void *)
         s_display_state = display_state::dead;
         s_last_result = "no-fb";
         power_down_panel();
-        vTaskDelete(nullptr);  // 没有帧缓冲，翻页也无从谈起
-        return;
+        return false;
     }
 
     power_down_panel();
     s_idle_since_us = esp_timer_get_time();
     s_display_state = display_state::idle;
-    report_startup_success();
+    return true;
+}
+
+/** @brief 只在有未完成刷新或关机画面时补刷；普通开机保留双稳态画面。 */
+void display_task(void *)
+{
+    if (!init_display()) {
+        vTaskDelete(nullptr);  // init_display 已释放存储锁，自删任务不会执行栈析构。
+        return;
+    }
+    report_startup_success(lumenfolio::StartupCheck::Part::display);
     if (!s_boot_reset_pending.load() && !factory_reset_screen_pending()) app_frame_precache_thumbs();
 
     // 按键队列可能为 NULL（按键初始化失败），照样要能刷屏，所以先取出来判空。
@@ -2360,6 +2375,11 @@ void app_wake_display()
     if (s_display_signal) xSemaphoreGive(s_display_signal);
 }
 
+void app_ble_synced()
+{
+    report_startup_success(lumenfolio::StartupCheck::Part::bluetooth);
+}
+
 void app_wake_guard()
 {
     if (s_guard_task != nullptr) {
@@ -2823,7 +2843,8 @@ extern "C" void app_main(void)
     s_nvs_ready = true;
     s_display_signal = xSemaphoreCreateBinaryStatic(&s_display_signal_storage);
     // KEY3 独立判定长按，启动时尽早接管唤醒键，免得 SD 和 Wi-Fi 初始化吞掉长按。
-    if (board_keys_init(aux_wake, aux_released) != ESP_OK) {
+    const esp_err_t keys = board_keys_init(aux_wake, aux_released);
+    if (keys != ESP_OK) {
         ESP_LOGE(kTag, "按键不可用");
     }
 
@@ -2944,7 +2965,8 @@ extern "C" void app_main(void)
     static const httpd_uri_t history_route = {
         .uri = "/power/history", .method = HTTP_GET, .handler = send_battery_history, .user_ctx = nullptr,
     };
-    ESP_ERROR_CHECK_WITHOUT_ABORT(otaServiceRegisterHandler(&history_route));
+    const esp_err_t history = otaServiceRegisterHandler(&history_route);
+    ESP_ERROR_CHECK_WITHOUT_ABORT(history);
     const esp_err_t browse = app_register_frame_browse();
     if (browse != ESP_OK) {
         ESP_LOGE(kTag, "画面浏览接口注册失败：%s", esp_err_to_name(browse));
@@ -3035,14 +3057,18 @@ extern "C" void app_main(void)
         ESP_LOGE(kTag, "SD 热插拔检测任务创建失败");
         s_hotplug_task = nullptr;
     }
-    if (usb_disk_init() != ESP_OK) {
+    const esp_err_t usb_disk = usb_disk_init();
+    if (usb_disk != ESP_OK) {
         ESP_LOGE(kTag, "USB 移动磁盘任务创建失败");
     }
 
     // 未通过自检时仍提供维修接口，待验证镜像由 OTA 超时回滚。
-    if (sleep_ready && s_power_task && s_guard_task && s_hotplug_task && !storage_recovery_pending &&
-        browse == ESP_OK && wifi_config == ESP_OK && factory_reset == ESP_OK) {
-        report_startup_success();
+    const bool tasks_ready = sleep_ready && s_power_task && s_guard_task && s_hotplug_task &&
+                             keys == ESP_OK && led == ESP_OK && usb_disk == ESP_OK;
+    const bool routes_ready = history == ESP_OK && browse == ESP_OK && wifi_config == ESP_OK &&
+                              device_name == ESP_OK && factory_reset == ESP_OK;
+    if (tasks_ready && routes_ready && name_init == ESP_OK && !storage_recovery_pending) {
+        report_startup_success(lumenfolio::StartupCheck::Part::services);
     } else {
         ESP_LOGE(kTag, "启动自检未通过，暂停 OTA 确认");
     }

@@ -10,12 +10,10 @@
 #include <cstring>
 #include <mutex>
 
-#include "esp_attr.h"
 #include "nvs.h"
 #include "nvs_util.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_system.h"
 #include "esp_timer.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
@@ -35,14 +33,12 @@ namespace {
 
 constexpr char kTag[] = "ble";
 constexpr uint32_t kWindowMs = 60000;
-constexpr uint32_t kResumeMarker = 0x4c46424c;
 constexpr uint16_t kPreferredMtu = 517;
 constexpr size_t kAttributeMax = 512;
 constexpr size_t kWriteBufMax = std::max<size_t>(kAttributeMax, kPreferredMtu - 3);
 constexpr int64_t kIdleConnTimeoutUs = 10LL * 60 * 1000000;
 constexpr long kSocketTimeoutUs = 200000;
 constexpr int64_t kMaxSendWindowUs = 1500000;
-constexpr char kOtaUpload[] = "POST /ota ";
 constexpr size_t kRequestPrefixMax = 32;
 
 // NimBLE 接收 UUID 的小端字节序。
@@ -74,7 +70,6 @@ uint32_t s_adv_name_revision = UINT32_MAX;
 std::atomic<uint32_t> s_awake_until_s;
 std::atomic<uint32_t> s_fast_until_ms;
 std::atomic<int64_t> s_verify_adv_until_us{0};
-RTC_NOINIT_ATTR uint32_t s_resume_marker;
 
 // 除初始化外，以下状态由 NimBLE 任务独占。每条 GATT 链路同一时刻只拥有一个本地连接。
 ble_npl_event s_open_event;
@@ -187,16 +182,9 @@ void observe_request(const uint8_t *data, size_t size)
     const size_t copied = std::min(size, sizeof(s_request_prefix) - s_prefix_size);
     memcpy(s_request_prefix + s_prefix_size, data, copied);
     s_prefix_size += copied;
-    const auto starts_with = [](const char *prefix, size_t length) {
-        return s_prefix_size >= length && memcmp(s_request_prefix, prefix, length) == 0;
-    };
     constexpr char status[] = "GET /ota/status ";
     // 首包可能只有部分路径。在能够排除状态查询之前，保持原来的电源策略。
     s_status_read = memcmp(s_request_prefix, status, std::min(s_prefix_size, sizeof(status) - 1)) == 0;
-    if (starts_with(kOtaUpload, sizeof(kOtaUpload) - 1)) {
-        s_resume_marker = kResumeMarker;
-        s_prefix_size = sizeof(s_request_prefix);
-    }
 }
 
 /** @brief ATT 写成功表示整块已进入 TCP 发送缓冲；有界超时避免宿主任务被 httpd 无限期拖死。 */
@@ -459,7 +447,6 @@ int on_gap_event(ble_gap_event *event, void *)
             s_encrypted.store(false);
             s_conn = event->connect.conn_handle;
             s_connected.store(true);
-            s_verify_adv_until_us.store(0);
             keep_awake();
             app_sample_power_now();
             // 手机端会自行发起连接参数更新。这里再请求一次会让两条 update
@@ -547,7 +534,12 @@ void update_service_schema()
 void on_sync()
 {
     s_synced = ble_hs_util_ensure_addr(0) == 0 && ble_hs_id_infer_auto(0, &s_addr_type) == 0;
-    if (s_synced) update_service_schema();
+    if (s_synced) {
+        update_service_schema();
+        app_ble_synced();
+    } else {
+        ESP_LOGE(kTag, "BLE 地址同步失败，暂停 OTA 确认");
+    }
     update_advertising();
 }
 
@@ -662,15 +654,13 @@ void board_ble_open_window()
 
 void board_ble_resume_update(bool pending)
 {
-    const bool resume = pending && esp_reset_reason() == ESP_RST_SW;
-    s_resume_marker = 0;
-    if (resume) {
-        // 兼容 Wi-Fi 与 BLE 两条 OTA 路径：待确认窗口内保持白名单 100 ms 快速广播，加速自动回连。
+    if (pending) {
+        // 以 SDK 待确认状态为准。第一次重连若中断，剩余窗口仍能快速回连。
         s_verify_adv_until_us.store(esp_timer_get_time() + kWindowMs * 1000LL);
     }
     std::lock_guard lock(s_init_mutex);
     if (!s_started) s_started = start_host();
-    if (resume) keep_awake();
+    if (pending) keep_awake();
 }
 
 bool board_ble_needs_full_speed()

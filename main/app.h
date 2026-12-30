@@ -100,6 +100,9 @@ uint8_t app_battery_percent(void);
 esp_err_t app_register_frame_browse(void);
 void app_frame_precache_thumbs(void);
 
+/** @brief NimBLE 宿主成功同步地址和服务后上报，允许重同步时重复调用。 */
+void app_ble_synced();
+
 /** @brief 按键、命令入队或轮播截止时间变化后，通知显示任务重查队列与时钟。 */
 void app_wake_display();
 

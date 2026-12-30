@@ -14,6 +14,7 @@
 #include "power_policy.h"
 #include "battery_history.h"
 #include "key_hold.h"
+#include "startup_check.h"
 #include "environment_filter.h"
 #include "widget.h"
 
@@ -26,6 +27,28 @@ void check(bool condition, const char *label)
     if (condition) return;
     std::fprintf(stderr, "FAIL: %s\n", label);
     ++failures;
+}
+
+void test_startup_check()
+{
+    using Check = lumenfolio::StartupCheck;
+    using Part = Check::Part;
+    const Part parts[] = {Part::services, Part::display, Part::bluetooth};
+    for (Part first : parts) {
+        for (Part second : parts) {
+            if (first == second) continue;
+            Check check_state;
+            check(!check_state.report(first), "one startup task cannot confirm");
+            check(!check_state.report(first), "repeated readiness is idempotent");
+            check(!check_state.report(second), "missing service, display or BLE sync must block confirmation");
+            check(!check_state.report(first), "repeated BLE sync cannot supply a missing check");
+            for (Part last : parts) {
+                if (last == first || last == second) continue;
+                check(check_state.report(last), "last distinct startup task opens confirmation");
+                check(!check_state.report(last), "OTA readiness is signalled only once");
+            }
+        }
+    }
 }
 
 void test_key_hold()
@@ -671,6 +694,7 @@ int main()
         return low.strikes == 0;
     };
     static_assert(check_low());
+    test_startup_check();
     test_key_hold();
     test_charge_edges();
     test_battery_history();

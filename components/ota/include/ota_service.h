@@ -45,7 +45,7 @@ esp_err_t otaServiceInit(void);
 esp_err_t otaServiceStart(void);
 
 /**
- * @brief 通知状态机启动流程已返回，允许确认待验证镜像。
+ * @brief 通知状态机启动自检已通过，允许确认待验证镜像。
  *
  * @note 仅设置 ready 标志。确认仍要求分区名、版本与 image id 全部匹配。
  *       未调用则新镜像在 60 s 后被回滚。

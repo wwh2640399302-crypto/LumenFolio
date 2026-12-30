@@ -8,7 +8,7 @@ void board_ble_open_window();
 
 /**
  * @brief 启动 BLE，向已绑定设备静默广播，OTA 续接期间延长唤醒。
- * @note 每次正常开机调用一次，消费 RTC 中的续接标记。
+ * @param pending SDK 是否等待本镜像首次确认，覆盖 Wi-Fi 和 BLE 两条升级路径。
  */
 void board_ble_resume_update(bool pending);
 

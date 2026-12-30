@@ -39,7 +39,7 @@ typedef enum {
 typedef struct {
     /** 当前状态机阶段。 */
     otaPhase_t phase;
-    /** ready 启动流程已返回、可确认镜像；pendingVerify 本次启动待确认。 */
+    /** ready 关键服务和显示自检已通过；pendingVerify 本次启动待确认。 */
     bool ready, pendingVerify;
     /** project/version 运行镜像的工程名与版本串。 */
     char project[33], version[33];
@@ -71,7 +71,7 @@ esp_err_t otaUpdateInit(void);
 bool otaUpdatePendingVerification(void);
 
 /**
- * @brief 标记启动流程已返回，允许 otaUpdateConfirm() 生效。
+ * @brief 标记启动自检通过，允许 otaUpdateConfirm() 生效。
  */
 void otaUpdateSetReady(void);
 
@@ -89,7 +89,7 @@ void otaUpdateGetStatus(otaStatus_t *status);
  * @return ESP_OK 成功；ESP_ERR_INVALID_STATE 非空闲或存在待确认镜像；
  *         ESP_ERR_NOT_FOUND 无更新分区；ESP_ERR_INVALID_SIZE 大小非法。
  *
- * @note 要求 idle 且无待确认镜像。不要求启动流程已返回：ready 只约束确认，
+ * @note 要求 idle 且无待确认镜像。不要求自检已通过：ready 只约束确认，
  *       不约束上传，以便替换卡在初始化阶段的旧镜像。
  */
 esp_err_t otaUpdateBegin(size_t size);
@@ -133,7 +133,7 @@ void otaUpdateAbort(esp_err_t reason);
  * @param[in] partition 运行分区 label，须与当前分区一致。
  * @param[in] version   运行镜像版本串，须一致。
  * @param[in] imageId   运行镜像 app_elf_sha256 十六进制串，须一致。
- * @return ESP_OK 成功；ESP_ERR_INVALID_STATE 未 ready、非待确认或已超时；
+ * @return ESP_OK 成功；ESP_ERR_INVALID_STATE 未 ready、非待确认、启动槽不符或已超时；
  *         ESP_ERR_INVALID_ARG 参数不匹配；SDK 标记失败时返回其错误码。
  */
 esp_err_t otaUpdateConfirm(const char *partition, const char *version, const char *imageId);

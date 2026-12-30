@@ -151,11 +151,11 @@ esp_err_t otaUpdateBegin(size_t size)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
     esp_err_t error = ESP_ERR_INVALID_STATE;
-    // 上传入口本身已证明网络服务可用；允许替换卡在初始化阶段或回滚失败的旧镜像。
-    // ready 仅约束新镜像的确认，不能把无线维修依赖在硬件初始化完成上。
-    if ((phase != otaIdle && phase != otaRollbackFailed) || pendingVerify || (blockedCheck && blockedCheck())) goto done;
+    // 自检未完成的旧镜像可以维修。回滚失败时仍待验证，必须保留备用槽。
+    if (phase != otaIdle || pendingVerify || (blockedCheck && blockedCheck())) goto done;
     target = esp_ota_get_next_update_partition(NULL);
     if (!target) { error = ESP_ERR_NOT_FOUND; goto done; }
+    if (target->address == running->address) goto done;
     if (!size || size > target->size) { error = ESP_ERR_INVALID_SIZE; goto done; }
     received = 0;
     total = size;
@@ -229,8 +229,12 @@ esp_err_t otaUpdateConfirm(const char *partition, const char *version, const cha
 {
     xSemaphoreTake(lock, portMAX_DELAY);
     esp_err_t error = ESP_ERR_INVALID_STATE;
-    /* 只有在启动流程返回后的 60 s 窗口内才允许确认。 */
-    if (!ready || phase != otaPendingVerify || esp_timer_get_time() >= deadline) goto done;
+    /* 确认窗口从检测到待验证镜像起算，自检耗时计入 60 秒。 */
+    if (!ready || !pendingVerify || phase != otaPendingVerify || esp_timer_get_time() >= deadline) goto done;
+    if (!partition || !version || !imageId) {
+        error = ESP_ERR_INVALID_ARG;
+        goto done;
+    }
     const esp_app_desc_t *app = esp_app_get_description();
     char currentId[65];
     currentImageId(currentId);
@@ -238,6 +242,14 @@ esp_err_t otaUpdateConfirm(const char *partition, const char *version, const cha
     if (strcmp(partition, running->label) != 0 || strncmp(version, app->version, sizeof(app->version)) != 0 ||
         strcmp(imageId, currentId) != 0) {
         error = ESP_ERR_INVALID_ARG;
+        goto done;
+    }
+    // SDK 标记的是 otadata 当前选中的启动槽。即使两个槽镜像相同，也必须对应本次运行的分区。
+    const esp_partition_t *boot = esp_ota_get_boot_partition();
+    esp_ota_img_states_t state;
+    if (!boot || boot->address != running->address ||
+        esp_ota_get_state_partition(running, &state) != ESP_OK || state != ESP_OTA_IMG_PENDING_VERIFY ||
+        esp_timer_get_time() >= deadline) {
         goto done;
     }
     error = esp_ota_mark_app_valid_cancel_rollback();

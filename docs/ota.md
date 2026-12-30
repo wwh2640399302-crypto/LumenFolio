@@ -71,9 +71,11 @@ Invoke-RestMethod -Method Post -Uri "$device/ota/confirm" -Headers @{
 | `pending_verify` | 新镜像首次启动，等待确认；60 秒超时回滚 |
 | `rollback_failed` | 回滚调用返回错误（例如没有可回退的旧镜像），保持当前镜像运行 |
 
-`ready` 只表示固件执行到了 `app_main` 末尾的 `otaServiceReady()`，不表示屏幕或传感器正常。上传不要求 `ready` 为 true，这样卡在初始化里的旧镜像仍可被替换；确认则要求 `ready` 为 true。
+`ready` 由应用服务、显示任务和蓝牙宿主分别上报。按键、灯语、电源、守护、SD 热插拔和已启用的 USB 磁盘任务启动成功，存储恢复和控制接口注册完成，面板与帧缓冲初始化成功，NimBLE 完成地址同步后才允许确认。重复同步只算一次。无需插卡、Wi-Fi 在线或温湿度采样成功。面板上电自检只检查初始化，实际显色仍需观察屏幕。
 
-`image_id` 是 SDK 写入 `esp_app_desc_t` 的 `app_elf_sha256`，64 个十六进制字符。同一版本号可能对应不同构建，分区名也会被反复复用，所以确认时同时核对分区、版本和 `image_id`。
+`idle` 时允许替换自检失败的旧镜像。开机显示自检与写入互斥，若上传已开始则推迟自检。`rollback_failed` 仍保留待验证状态和备用槽，需要通过 USB 维修。
+
+`image_id` 是 SDK 写入 `esp_app_desc_t` 的 `app_elf_sha256`，64 个十六进制字符。同一版本号可能对应不同构建，分区名也会被反复复用，所以确认时同时核对分区、版本和 `image_id`。写入确认前，固件复查 SDK 选中的启动槽和运行槽地址一致，运行槽仍待验证且在 60 秒内。
 
 ## 状态与失败
 
@@ -87,6 +89,6 @@ Invoke-RestMethod -Method Post -Uri "$device/ota/confirm" -Headers @{
 - 提示没有 OTA 槽，或 `capacity` 为 `0` → 设备可能仍使用只有 factory 的旧分区表 → 先核对布局，再按[有线部署](firmware.md#首次部署与容量更新)更新，别默认整片擦除。
 - 提示工程名不一致，或上传返回 HTTP 422 和 `ESP_ERR_INVALID_ARG` → 镜像的工程名与设备运行的固件不同 → 用 `ota status` 检查 `project`。旧工程名先走[有线部署](firmware.md#首次部署与容量更新)。
 - 提示尚未确认 → 相框重启后仍需确认当前镜像 → 保持供电，先查询状态。如果设备正在等待确认，确认当前目标镜像；Windows 和 Android 可选择同一固件继续，手动操作使用上面的确认请求。
-- 新镜像启动约一分钟后回退 → 没在 60 秒内收到确认 → 检查重启后能否连上同一设备，以及状态是否为 `ready: true`。维护固件时，确认 `app_main` 末尾仍调用 `otaServiceReady()`，并检查实际生成的 `sdkconfig` 含 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`。
+- 新镜像启动约一分钟后回退 → 没在 60 秒内收到确认 → 检查重启后能否连上同一设备，以及状态是否为 `ready: true`。自检耗时计入这 60 秒。排查启动日志中的服务、蓝牙同步和显示错误，检查实际生成的 `sdkconfig` 含 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`。
 - 写 Flash 时刷屏异常或系统崩溃 → `esp_ota_write` 期间 cache 会关闭，帧缓冲在 PSRAM 中 → 将刷屏与升级错开。
 - 待确认期间 NVS 初始化失败，回滚后参数丢失 → 新镜像擦了旧镜像需要的数据 → `otaServicePendingVerification()` 为 true 时不得调用 `nvs_flash_erase()`。
