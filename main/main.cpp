@@ -931,12 +931,16 @@ void sample_environment()
 
 void env_task(void *)
 {
+    sample_environment();
     for (;;) {
         if (s_going_to_sleep.load()) vTaskSuspend(nullptr);
-        sample_environment();
         const bool online = s_plugged || board_ble_active() || board_wifi_active();
-        const uint32_t poll_ms = online ? 5000 : 300000;
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(poll_ms));
+        if (online) {
+            sample_environment();
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
+        } else {
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        }
     }
 }
 
@@ -1298,7 +1302,6 @@ void power_guard_task(void *)
     bool was_online = false;
     bool was_standby = false;
     bool charge_irq_enabled = true;
-    int64_t last_sd_poll_us = 0;
     TickType_t wait_ticks = 0;
 #if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
     const auto awake = s_awake_lock;
@@ -1310,10 +1313,9 @@ void power_guard_task(void *)
     for (;;) {
         (void)ulTaskNotifyTake(pdTRUE, wait_ticks);
         wait_ticks = pdMS_TO_TICKS(1000);
-        // 与守护任务对齐触发 SD 槽位兜底检查（30 s），避免浅睡期间高频唤醒拿锁。
-        const int64_t guard_now_us = esp_timer_get_time();
-        if (s_hotplug_task && s_hotplug_irq_installed.load() && guard_now_us - last_sd_poll_us >= 30000000) {
-            last_sd_poll_us = guard_now_us;
+        // 仅当卡检测电平与挂载状态不一致时由守护任务唤醒兜底，避免稳态每 30 s 空转拿锁。
+        if (s_hotplug_task && s_hotplug_irq_installed.load() &&
+            board_sd_present() != board_sd_mounted()) {
             xTaskNotifyGive(s_hotplug_task);
         }
 
@@ -1418,8 +1420,12 @@ void power_guard_task(void *)
             if (standby_mode == 1 && !keys_standby) {
                 const uint32_t remain_ms = idle_us < 10000000 ? static_cast<uint32_t>((10000000 - idle_us) / 1000) + 50 : 50;
                 standby_wait_ms = std::min<uint32_t>(standby_wait_ms, remain_ms);
+            } else if (!charge_sleep) {
+                // 对齐轮播 RTC 倒推的 300 s 电池采样相位，避免守护任务与 power_task 错开唤醒。
+                const uint32_t phase_ms = playlist_power_wait_ms() % 30000U;
+                standby_wait_ms = phase_ms == 0 ? 30000U : (phase_ms < 1000U ? 30000U + phase_ms : phase_ms);
             }
-            wait_ticks = pdMS_TO_TICKS(standby_wait_ms);
+            wait_ticks = pdMS_TO_TICKS(standby_wait_ms + portTICK_PERIOD_MS - 1);
             continue;
         }
 #endif
@@ -2282,7 +2288,10 @@ void storage_hotplug_task(void *)
 
         const board_sd_hotplug_result result = board_sd_hotplug_tick(now_ms, allow_storage);
         const uint32_t delay_ms = irq == ESP_OK ? board_sd_hotplug_wait_ms(now_ms) : 50;
-        wait = pdMS_TO_TICKS(delay_ms + portTICK_PERIOD_MS - 1);
+        // 稳态（30 s 保底）下直接阻塞等待边沿中断或守护任务电平不一致唤醒，消除空转。
+        wait = (irq == ESP_OK && delay_ms == 30000)
+                   ? portMAX_DELAY
+                   : pdMS_TO_TICKS(delay_ms + portTICK_PERIOD_MS - 1);
         if (result.event == board_sd_hotplug_event::removed) {
             device_name_on_usb_disk_enter();
             if (has_valid_card_id(result.card)) {

@@ -814,7 +814,7 @@ uint32_t board_sd_hotplug_wait_ms(uint32_t now_ms)
     if (s_hotplug_stable && !s_card.load()) {
         return time_reached(now_ms, s_hotplug_retry_at_ms) ? 50 : s_hotplug_retry_at_ms - now_ms;
     }
-    // 浅睡时错过 GPIO 边沿由守护任务每 5 秒对齐唤醒兜底，此处仅留 30 秒防卡死保底。
+    // 浅睡稳态下任务按 portMAX_DELAY 阻塞，仅在电平不一致时由守护任务唤醒；此处保留 30 秒兼容保底。
     return 30000;
 }
 
