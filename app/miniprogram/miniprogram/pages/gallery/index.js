@@ -112,7 +112,8 @@ Page({
       }
     }
     const version = status.gallery_version
-    const volumeChanged = this.loadedStorage && !sameVolume(this.loadedStorage, session)
+    const volumeChanged = (this.loadedStorage && !sameVolume(this.loadedStorage, session)) ||
+      (this.picturesVolume && !sameVolume(this.picturesVolume, session))
     const changed = volumeChanged || (this.version != null && version !== this.version) ||
       (this.unmounted && status.mounted === true)
     this.unmounted = status.mounted === false
@@ -129,6 +130,7 @@ Page({
     if (volumeChanged) {
       this.loadedStorage = null
       this.loadedSession = null
+      this.picturesVolume = null
       this.cancelPrefetch()
       this.cancelThumb()
       this.holdPreview("")
@@ -184,6 +186,7 @@ Page({
     if (changedSession) {
       this.loadedStorage = null
       this.loadedSession = null
+      this.picturesVolume = null
       this.cancelPrefetch()
       this.cancelThumb()
       this.previewRequest += 1
@@ -212,6 +215,12 @@ Page({
     }
     this.cacheOwner = session || (usable ? { identity: saved.identity, usb: saved.usb, resetEpoch: saved.resetEpoch } : null)
     const pictures = usable ? grouped(saved.pictures.map(item => present(item, "sd"))) : []
+    if (showSaved) {
+      this.picturesVolume = usable && pictures.length ? {
+        identity: saved.identity, card: saved.card, usb: saved.usb,
+        generation: saved.generation, resetEpoch: saved.resetEpoch,
+      } : null
+    }
     const retainedPicture = pictures.find(item => item.id === retain.selected)
     const keepPreview = retainedPicture && this.thumbCache?.get(thumbCacheKey(this.cacheOwner, retainedPicture)) === retain.preview
     this.holdPreview(keepPreview ? retain.preview : "")
@@ -848,6 +857,7 @@ Page({
     if (!page.next) this.pruneThumbCache(owner, pictures)
     this.loadedSession = owner
     this.loadedStorage = snap
+    this.picturesVolume = pictures.length ? snap : null
     this.setData({
       snapshot: false, sd: storage.sd, sdMounted: storage.sdMounted,
       pictures,
@@ -878,6 +888,7 @@ Page({
     if (!page.next) this.pruneThumbCache(session, pictures)
     this.loadedSession = session
     this.loadedStorage = snap
+    this.picturesVolume = pictures.length ? snap : null
     this.setData({
       snapshot: false, pictures,
       next: page.next,

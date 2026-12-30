@@ -35,8 +35,8 @@
   <view class="section-head">
     <view class="section-title" wx:if="{{!pictures.length && (busy || !sd)}}">相框画面</view>
     <view class="section-title" wx:else>画面 · {{orderBusy && !renameBusy ? '正在保存顺序…' : ((next ? '已加载 ' : '共 ') + pictures.length + ' 项')}}</view>
-    <view class="section-status" wx:if="{{(snapshot && (busy || connBusy)) || (pictures.length && (busy || orderBusy)) || (connected && !snapshot && !pictures.length && !sd && !error && !busy) || (!busy && !snapshot && !connBusy)}}">
-      <view class="loading-bar-shell section-loading" wx:if="{{(snapshot && (busy || connBusy)) || (pictures.length && (busy || orderBusy)) || (connected && !snapshot && !pictures.length && !sd && !error && !busy)}}">
+    <view class="section-status" wx:if="{{(snapshot && connBusy && !busy) || (pictures.length && (busy || orderBusy)) || (connected && !snapshot && !pictures.length && !sd && !error && !busy) || (!busy && !snapshot && !connBusy)}}">
+      <view class="loading-bar-shell section-loading" wx:if="{{(snapshot && connBusy && !busy) || (pictures.length && (busy || orderBusy)) || (connected && !snapshot && !pictures.length && !sd && !error && !busy)}}">
         <view class="loading-bar-track"><view class="loading-bar-fill"></view></view>
       </view>
       <view class="section-hint" wx:elif="{{pictures.length > 1 && !snapshot && !next && pictures[1].enabled !== false}}">长按右侧排序</view>
