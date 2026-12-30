@@ -43,6 +43,8 @@
 #include "driver/gpio.h"
 #include "driver/usb_serial_jtag.h"
 #include "hal/gpio_ll.h"
+#include "hal/rtc_cntl_ll.h"
+#include "esp32s3/rom/rtc.h"
 #include "soc/gpio_struct.h"
 #include "esp_attr.h"
 #include "esp_event.h"
@@ -262,6 +264,11 @@ std::atomic<uint32_t> s_light_sleep_s{0};
 std::atomic<uint32_t> s_light_sleep_cycles{0};
 std::atomic<uint32_t> s_light_sleep_short{0};
 std::atomic<uint32_t> s_light_sleep_short_ms{0};
+// 浅睡唤醒来源（TIMER/GPIO/其他）与睡时分布桶（<20/20-100/100-600/600-1200/>=1200 ms）。
+std::atomic<uint32_t> s_sleep_wake_timer{0};
+std::atomic<uint32_t> s_sleep_wake_gpio{0};
+std::atomic<uint32_t> s_sleep_wake_other{0};
+std::atomic<uint32_t> s_sleep_bins[5]{};
 bool s_measure_sleep = false;
 
 static_assert(lumenfolio::board::kPowerChgStat >= 32 && lumenfolio::board::kPowerFullStat >= 32,
@@ -277,13 +284,26 @@ esp_err_t IRAM_ATTR record_light_sleep(int64_t duration_us, void *)
     // ESP32-S3 浅睡恢复数字 GPIO 焊盘时会在非 RTC 充电脚产生假边沿，在开中断前清掉挂起位。
     if (duration_us > 0) {
         gpio_ll_clear_intr_status_high(&GPIO, kChargeIntrHighMask);
+        const uint32_t wake_cause = rtc_cntl_ll_get_wakeup_cause();
+        if (wake_cause & TIMER_EXPIRE) {
+            s_sleep_wake_timer.fetch_add(1, std::memory_order_relaxed);
+        } else if (wake_cause & GPIO_TRIG) {
+            s_sleep_wake_gpio.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            s_sleep_wake_other.fetch_add(1, std::memory_order_relaxed);
+        }
     }
     if (duration_us >= 1000) {
-        // 守护任务最多每 5 秒复查一次，保留不足 1 秒的尾数。
+        // 守护任务最长每 30 秒复查一次，保留不足 1 秒的尾数。
         const auto us = static_cast<uint32_t>(duration_us) + remainder_us;
         remainder_us = us % 1000000;
         if (us >= 1000000) s_light_sleep_s.fetch_add(us / 1000000, std::memory_order_relaxed);
         s_light_sleep_cycles.fetch_add(1, std::memory_order_relaxed);
+        const size_t bucket = duration_us < 20000 ? 0
+                            : duration_us < 100000 ? 1
+                            : duration_us < 600000 ? 2
+                            : duration_us < 1200000 ? 3 : 4;
+        s_sleep_bins[bucket].fetch_add(1, std::memory_order_relaxed);
     } else if (duration_us > 0) {
         const auto us = static_cast<uint32_t>(duration_us) + short_rem_us;
         short_rem_us = us % 1000;
@@ -915,8 +935,7 @@ void env_task(void *)
         if (s_going_to_sleep.load()) vTaskSuspend(nullptr);
         sample_environment();
         const bool online = s_plugged || board_ble_active() || board_wifi_active();
-        const bool protect = power::current() == power::Level::protect;
-        const uint32_t poll_ms = online ? 5000 : (protect ? 300000 : 60000);
+        const uint32_t poll_ms = online ? 5000 : 300000;
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(poll_ms));
     }
 }
@@ -944,16 +963,34 @@ public:
 };
 
 std::atomic<bool> s_panel_powered{false};
+std::atomic<int64_t> s_panel_on_us{0};
+std::atomic<uint64_t> s_panel_power_ms{0};
+
+uint32_t panel_power_seconds()
+{
+    uint64_t total_ms = s_panel_power_ms.load(std::memory_order_relaxed);
+    const int64_t on_us = s_panel_on_us.load(std::memory_order_relaxed);
+    if (on_us > 0) {
+        const int64_t now_us = esp_timer_get_time();
+        if (now_us > on_us) total_ms += static_cast<uint64_t>(now_us - on_us) / 1000ULL;
+    }
+    return static_cast<uint32_t>(total_ms / 1000ULL);
+}
 
 /** @brief 上电 3V3_EXT 并初始化 EPD 与 SPI；已在供电态时直接返回。 */
 bool ensure_panel_powered()
 {
     if (s_panel_powered.load()) return true;
+    const int64_t on_us = esp_timer_get_time();
+    s_panel_on_us.store(on_us, std::memory_order_relaxed);
     board_power_rail_on();
     if (initEPD() != DONE) {
         ESP_LOGE(kTag, "EPD init 失败：BUSY 未拉高，先查 3V3_EXT(POWER_CTL) / RST / BUSY 走线");
         epdParkBus();
         board_power_rail_off();
+        const int64_t elapsed_ms = (esp_timer_get_time() - on_us) / 1000;
+        if (elapsed_ms > 0) s_panel_power_ms.fetch_add(static_cast<uint64_t>(elapsed_ms), std::memory_order_relaxed);
+        s_panel_on_us.store(0, std::memory_order_relaxed);
         return false;
     }
     s_panel_powered.store(true);
@@ -965,6 +1002,11 @@ void power_down_panel()
 {
     epdParkBus();
     board_power_rail_off();
+    const int64_t on_us = s_panel_on_us.exchange(0, std::memory_order_relaxed);
+    if (on_us > 0) {
+        const int64_t elapsed_ms = (esp_timer_get_time() - on_us) / 1000;
+        if (elapsed_ms > 0) s_panel_power_ms.fetch_add(static_cast<uint64_t>(elapsed_ms), std::memory_order_relaxed);
+    }
     s_panel_powered.store(false);
 }
 
@@ -1268,9 +1310,9 @@ void power_guard_task(void *)
     for (;;) {
         (void)ulTaskNotifyTake(pdTRUE, wait_ticks);
         wait_ticks = pdMS_TO_TICKS(1000);
-        // 与守护任务对齐触发 SD 槽位兜底检查，避免两套未对齐的 5 秒定时器重复唤醒。
+        // 与守护任务对齐触发 SD 槽位兜底检查（30 s），避免浅睡期间高频唤醒拿锁。
         const int64_t guard_now_us = esp_timer_get_time();
-        if (s_hotplug_task && s_hotplug_irq_installed.load() && guard_now_us - last_sd_poll_us >= 5000000) {
+        if (s_hotplug_task && s_hotplug_irq_installed.load() && guard_now_us - last_sd_poll_us >= 30000000) {
             last_sd_poll_us = guard_now_us;
             xTaskNotifyGive(s_hotplug_task);
         }
@@ -1339,8 +1381,10 @@ void power_guard_task(void *)
                               s_frame_transfer_count.load() == 0;
         const bool standby = can_slow && !busy && !board_keys_interacting() &&
                              (charge_sleep || power::allow_idle_sleep(standby_mode, keep_ble, connected));
-        // 满频锁刚释放时仍保留直接重刷的手感，持续闲置才采用唤醒首击。
-        board_keys_set_standby(standby && standby_mode == 1 && esp_timer_get_time() - s_idle_since_us >= 10000000);
+        // 满频锁刚释放时仍保留直接重刷的手感，持续闲置 10 s 才采用唤醒首击。
+        const int64_t idle_us = esp_timer_get_time() - s_idle_since_us;
+        const bool keys_standby = standby && standby_mode == 1 && idle_us >= 10000000;
+        board_keys_set_standby(keys_standby);
         if (was_standby && !standby && !powered && display == display_state::idle) app_sample_power_now();
         was_standby = standby;
         const bool panel = can_slow && panel_lock && s_panel_wait;
@@ -1355,7 +1399,7 @@ void power_guard_task(void *)
         }
         if (!panel && panel_locked) esp_pm_lock_release(panel_lock);
         panel_locked = panel;
-        // 电池浅睡期间关掉非 RTC 充电脚边沿中断，插拔由守护任务每 5 s 兜底发现；充电时恢复中断以捕捉充满脉冲。
+        // 电池浅睡期间关掉非 RTC 充电脚边沿中断，插拔由守护任务兜底发现；充电时恢复中断以捕捉充满脉冲。
         const bool want_charge_irq = !(standby && !charging);
         if (charge_irq_enabled != want_charge_irq) {
             if (want_charge_irq) {
@@ -1370,7 +1414,12 @@ void power_guard_task(void *)
             charge_irq_enabled = want_charge_irq;
         }
         if (standby && (keep_ble || charge_sleep)) {
-            wait_ticks = pdMS_TO_TICKS(5000);
+            uint32_t standby_wait_ms = 30000;
+            if (standby_mode == 1 && !keys_standby) {
+                const uint32_t remain_ms = idle_us < 10000000 ? static_cast<uint32_t>((10000000 - idle_us) / 1000) + 50 : 50;
+                standby_wait_ms = std::min<uint32_t>(standby_wait_ms, remain_ms);
+            }
+            wait_ticks = pdMS_TO_TICKS(standby_wait_ms);
             continue;
         }
 #endif
@@ -2490,6 +2539,19 @@ int app_append_status(char *buf, size_t size, int used)
         cJSON_AddNumberToObject(live, "sleep_cyc", s_light_sleep_cycles.load());
         cJSON_AddNumberToObject(live, "sleep_short", s_light_sleep_short.load());
         cJSON_AddNumberToObject(live, "sleep_short_ms", s_light_sleep_short_ms.load());
+        cJSON_AddNumberToObject(live, "panel_s", panel_power_seconds());
+        cJSON *wakes = cJSON_AddArrayToObject(live, "slp_w");
+        if (wakes) {
+            cJSON_AddItemToArray(wakes, cJSON_CreateNumber(s_sleep_wake_timer.load()));
+            cJSON_AddItemToArray(wakes, cJSON_CreateNumber(s_sleep_wake_gpio.load()));
+            cJSON_AddItemToArray(wakes, cJSON_CreateNumber(s_sleep_wake_other.load()));
+        }
+        cJSON *bins = cJSON_AddArrayToObject(live, "slp_b");
+        if (bins) {
+            for (const auto &bin : s_sleep_bins) {
+                cJSON_AddItemToArray(bins, cJSON_CreateNumber(bin.load()));
+            }
+        }
     }
 #endif
     cJSON_AddNumberToObject(live, "keys_irq", board_keys_irq_ready() ? 1 : 0);
@@ -2651,11 +2713,20 @@ void app_describe(char *buf, size_t size)
     append(buf, size, &used, "auto_sleep=%d ", s_awake_lock != nullptr);
 #if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
     if (s_measure_sleep) {
-        append(buf, size, &used, "sleep_s=%u sleep_cyc=%u short=%u/%ums ",
+        append(buf, size, &used, "sleep_s=%u sleep_cyc=%u short=%u/%ums panel_s=%u wake=%u/%u/%u bins=%u/%u/%u/%u/%u ",
                static_cast<unsigned>(s_light_sleep_s.load()),
                static_cast<unsigned>(s_light_sleep_cycles.load()),
                static_cast<unsigned>(s_light_sleep_short.load()),
-               static_cast<unsigned>(s_light_sleep_short_ms.load()));
+               static_cast<unsigned>(s_light_sleep_short_ms.load()),
+               static_cast<unsigned>(panel_power_seconds()),
+               static_cast<unsigned>(s_sleep_wake_timer.load()),
+               static_cast<unsigned>(s_sleep_wake_gpio.load()),
+               static_cast<unsigned>(s_sleep_wake_other.load()),
+               static_cast<unsigned>(s_sleep_bins[0].load()),
+               static_cast<unsigned>(s_sleep_bins[1].load()),
+               static_cast<unsigned>(s_sleep_bins[2].load()),
+               static_cast<unsigned>(s_sleep_bins[3].load()),
+               static_cast<unsigned>(s_sleep_bins[4].load()));
     }
 #endif
 #if CONFIG_PM_ESP_SLEEP_POWER_DOWN_CPU

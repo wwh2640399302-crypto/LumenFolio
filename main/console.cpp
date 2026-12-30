@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "app.h"
+#include "esp_timer.h"
 
 namespace {
 
@@ -19,6 +20,7 @@ constexpr const char *kHelp =
     "  s / sleep     立即进入深度睡眠\n"
     "  awake / hold  本次开机不再自动睡眠\n"
     "  status        运行状态与睡眠诊断\n"
+    "  timers        输出活跃 esp_timer 到串口\n"
     "  help / ?      本帮助\n";
 
 /** @brief 不区分大小写地比较整串。 */
@@ -97,6 +99,9 @@ void console_execute(const char *line, char *buf, size_t size)
         reply(buf, size, kHelp);
     } else if (same(cmd, "status")) {
         app_describe(buf, size);
+    } else if (same(cmd, "timers")) {
+        esp_timer_dump(stdout);
+        reply(buf, size, "timers dumped to serial\n");
 #ifdef LUMEN_BLE_POWER_TEST
     } else if (same(cmd, "powerstats")) {
         ble_power_live_report(buf, size);
