@@ -17,6 +17,9 @@
 #include "esp_netif_sntp.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "lwip/dns.h"
+#include "lwip/tcpip.h"
+#include "lwip/timeouts.h"
 #include "led_fsm.h"
 #include "nvs.h"
 #include "nvs_util.h"
@@ -34,8 +37,35 @@ constexpr char kSsidKey[] = "ssid";
 constexpr char kPasswordKey[] = "password";
 
 std::atomic<bool> started{false};
+std::atomic<bool> s_lwip_cyclic_active{true};
 std::atomic<uint32_t> last_use;
 std::atomic<bool> weather_owned;
+
+void set_lwip_cyclic_timers_cb(void *ctx)
+{
+    const bool enable = *static_cast<const bool *>(ctx);
+    sys_timeouts_deinit();
+    if (enable) {
+        sys_timeouts_init();
+    } else {
+#if LWIP_DNS
+        // ESP-IDF 的 DNS_STATE_DONE 缓存会让 dns_timeout_cb 在 Wi-Fi 关闭期间继续每秒唤醒 tcpip。
+        dns_clear_cache();
+        dns_tmr();
+#endif
+    }
+}
+
+void set_lwip_cyclic_timers(bool enable)
+{
+    if (s_lwip_cyclic_active.load() == enable) return;
+    const err_t err = tcpip_callback_wait(&set_lwip_cyclic_timers_cb, &enable);
+    if (err == ERR_OK) {
+        s_lwip_cyclic_active.store(enable);
+    } else {
+        ESP_LOGW(kTag, "切换 lwIP 周期定时器失败（enable=%d err=%d）", enable ? 1 : 0, static_cast<int>(err));
+    }
+}
 
 uint32_t now_ms()
 {
@@ -359,7 +389,13 @@ esp_err_t board_wifi_start_sta(bool for_weather)
     wifi_config_t sta = {};
     make_sta_config(&sta, ssid, password);
     ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &sta), kTag, "设置 STA 配置");
-    ESP_RETURN_ON_ERROR(esp_wifi_start(), kTag, "启动 STA");
+    set_lwip_cyclic_timers(true);
+    const esp_err_t start_err = esp_wifi_start();
+    if (start_err != ESP_OK) {
+        set_lwip_cyclic_timers(false);
+        ESP_LOGE(kTag, "启动 STA 失败：%s", esp_err_to_name(start_err));
+        return start_err;
+    }
     // OTA 传输不需要省电，关掉 modem sleep，射频保持唤醒。
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_set_ps(WIFI_PS_NONE));
 
@@ -458,8 +494,16 @@ static void stop_sta_locked()
     (void)esp_wifi_disconnect();
     (void)esp_wifi_stop();
     started.store(false);
+    set_lwip_cyclic_timers(false);
     std::lock_guard state_lock(state_mutex);
     current_ip[0] = 0;
+}
+
+void board_wifi_suspend_lwip_timers()
+{
+    std::lock_guard lock(operation_mutex);
+    if (started.load()) return;
+    set_lwip_cyclic_timers(false);
 }
 
 esp_err_t board_wifi_forget()

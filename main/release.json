@@ -1,11 +1,11 @@
 {
-  "name": "0.6.2-dev",
-  "version": "0.6.2",
-  "build": 6013,
+  "name": "0.6.8-release",
+  "version": "0.6.8",
+  "build": 6019,
   "hardware": "Board1",
   "notes": [
-    "增加浅睡唤醒源分类、睡时分布桶、面板通电计时与 timers 串口诊断",
-    "开启 PM_SLP_IRAM_OPT/PM_RTOS_IDLE_OPT，BLE TX 调至 +3 dBm 并关闭控制器扫描",
-    "电池待机守护与 SD 热插拔兜底放宽至 30 秒，温湿度待机采样对齐 300 秒"
+    "Wi-Fi 关闭期间挂起 lwIP 周期定时器并清理 DNS 缓存以停止 dns_tmr 每秒唤醒",
+    "关闭 IPv6，缩短 TCP MSL/FIN_WAIT 消除回环 HTTP 关闭后的 250 ms tcp_tmr 拖尾",
+    "RTC 慢时钟改用 RC_FAST_D256，消除 BLE 控制器对 RC_SLOW 施加的 7%（70 ms/s）提前唤醒"
   ]
 }

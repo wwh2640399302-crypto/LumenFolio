@@ -3007,6 +3007,7 @@ extern "C" void app_main(void)
 
     // HTTP 服务绑定所有接口，先启动回环和路由，BLE 不依赖 Wi-Fi 拿到 IP。
     ESP_ERROR_CHECK(esp_netif_init());
+    board_wifi_suspend_lwip_timers();
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     otaServiceSetMaintenanceCheck(storage_write_locked_for_ota);
     otaServiceSetAuthorize(app_authorize_request);

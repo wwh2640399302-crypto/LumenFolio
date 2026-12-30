@@ -60,6 +60,8 @@ void board_wifi_get_status(lumenfolio::board_wifi::status_t *out);
 
 /** @brief 深睡前停用 Wi-Fi 射频与重连逻辑，安全可重入。 */
 void board_wifi_stop(bool idle_only = false);
+/** @brief 启动阶段挂起 lwIP 周期定时器，仅在 Wi-Fi 运行期间恢复以降低待机唤醒。 */
+void board_wifi_suspend_lwip_timers();
 /** @brief 仅回收本次天气独占启动的 STA，其他会话接管后保留空闲期。 */
 void board_wifi_release_weather();
 /** @brief 高速通道使用时刷新空闲截止时间并接管天气网络。 */
