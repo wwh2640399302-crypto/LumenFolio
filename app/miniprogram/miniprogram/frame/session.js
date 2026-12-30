@@ -19,6 +19,10 @@ function widgetHeaders(guard) {
   return guard ? { "X-Lumen-Widget-Target": guard } : {}
 }
 
+function frameTargetHeaders(guard) {
+  return guard ? { "X-Lumen-Frame-Target": guard } : {}
+}
+
 function json(body) {
   const text = decodeText(body)
   return text ? JSON.parse(text) : {}
@@ -595,10 +599,10 @@ class FrameSession {
     if (diskBusy(this.lastStatus)) throw new Error("请先在电脑上安全弹出相框磁盘")
   }
 
-  async playlist(rule) {
+  async playlist(rule, guard = "") {
     if (rule) this.requireStorage()
     const options = rule ? {
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...frameTargetHeaders(guard) },
       body: textBytes(JSON.stringify(rule)),
     } : {}
     const response = await this.requestWithOutcome(rule ? "POST" : "GET", "/playlist", options)
@@ -796,9 +800,12 @@ class FrameSession {
     }
   }
 
-  async remove(source, id) {
+  async remove(source, id, guard = "") {
     this.requireStorage()
-    const response = await this.requestWithOutcome("DELETE", "/frame", { query: { source, id } })
+    const response = await this.requestWithOutcome("DELETE", "/frame", {
+      query: { source, id },
+      headers: frameTargetHeaders(guard),
+    })
     if (response.status === 405) throw new Error("相框固件暂不支持删除图片，请更新固件")
     if (response.status !== 204) throw fail(response.status, response.body, "没有删除这张图片")
     // 删掉一张图后，列表与容量都变了。
@@ -806,7 +813,7 @@ class FrameSession {
   }
 
   /** 重命名 SD 根目录画面，服务端迁移顺序与单张规则，客户端只更新当前列表。 */
-  async renameFrame(source, id, name) {
+  async renameFrame(source, id, name, guard = "") {
     this.requireStorage()
     if (source !== "sd") throw new Error("当前画面不支持重命名")
     if (isProtectedFrameName(id)) throw new Error("天气和小组件不能重命名")
@@ -817,7 +824,7 @@ class FrameSession {
     if (!oldName) throw new Error("原画面名称无效")
     const response = await this.requestWithOutcome("POST", "/frames/rename", {
       query: { source },
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...frameTargetHeaders(guard) },
       body: textBytes(JSON.stringify({ id: oldName, name: nextName })),
     })
     if (response.status === 404) throw new Error("请升级相框固件以支持重命名")

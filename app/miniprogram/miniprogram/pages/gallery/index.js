@@ -12,7 +12,9 @@ const { userMessage } = require("../../frame/errors")
 const { readGallery, saveGallery, sessionScope, thumbCacheKey } = require("../../frame/gallery-cache")
 const { subscribeSession, subscribeConnector, unsubscribePage } = require("../../frame/page-session")
 const { fetchThumbnailWithRetry } = require("../../frame/thumb-loader")
-const { storageSnapshot, sameStorage, sameVolume, isFreshStorage } = require("../../frame/widget-target")
+const {
+  storageSnapshot, sameStorage, sameVolume, isFreshStorage, frameVolumeGuard, frameTargetGuard,
+} = require("../../frame/widget-target")
 const memoFont = require("../../frame/memo-font")
 
 function realRule(picture) {
@@ -121,21 +123,30 @@ Page({
     if (this.data.diskBusy || status.mounted === false) {
       this.loadedStorage = null
       this.loadedSession = null
+      this.orderRequest = (this.orderRequest || 0) + 1
       this.cancelPrefetch()
       this.cancelThumb()
       this.resetDragState()
-      this.setData({ snapshot: true, renameOpen: false, sd: "", sdMounted: false })
+      this.setData({
+        snapshot: true, renameOpen: false, sd: "", sdMounted: false,
+        orderBusy: false, dragPressedIndex: -1, draggingIndex: -1,
+      })
       return
     }
     if (volumeChanged) {
       this.loadedStorage = null
       this.loadedSession = null
       this.picturesVolume = null
+      this.orderRequest = (this.orderRequest || 0) + 1
       this.cancelPrefetch()
       this.cancelThumb()
+      this.resetDragState()
       this.holdPreview("")
       this.previewRequest += 1
-      this.setData({ snapshot: true, pictures: [], selected: "", preview: "", sd: "", next: "", renameOpen: false })
+      this.setData({
+        snapshot: true, pictures: [], selected: "", preview: "", sd: "", next: "",
+        renameOpen: false, orderBusy: false, dragPressedIndex: -1, draggingIndex: -1,
+      })
     }
     if (!wasLocked && !changed) return
     if (session !== this.cachedSession || this.pageHidden) return
@@ -200,6 +211,7 @@ Page({
       this.unmounted = session?.lastStatus?.mounted === false
       this.version = session?.lastStatus?.gallery_version
       this.renameRequest = null
+      this.orderRequest = (this.orderRequest || 0) + 1
       this.cachedSession = session
     }
     const status = session?.lastStatus
@@ -757,20 +769,25 @@ Page({
       this.setData({ orderBusy: false })
       return
     }
+    const orderRequest = (this.orderRequest = (this.orderRequest || 0) + 1)
+    const volume = this.picturesVolume || this.loadedStorage
+    const guard = frameVolumeGuard(volume)
     try {
-      await session.playlist({ order: next.map((item) => item.id) })
-      if (session !== workspace.current()) return
+      await session.playlist({ order: next.map((item) => item.id) }, guard)
+      if (session !== workspace.current() || this.orderRequest !== orderRequest) return
       this.loadedStorage = null
       saveGallery(session, this.data)
       wx.showToast({ title: "播放顺序已更新", icon: "none" })
     } catch (error) {
-      if (session !== workspace.current()) return
+      if (session !== workspace.current() || this.orderRequest !== orderRequest) return
       this.setData({
         pictures: previous,
         error: userMessage(error, "保存播放顺序失败，请检查相框连接后重试。"),
       })
     } finally {
-      if (session === workspace.current()) this.setData({ orderBusy: false })
+      if (session === workspace.current() && this.orderRequest === orderRequest) {
+        this.setData({ orderBusy: false })
+      }
     }
   },
 
@@ -1155,8 +1172,9 @@ Page({
     const request = ++this.previewRequest
     this.renameRequest = request
     this.setData({ busy: true, orderBusy: true, error: "", renameBusy: true })
+    const guard = frameTargetGuard(this.picturesVolume || this.loadedStorage, picture)
     try {
-      const result = await session.renameFrame(this.data.source, picture.id, name)
+      const result = await session.renameFrame(this.data.source, picture.id, name, guard)
       if (this.previewRequest !== request || session !== workspace.current()) return
       this.clearPictureCache(picture.id)
       this.hydrateThumbCache()
@@ -1229,7 +1247,7 @@ Page({
       const { id, enabled, minutes } = rule
       const update = { id, enabled, minutes }
       if (rule.canSchedule) update.daily_minute = rule.daily_minute
-      await session.playlist(update)
+      await session.playlist(update, frameVolumeGuard(this.picturesVolume || this.loadedStorage))
       if (session !== workspace.current()) return
       const pictures = grouped(this.data.pictures.map(item => item.id === id ? present({ ...item, ...update }, "sd") : item))
       const selected = pictures.find((item) => item.id === this.data.selected)
@@ -1277,24 +1295,34 @@ Page({
     const picture = this.data.pictures.find((item) => item.id === this.data.selected)
     if (!session || !picture || !picture.removable || this.data.snapshot || this.data.busy ||
         this.data.orderBusy || this.data.diskBusy || this.data.liveBusy) return
+    const volume = this.picturesVolume || this.loadedStorage
+    const guard = frameTargetGuard(volume, picture)
     wx.showModal({
       title: "删除图片",
       content: `删除 SD 卡中的「${picture.name}」？`,
       confirmText: "确认删除",
-      success: (result) => { if (result.confirm && session && session === workspace.current() &&
-          this.data.selected === picture.id && this.data.pictures.includes(picture)) this.confirmRemove() },
+      success: (result) => {
+        if (result.confirm && session && session === workspace.current() &&
+            this.data.selected === picture.id && this.data.pictures.includes(picture)) {
+          this.confirmRemove({ id: picture.id, guard, volume })
+        }
+      },
     })
   },
 
-  async confirmRemove() {
+  async confirmRemove(target = null) {
     const session = workspace.current()
+    const removedId = target?.id || this.data.selected
     if (!session || this.data.snapshot || this.data.busy || this.data.orderBusy ||
-        this.data.diskBusy || this.data.liveBusy || !this.data.selected) return
+        this.data.diskBusy || this.data.liveBusy || !removedId) return
+    const activeVolume = this.picturesVolume || this.loadedStorage
+    if (target?.volume && activeVolume && !sameVolume(target.volume, session)) return
+    const picture = this.data.pictures.find((item) => item.id === removedId)
+    const guard = target?.guard || frameTargetGuard(activeVolume, picture)
     this.previewRequest = (this.previewRequest || 0) + 1
     this.setData({ busy: true, error: "" })
     try {
-      const removedId = this.data.selected
-      await session.remove(this.data.source, removedId)
+      await session.remove(this.data.source, removedId, guard)
       if (session !== workspace.current()) return
       if (this.thumbCache && session) {
         const prefix = `${sessionScope(session)}::${removedId}::`

@@ -60,4 +60,22 @@ async function checkWidgetTarget(session, snapshot, id, revision, editing) {
     revision || (editing ? "existing" : "new")].join("/")
 }
 
-module.exports = { storageSnapshot, sameStorage, sameVolume, isFreshStorage, checkWidgetTarget }
+/** 生成图库卷级校验头（卡号/USB 修改代次/挂载代次），用于排序和规则写入保护。 */
+function frameVolumeGuard(snapshot) {
+  if (!snapshot) return ""
+  const { card, usb, generation } = snapshot
+  if (card == null || usb == null || generation == null) return ""
+  return [card, usb, generation].join("/")
+}
+
+/** 生成单张照片校验头（卡号/USB 修改代次/挂载代次/文件修订号），防跨卡误删或误改。 */
+function frameTargetGuard(snapshot, picture) {
+  const volume = frameVolumeGuard(snapshot)
+  if (!volume || !picture?.revision) return ""
+  return `${volume}/${picture.revision}`
+}
+
+module.exports = {
+  storageSnapshot, sameStorage, sameVolume, isFreshStorage, checkWidgetTarget,
+  frameVolumeGuard, frameTargetGuard,
+}
