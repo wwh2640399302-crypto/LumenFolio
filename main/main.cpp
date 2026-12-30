@@ -208,6 +208,9 @@ RTC_DATA_ATTR power::DischargeFilter s_discharge;
 RTC_DATA_ATTR power::BatteryHistory s_battery_history;
 RTC_DATA_ATTR power::ChargeEventLog s_charge_events;
 std::atomic<uint8_t> s_last_raw_pins{0xFF};
+// 通知位可以合并中断，边沿序号独立保留连续满电计时是否被打断。
+std::atomic<uint32_t> s_charge_edges{0};
+std::atomic<bool> s_full_pending{false};
 std::mutex s_history_mutex;
 
 const char *charge_state_code(uint8_t state)
@@ -464,6 +467,7 @@ extern const uint8_t s_factory_reset_frame_end[] asm("_binary_factory_reset_fram
 
 void IRAM_ATTR charge_edge_isr(void *context)
 {
+    s_charge_edges.fetch_add(1, std::memory_order_relaxed);
     BaseType_t woken = pdFALSE;
     xTaskNotifyFromISR(static_cast<TaskHandle_t>(context), kPowerNotifyEdge, eSetBits, &woken);
     if (woken == pdTRUE) {
@@ -567,8 +571,6 @@ int s_pre_charge_mv = 0;
 int64_t s_pre_charge_us = 0;
 int s_last_charging_mv = 0;
 power::ChargeEstimate s_charge_estimate;
-// 旧版 charge_hint 直接保存充电电压推算的百分比，不能作为新版充电起点。
-constexpr int kChargeHintV2 = 1 << 24;
 power::FullConfirmation s_full_confirmation;
 
 // 由 s_sensor_mutex 串行保护。只复用最近一次空载样本，充电边沿始终重新采集。
@@ -632,7 +634,7 @@ void run_power_effects(const power_effects &fx)
     if (fx.wake_guard) app_wake_guard();
 }
 
-/** @brief 双向去抖确认 TP4056 充满/复充，仅在真实 01 充电态学习压差，并留存原始双脚边沿。 */
+/** @brief 串行确认首次满电，仅在连续正常充电期间累计电量，断开后重新建立基准。 */
 void apply_charge_compensation(board_power_sample_t &sample, bool quiet, bool edge, power_effects &fx)
 {
     const int64_t now_us = esp_timer_get_time();
@@ -641,10 +643,13 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet, bool ed
     if (pins == power::kPinsBothLow && prev_pins != power::kPinsBothLow) {
         ESP_LOGW(kTag, "TP4056 双脚同低(00)，电压 %d mV，按有外供但非充满处理", sample.millivolts);
     }
-    const bool was_pending = s_full_confirmation.pending();
-    const bool full_confirmed = s_full_confirmation.update(pins, now_us, sample.millivolts);
+    const uint32_t edges = s_charge_edges.load(std::memory_order_relaxed);
+    const bool full_confirmed = s_full_confirmation.update(pins, now_us, sample.millivolts, edges);
     const bool pending = s_full_confirmation.pending();
-    if (!was_pending && pending) fx.reschedule_power = true;
+    if (s_full_pending.exchange(pending) != pending) {
+        fx.wake_guard = true;
+        if (pending) fx.reschedule_power = true;
+    }
 
     if (full_confirmed) {
         sample.charge = BOARD_CHARGE_FULL;
@@ -657,8 +662,8 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet, bool ed
     }
     if (pins == power::kPinsIdle) {
         sample.charge = BOARD_CHARGE_IDLE;
-        if (quiet && s_last_charge == BOARD_CHARGE_CHARGING && s_last_charging_mv > 0 &&
-            sample.millivolts < kCcLearnCeilingMv && s_last_charging_mv > sample.millivolts + 40) {
+        if (quiet && prev_pins == power::kPinsCharging && s_last_charging_mv < kCcLearnCeilingMv &&
+            s_last_charging_mv > sample.millivolts + 40) {
             const int delta = std::clamp(s_last_charging_mv - sample.millivolts, kMinChargeDropMv, kMaxChargeDropMv);
             s_charge_drop_mv = (s_charge_drop_mv * 2 + delta) / 3;
             fx.write_chg_drop = true;
@@ -667,10 +672,8 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet, bool ed
         }
         s_charge_estimate = {};
         s_last_charging_mv = 0;
-        if (quiet) {
-            s_pre_charge_mv = sample.millivolts;
-            s_pre_charge_us = now_us;
-        }
+        s_pre_charge_mv = quiet ? sample.millivolts : 0;
+        s_pre_charge_us = now_us;
         record_charge_event(sample, pending, edge);
         return;
     }
@@ -680,9 +683,10 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet, bool ed
     if (s_last_charge == BOARD_CHARGE_IDLE) {
         // 使用用户上次看到的可信放电值。插电同时启动 Wi-Fi 时也能取到这个基准。
         const auto &history = s_battery_history;
-        const int initial = history.count && !history.latest.plugged ? history.latest.percent : -1;
+        const int initial = history.count && !history.latest.plugged && history.latest.has_percent()
+            ? history.latest.percent : -1;
         s_charge_estimate.start(initial, now_us);
-        if (quiet && genuine_charging && s_pre_charge_mv > 0 && s_pre_charge_mv < kCcLearnCeilingMv &&
+        if (quiet && genuine_charging && s_pre_charge_mv > 0 && sample.millivolts < kCcLearnCeilingMv &&
             now_us - s_pre_charge_us < 10LL * 60 * 1000000 &&
             sample.millivolts > s_pre_charge_mv + 40) {
             const int delta = std::clamp(sample.millivolts - s_pre_charge_mv, kMinChargeDropMv, kMaxChargeDropMv);
@@ -700,10 +704,10 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet, bool ed
         effective_drop = (s_charge_drop_mv * remain + span / 2) / span;
     }
     const int comp_mv = std::max(0, sample.millivolts - effective_drop);
-    const int estimate = s_charge_estimate.update(board_power_percent(comp_mv), now_us);
+    const int estimate = s_charge_estimate.observe(prev_pins, pins, board_power_percent(comp_mv), now_us);
     sample.percent_unknown = estimate < 0;
     sample.percent = static_cast<uint8_t>(std::max(0, estimate));
-    if (quiet && genuine_charging) s_last_charging_mv = sample.millivolts;
+    s_last_charging_mv = quiet && genuine_charging ? sample.millivolts : 0;
     record_charge_event(sample, pending, edge);
 }
 
@@ -723,10 +727,11 @@ void publish_power(const board_power_sample_t &sample, bool valid, power_effects
                        (std::abs(int(sample.percent) - s_last_percent) >= 5 ||
                         (sample.percent == 99 && s_last_percent < 99) ||
                         (sample.charge == BOARD_CHARGE_FULL && s_last_charge != BOARD_CHARGE_FULL));
-    if (plugged && (moved || just_plugged || charge_changed)) {
+    // 恢复已确认满电时沿用首次确认的电压，避免多次软复位逐次放宽 65 mV 窗口。
+    if (plugged && (moved || just_plugged || charge_changed) &&
+        !(s_last_charge == BOARD_CHARGE_UNKNOWN && sample.charge == BOARD_CHARGE_FULL)) {
         fx.write_charge_hint = true;
-        fx.charge_hint = sample.percent_unknown ? 0 :
-                         kChargeHintV2 | (sample.millivolts << 8) | sample.percent;
+        fx.charge_hint = sample.percent_unknown ? 0 : power::charge_hint(sample.millivolts, sample.percent);
     } else if (!plugged && s_last_charge != BOARD_CHARGE_IDLE) {
         fx.write_charge_hint = true;
         fx.charge_hint = 0;
@@ -739,7 +744,7 @@ void publish_power(const board_power_sample_t &sample, bool valid, power_effects
         }
         s_last_percent = sample.percent;
     } else if (charge_changed && !sample.percent_unknown) {
-        // 充满切回充电（100% -> 99%）不重播灯语，但同步基准避免后续 99%->100% 误判。
+        // 拔线时同步放电显示的基准。
         s_last_percent = sample.percent;
     }
     led_state_set(LED_STATE_CHARGING, plugged && !is_full);
@@ -772,7 +777,7 @@ void publish_power(const board_power_sample_t &sample, bool valid, power_effects
         fx.wake_display = true;
     }
     s_last_charge = sample.charge;
-    fx.wake_guard = changed || level_changed || level == power::Level::shutdown;
+    fx.wake_guard |= changed || level_changed || level == power::Level::shutdown;
 
     if (sample.percent_unknown) {
         ESP_LOGI(kTag, "电池 %d mV，等待可信电量基准，%s", sample.millivolts, charge_name(sample.charge));
@@ -801,12 +806,15 @@ esp_err_t sample_power_sync(bool force = false, bool edge = false)
         board_power_sample_t sample = {};
         if (s_sampling_lock) esp_pm_lock_acquire(s_sampling_lock);
         const bool quiet = quiet_for_power() && !board_wifi_active();
+        const uint32_t edges = s_charge_edges.load(std::memory_order_relaxed);
         const esp_err_t result = read_power(sample);
         if (s_sampling_lock) esp_pm_lock_release(s_sampling_lock);
         if (result != ESP_OK) {
             ESP_LOGW(kTag, "电池采样失败");
             return result;
         }
+        // ADC 建立期间电平切换时，交给已排队的边沿通知复测，避免把两种状态拼成一个样本。
+        if (edges != s_charge_edges.load(std::memory_order_relaxed)) return ESP_ERR_INVALID_STATE;
         const bool valid = quiet && quiet_for_power() && !board_wifi_active();
         s_quiet_sample_us = valid ? esp_timer_get_time() : 0;
         if (!valid && sample.charge == BOARD_CHARGE_IDLE) {
@@ -824,21 +832,29 @@ esp_err_t sample_power_sync(bool force = false, bool edge = false)
     return ESP_OK;
 }
 
+/** @brief 充电脚边沿按序号消抖。采样节流可由新通知打断，稳定拔线优先于复充节流。 */
 void power_task(void *)
 {
     install_charge_edge_watch(xTaskGetCurrentTaskHandle());
     esp_err_t result = ESP_OK;
-    int64_t last_edge_us = 0;
-    if (s_last_charge == BOARD_CHARGE_UNKNOWN ||
+    int64_t next_adc_us = 0;
+    bool deferred = false;
+    // 开机首样本早于 GPIO 中断安装，不能把无人观测的启动耗时算作连续 10。
+    s_charge_edges.fetch_add(1, std::memory_order_relaxed);
+    if (s_last_raw_pins.load(std::memory_order_relaxed) == 0xff || s_full_pending ||
         board_power_charge_pins() != s_last_raw_pins.load(std::memory_order_relaxed)) {
         result = sample_power_sync(true);
     }
     for (;;) {
         const uint32_t confirm_ms = full_recheck_ms();
-        const uint32_t wait_ms = (s_recheck_power.load() && !s_plugged)
+        uint32_t wait_ms = (s_recheck_power.load() && !s_plugged)
             ? power::kLowConfirmDelayMs
             : (confirm_ms ? std::min<uint32_t>(confirm_ms, 30000U)
                           : ((s_plugged || result != ESP_OK || board_wifi_active()) ? 30000 : playlist_power_wait_ms()));
+        if (deferred) {
+            const int64_t remaining_us = std::max<int64_t>(0, next_adc_us - esp_timer_get_time());
+            wait_ms = std::min(wait_ms, static_cast<uint32_t>((remaining_us + 999) / 1000));
+        }
         uint32_t bits = 0;
         // 向上取整，避免在 RTC 截止时间前不足一个 tick 时反复零等待。
         const TickType_t ticks = pdMS_TO_TICKS(wait_ms + portTICK_PERIOD_MS - 1);
@@ -847,20 +863,26 @@ void power_task(void *)
         if (notified && !(bits & (kPowerNotifyEdge | kPowerNotifyNow))) continue;
         const bool edge = (bits & kPowerNotifyEdge) != 0;
         if (edge) {
+            const auto sequence = s_charge_edges.load(std::memory_order_relaxed);
             vTaskDelay(pdMS_TO_TICKS(60));
-            const int64_t now_us = esp_timer_get_time();
-            // 插拔（IDLE <-> 充电/充满）立即响应；TP4056 在充满附近高频抖动时限流 1.5 s，防 ADC/NVS 风暴。
-            const bool oscillating_plugged = s_plugged.load() &&
-                board_power_charge() != BOARD_CHARGE_IDLE &&
-                last_edge_us != 0 && (now_us - last_edge_us) < 1500000;
-            if (oscillating_plugged) {
-                const uint32_t remain_ms = static_cast<uint32_t>((1500000 - (now_us - last_edge_us)) / 1000);
-                vTaskDelay(pdMS_TO_TICKS(remain_ms));
+            if (sequence != s_charge_edges.load(std::memory_order_relaxed)) continue;
+            const uint8_t pins = board_power_charge_pins();
+            const auto previous = s_last_raw_pins.load(std::memory_order_relaxed);
+            // 首次判满前稳定的状态变化必须逐个采样。复充抖动或重复通知只延后 ADC，
+            // 等待期间仍接收中断，拔线和显式采样可随时抢占。
+            if (s_plugged && pins != power::kPinsIdle && !(bits & kPowerNotifyNow) &&
+                esp_timer_get_time() < next_adc_us) {
+                std::lock_guard lock(s_sensor_mutex);
+                if (s_full_confirmation.confirmed || pins == previous) {
+                    deferred = true;
+                    continue;
+                }
             }
-            (void)xTaskNotifyWait(0, kPowerNotifyAll, &bits, 0);
-            last_edge_us = esp_timer_get_time();
         }
-        result = sample_power_sync(edge, edge);
+        const bool edge_sample = edge || deferred;
+        deferred = false;
+        result = sample_power_sync(edge_sample, edge_sample);
+        if (edge_sample) next_adc_us = esp_timer_get_time() + 1500000;
     }
 }
 
@@ -1264,8 +1286,11 @@ void power_guard_task(void *)
                           (s_cmds && uxQueueMessagesWaiting(s_cmds) > 0) ||
                           board_keys_has_pending();
         // 浅睡中可能错过充电边沿，守护任务醒来时用实际电平兜底。
-        const bool charging = board_power_charge() != BOARD_CHARGE_IDLE;
-        if (charging != s_plugged && s_power_task) xTaskNotify(s_power_task, kPowerNotifyEdge, eSetBits);
+        const uint8_t pins = board_power_charge_pins();
+        const bool charging = pins != power::kPinsIdle;
+        if (s_power_task && pins != s_last_raw_pins.load(std::memory_order_relaxed)) {
+            xTaskNotify(s_power_task, kPowerNotifyEdge, eSetBits);
+        }
         const bool usb_serial = usb_serial_jtag_is_connected();
         const bool usb_disk = usb_disk_active();
         const bool powered = charging || usb_serial || usb_disk;
@@ -1305,10 +1330,11 @@ void power_guard_task(void *)
         const bool connected = !powered && !busy && board_ble_connected();
 #if CONFIG_PM_ENABLE && CONFIG_BT_CTRL_MODEM_SLEEP
         // 无 USB 串口/磁盘会话且无线与显示空闲时，充电态也允许自动浅睡以降低系统负载。
+        // 首次满电待复核的两秒内保持 GPIO 中断可见，避免浅睡恢复清掉真正的回落沿。
         const bool charge_sleep = charging && !usb_serial && !usb_disk;
         // 波形期只释放满频锁，另持禁浅睡锁，避免自动浅睡改变面板控制脚。
-        const bool can_slow = awake && !usb_serial && !usb_disk && !s_sleep_hold && !board_wifi_active() &&
-                              !board_ble_needs_full_speed() && !ota_busy &&
+        const bool can_slow = awake && !s_full_pending && !usb_serial && !usb_disk && !s_sleep_hold &&
+                              !board_wifi_active() && !board_ble_needs_full_speed() && !ota_busy &&
                               s_frame_transfer_count.load() == 0;
         const bool standby = can_slow && !busy && !board_keys_interacting() &&
                              (charge_sleep || power::allow_idle_sleep(standby_mode, keep_ble, connected));
@@ -2832,14 +2858,11 @@ extern "C" void app_main(void)
             if (was_shutdown_latched || low_power_screen(s_screen)) {
                 baseline = s_battery_history.has_shutdown ? s_battery_history.last_shutdown.percent : 5;
             } else if (reason == ESP_RST_DEEPSLEEP && s_battery_history.count &&
-                       !s_battery_history.latest.plugged) {
+                       !s_battery_history.latest.plugged && s_battery_history.latest.has_percent()) {
                 baseline = s_battery_history.latest.percent;
             } else if (reason == ESP_RST_USB || reason == ESP_RST_SW) {
-                const int hint = power_nvs_read("charge_hint", 0);
-                const int mv = (hint >> 8) & 0xffff;
-                if ((hint >> 24) == 1 && (hint & 255) <= 100 && std::abs(initial.millivolts - mv) <= 65) {
-                    baseline = hint & 255;
-                }
+                baseline = power::restore_charge_hint(power_nvs_read("charge_hint", 0), initial.millivolts);
+                s_full_confirmation.confirmed = baseline == 100;
             }
             s_charge_estimate.start(baseline, esp_timer_get_time());
         }

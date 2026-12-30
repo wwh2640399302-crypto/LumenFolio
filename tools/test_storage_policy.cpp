@@ -47,6 +47,56 @@ void test_key_hold()
     check(hold.elapsed(1000, true, hold.pressed_at, 50) == 2000, "tick wrap preserves elapsed time");
 }
 
+void test_charge_edges()
+{
+    using namespace lumenfolio::power;
+    FullConfirmation full;
+    check(!full.update(kPinsFull, 180000, 3790, 1) &&
+          !full.update(kPinsFull, 2250000, 3790, 3) &&
+          !full.update(kPinsFull, 30000000, kFullMinMv - 1, 3) && !full.pending(),
+          "low voltage cannot confirm full even after the original two second timeout");
+
+    full = {};
+    check(!full.update(kPinsFull, 180000, 4190, 1) &&
+          !full.update(kPinsFull, 1680000, 4190, 3) &&
+          !full.update(kPinsFull, 2250000, 4190, 3) && full.pulse_count == 1,
+          "coalesced falling and rising IRQs break continuity without inventing a new pulse");
+    check(!full.update(kPinsCharging, 2600000, 4190, 4) && !full.pending(),
+          "interrupted full clears timer");
+    check(!full.update(kPinsFull, 3000000, 4150, 5) &&
+          !full.update(kPinsFull, 5000000, 4149, 5) &&
+          !full.update(kPinsFull, 6000000, 4150, 5) &&
+          full.update(kPinsFull, 8000000, 4150, 5), "both ends require threshold voltage");
+    check(full.update(kPinsBothLow, 9000000, 3750, 6) &&
+          full.update(kPinsCharging, 700000000, 4080, 7) &&
+          !full.update(kPinsIdle, 701000000, 3990, 8),
+          "only unplug clears confirmed full even during prolonged recharge");
+    check(!full.update(kPinsFull, 0, 4180) && !full.update(kPinsCharging, 200000, 4180) &&
+          !full.update(kPinsFull, 45000000, 4180) && !full.update(kPinsCharging, 45200000, 4180) &&
+          !full.update(kPinsFull, 65000000, 4180) && !full.update(kPinsCharging, 65200000, 4180) &&
+          full.update(kPinsFull, 75000000, 4180),
+          "45s 65s 75s remain within sliding minute after first pulse expires");
+
+    ChargeEstimate estimate;
+    estimate.start(40, 0);
+    check(estimate.observe(kPinsCharging, kPinsBothLow, 99, 100000) == 40 &&
+          estimate.observe(kPinsBothLow, kPinsBothLow, 99, 180000000) == 40 &&
+          estimate.observe(kPinsBothLow, kPinsCharging, 99, 200000000) == 40 &&
+          estimate.observe(kPinsCharging, kPinsFull, 99, 300000000) == 40 &&
+          estimate.observe(kPinsFull, kPinsCharging, 99, 400000000) == 40 &&
+          estimate.observe(kPinsCharging, kPinsCharging, 99, 400010000) == 40,
+          "both-low and unconfirmed intervals cannot accrue or backfill charge");
+    estimate.start(kUnknownPercent, 0);
+    check(estimate.observe(kPinsCharging, kPinsCharging, 99, 300000000) == -1,
+          "an unknown discharge origin does not become 99 percent");
+    check(restore_charge_hint(charge_hint(4190, 100), 4125) == 100 &&
+          restore_charge_hint(charge_hint(4190, 100), 4124) == -1 &&
+          restore_charge_hint(charge_hint(3790, 100), 3790) == -1 &&
+          restore_charge_hint(kChargeHint | (4190 << 8) | 100, 4190) == -1 &&
+          restore_charge_hint(charge_hint(4000, 67), 4000) == 67,
+          "software restart accepts a verified full hint only within its voltage window");
+}
+
 void test_battery_history()
 {
     using namespace lumenfolio::power;
@@ -622,6 +672,7 @@ int main()
     };
     static_assert(check_low());
     test_key_hold();
+    test_charge_edges();
     test_battery_history();
     test_environment_filter();
     test_frame_names();

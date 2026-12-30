@@ -39,13 +39,18 @@ inline constexpr uint8_t kStateIdle = 3;
 inline constexpr int64_t kFullConfirmUs = 2000000;       // 满电确认：连续 2 秒报 10
 inline constexpr int64_t kFullPulseWindowUs = 60000000;  // 满电脉冲统计窗口：60 秒
 inline constexpr uint8_t kFullPulseCount = 3;            // 窗口内出现 3 次高压 10 脉冲即锁存满电
-inline constexpr int kFullPulseMinMv = 4150;             // 允许计入满电脉冲的最低端电压
+inline constexpr int kFullMinMv = 4150;                 // 首次确认的两条路径都要求高端电压
 
-/** @brief TP4056 充满确认与锁存器：连续 2 s 或 60 s 内 ≥3 次高压 10 脉冲即锁存，拔线（11）清除。 */
+/**
+ * @brief 只在高电压下接受连续 2 秒的 10，或最近 60 秒内 3 个独立的 10 脉冲。
+ * 边沿序号改变时中断连续计时。未经消抖的跳变不能增加脉冲次数。
+ * 确认后，复充与双低均维持满电，直到观测到拔线（11）。
+ */
 struct FullConfirmation {
     bool confirmed = false;
     int64_t full_first_us = -1;
-    int64_t pulse_first_us = -1;
+    int64_t pulse_us[kFullPulseCount] = {};
+    uint32_t last_edge = 0;
     uint8_t pulse_count = 0;
     uint8_t last_pins = kPinsIdle;
 
@@ -60,50 +65,58 @@ struct FullConfirmation {
         return static_cast<uint32_t>((kFullConfirmUs - elapsed + 999) / 1000) + 50;
     }
 
-    bool update(uint8_t pins, int64_t now_us, int mv = 0)
+    bool update(uint8_t pins, int64_t now_us, int mv, uint32_t edge = 0)
     {
         if (pins == kPinsIdle) {
-            confirmed = false;
-            full_first_us = -1;
-            pulse_first_us = -1;
-            pulse_count = 0;
-            last_pins = pins;
+            *this = {};
             return false;
         }
-        if (confirmed) {
-            last_pins = pins;
-            return true;
+        if (confirmed) return true;
+
+        if (edge != last_edge || now_us < full_first_us) full_first_us = -1;
+        last_edge = edge;
+        const bool rising = last_pins != kPinsFull;
+        last_pins = pins;
+        if (pins != kPinsFull || mv < kFullMinMv) {
+            full_first_us = -1;
+            return false;
         }
-        if (pins == kPinsFull) {
-            if (full_first_us < 0 || now_us < full_first_us) full_first_us = now_us;
-            // 仅在由非 10 跳到 10 且端电压足够高时计为一次有效截止脉冲，防单次毛刺误锁存。
-            if (last_pins != kPinsFull && mv >= kFullPulseMinMv) {
-                if (pulse_first_us < 0 || now_us < pulse_first_us ||
-                    now_us - pulse_first_us > kFullPulseWindowUs) {
-                    pulse_first_us = now_us;
-                    pulse_count = 1;
-                } else if (pulse_count < UINT8_MAX) {
-                    ++pulse_count;
+        if (full_first_us < 0) full_first_us = now_us;
+        if (rising) {
+            // 丢弃已过期的脉冲，仍在滑动窗口中的每一次都必须保留。
+            uint8_t kept = 0;
+            for (uint8_t i = 0; i < pulse_count; ++i) {
+                if (pulse_us[i] <= now_us && now_us - pulse_us[i] <= kFullPulseWindowUs) {
+                    pulse_us[kept++] = pulse_us[i];
                 }
             }
-            last_pins = pins;
-            if (now_us - full_first_us >= kFullConfirmUs || pulse_count >= kFullPulseCount) {
-                confirmed = true;
-                full_first_us = -1;
-                return true;
-            }
-            return false;
+            pulse_us[kept++] = now_us;  // 计满三次后锁存，下一次写入前必经拔线清零。
+            pulse_count = kept;
         }
-        // kPinsCharging (01) 或 kPinsBothLow (00) 都重置连续确认，但保留 60 秒脉冲计数窗。
-        full_first_us = -1;
-        if (pulse_first_us >= 0 && (now_us < pulse_first_us || now_us - pulse_first_us > kFullPulseWindowUs)) {
-            pulse_first_us = -1;
-            pulse_count = 0;
-        }
-        last_pins = pins;
-        return false;
+        confirmed = now_us - full_first_us >= kFullConfirmUs || pulse_count >= kFullPulseCount;
+        if (confirmed) full_first_us = -1;
+        return confirmed;
     }
 };
+
+/** @brief 充电进度仅供软件或 USB 复位后恢复。只有经双重校验的满电保存独立标记。 */
+inline constexpr int kChargeHint = 1 << 24;
+inline constexpr int kFullHint = 2 << 24;
+
+constexpr int charge_hint(int mv, int percent)
+{
+    return (percent == 100 ? kFullHint : kChargeHint) | (mv << 8) | percent;
+}
+
+constexpr int restore_charge_hint(int hint, int mv)
+{
+    const int previous_mv = (hint >> 8) & 0xffff;
+    const int percent = hint & 255;
+    if (mv < previous_mv - 65 || mv > previous_mv + 65) return -1;
+    if ((hint >> 24) == (kFullHint >> 24) && percent == 100 && previous_mv >= kFullMinMv) return 100;
+    if ((hint >> 24) == (kChargeHint >> 24) && percent < 100) return percent;
+    return -1;
+}
 
 /** @brief 原始双脚与对外充电状态切换记录，8 字节/条，跨深睡保留在 RTC 内存。 */
 struct ChargeEvent {
@@ -160,9 +173,19 @@ struct ChargeEstimate {
 
     void start(int initial, int64_t now_us)
     {
-        percent = std::clamp(initial, -1, 99);
+        percent = initial >= 0 && initial <= 100 ? std::min(initial, 99) : -1;
         last_us = now_us;
         credit = 0;
+    }
+
+    /** @brief 只有相邻两次都在正常充电时才累加，中间的异常和待确认时间不补记。 */
+    int observe(uint8_t previous_pins, uint8_t pins, int voltage_percent, int64_t now_us)
+    {
+        if (pins != kPinsCharging || previous_pins != kPinsCharging) {
+            last_us = now_us;
+            return percent;
+        }
+        return update(voltage_percent, now_us);
     }
 
     /** @brief 没有可信起点时返回 -1。逐百分点按净电流分档累加，仅保留不足 1% 的余量防突跳。 */
