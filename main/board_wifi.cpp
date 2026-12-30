@@ -293,6 +293,11 @@ void on_got_ip(void *, esp_event_base_t base, int32_t id, void *data)
         return;
     }
     const auto *event = static_cast<const ip_event_got_ip_t *>(data);
+    wifi_ap_record_t ap = {};
+    const bool has_ap = esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
+    esp_netif_ip_info_t live_ip = {};
+    const bool has_live_ip = s_sta_netif != nullptr &&
+                             esp_netif_get_ip_info(s_sta_netif, &live_ip) == ESP_OK;
     char ip[16];
     char ssid[33];
     uint32_t gen = 0;
@@ -300,6 +305,12 @@ void on_got_ip(void *, esp_event_base_t base, int32_t id, void *data)
     {
         std::lock_guard lock(state_mutex);
         if (stopping.load() || !started.load()) {
+            return;
+        }
+        // 切换热点后队列中可能残留旧 AP 的 GOT_IP，校验实时关联 SSID 与网卡 IP 防止串配。
+        if (!has_ap || !has_live_ip || live_ip.ip.addr != event->ip_info.ip.addr ||
+            strncmp(reinterpret_cast<const char *>(ap.ssid), current_ssid, sizeof(current_ssid)) != 0) {
+            ESP_LOGW(kTag, "忽略过期的 DHCP 事件（IP=%s）", ip);
             return;
         }
         gen = s_sta_gen.load();
@@ -392,6 +403,8 @@ bool board_wifi_rf_info(int *rssi, int *channel, int *ps)
     return true;
 }
 
+static void stop_sta_locked();
+
 esp_err_t board_wifi_start_sta(bool for_weather)
 {
     std::lock_guard lock(operation_mutex);
@@ -436,8 +449,10 @@ esp_err_t board_wifi_start_sta(bool for_weather)
         scan_once();
     }
     const esp_err_t err = esp_wifi_connect();
-    if (err != ESP_OK) {
+    if (err != ESP_OK && err != ESP_ERR_WIFI_CONN) {
         ESP_LOGW(kTag, "发起连接失败：%s", esp_err_to_name(err));
+        stop_sta_locked();
+        return err;
     }
     return ESP_OK;
 }
@@ -464,12 +479,14 @@ esp_err_t board_wifi_configure(const char *ssid, const char *password)
     provisioned.store(true);
     {
         std::lock_guard lock(state_mutex);
+        s_sta_gen.fetch_add(1);
+        retry_gen.fetch_add(1);
         snprintf(current_ssid, sizeof(current_ssid), "%s", ssid);
         snprintf(current_password, sizeof(current_password), "%s", password);
         current_ip[0] = '\0';
+        connected.store(false);
+        disconnect_reason.store(0);
     }
-    connected.store(false);
-    disconnect_reason.store(0);
 
     if (!started.load()) {
         ESP_LOGI(kTag, "Wi-Fi 配置已保存，等待启动：%s", ssid);
@@ -478,8 +495,6 @@ esp_err_t board_wifi_configure(const char *ssid, const char *password)
 
     wifi_config_t sta = {};
     make_sta_config(&sta, ssid, password);
-    s_sta_gen.fetch_add(1);
-    retry_gen.fetch_add(1);
     esp_wifi_disconnect();
     err = esp_wifi_set_config(WIFI_IF_STA, &sta);
     if (err != ESP_OK) {
@@ -523,6 +538,7 @@ static void stop_sta_locked()
         was_started = started.load();
     }
     if (!was_started) {
+        set_lwip_cyclic_timers(false);
         stop_sntp();
         return;
     }
@@ -534,8 +550,9 @@ static void stop_sta_locked()
         connected.store(false);
         current_ip[0] = 0;
     }
-    stop_sntp();
+    // 先结束在途 DNS 解析再卸载 SNTP，避免 dns_clear_cache 触发失败回调让 SNTP 重排超时。
     set_lwip_cyclic_timers(false);
+    stop_sntp();
 }
 
 void board_wifi_suspend_lwip_timers()

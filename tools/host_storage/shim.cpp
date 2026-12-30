@@ -422,8 +422,35 @@ esp_err_t nvs_flash_erase(void)
 
 int httpd_req_get_hdr_value_len(httpd_req_t *request, const char *field)
 {
-    (void)request;
-    (void)field;
+    if (request != nullptr && field != nullptr &&
+        strcasecmp(field, "X-Lumen-Frame-Target") == 0 &&
+        request->host_frame_target != nullptr) {
+        return static_cast<int>(strlen(request->host_frame_target));
+    }
+    return 0;
+}
+
+esp_err_t httpd_req_get_hdr_value_str(httpd_req_t *request, const char *field, char *buffer, size_t size)
+{
+    if (request == nullptr || field == nullptr || buffer == nullptr || size == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (strcasecmp(field, "X-Lumen-Frame-Target") != 0 || request->host_frame_target == nullptr) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    const size_t len = strlen(request->host_frame_target);
+    if (len >= size) return ESP_ERR_INVALID_SIZE;
+    memcpy(buffer, request->host_frame_target, len + 1);
+    return ESP_OK;
+}
+
+uint32_t app_usb_revision()
+{
+    return 0;
+}
+
+uint32_t app_storage_generation()
+{
     return 0;
 }
 

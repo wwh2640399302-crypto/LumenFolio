@@ -204,6 +204,7 @@ bool s_hotplug_ready;
 bool s_hotplug_candidate;
 bool s_hotplug_stable;
 bool s_removal_pending;
+bool s_hotplug_retry_scheduled;
 uint32_t s_hotplug_changed_at_ms;
 uint32_t s_hotplug_retry_at_ms;
 uint32_t s_hotplug_retry_ms = kHotplugRetryMinMs;
@@ -728,11 +729,28 @@ void board_sd_hotplug_init(uint32_t now_ms)
     std::lock_guard lock(s_hotplug_mutex);
     s_hotplug_ready = true;
     s_removal_pending = false;
+    s_hotplug_retry_scheduled = false;
     s_hotplug_candidate = board_sd_present();
     s_hotplug_stable = s_hotplug_candidate;
     s_hotplug_changed_at_ms = now_ms;
     s_hotplug_retry_at_ms = now_ms;
     s_hotplug_retry_ms = kHotplugRetryMinMs;
+}
+
+void board_sd_hotplug_mark_removed(uint32_t now_ms)
+{
+    std::lock_guard lock(s_hotplug_mutex);
+    if (!s_hotplug_ready) return;
+    if (s_card.load() != nullptr) s_removal_pending = true;
+    if (board_sd_present()) {
+        // 拔插边沿在任务采样前合并：先按拔卡卸载旧句柄，再重走插入消抖重读新卡 CID。
+        s_hotplug_stable = false;
+        s_hotplug_candidate = true;
+        s_hotplug_changed_at_ms = now_ms;
+        s_hotplug_retry_at_ms = now_ms;
+        s_hotplug_retry_scheduled = false;
+        s_hotplug_retry_ms = kHotplugRetryMinMs;
+    }
 }
 
 board_sd_hotplug_result board_sd_hotplug_tick(uint32_t now_ms, bool allow_storage)
@@ -741,6 +759,7 @@ board_sd_hotplug_result board_sd_hotplug_tick(uint32_t now_ms, bool allow_storag
     std::lock_guard lock(s_hotplug_mutex);
     if (!s_hotplug_ready) {
         s_hotplug_ready = true;
+        s_hotplug_retry_scheduled = false;
         s_hotplug_candidate = board_sd_present();
         s_hotplug_stable = s_hotplug_candidate;
         s_hotplug_changed_at_ms = now_ms;
@@ -755,6 +774,7 @@ board_sd_hotplug_result board_sd_hotplug_tick(uint32_t now_ms, bool allow_storag
         s_hotplug_changed_at_ms = now_ms;
         if (raw) {
             s_hotplug_retry_at_ms = now_ms;
+            s_hotplug_retry_scheduled = false;
             s_hotplug_retry_ms = kHotplugRetryMinMs;
         }
     }
@@ -765,6 +785,7 @@ board_sd_hotplug_result board_sd_hotplug_tick(uint32_t now_ms, bool allow_storag
         s_hotplug_stable = s_hotplug_candidate;
         s_hotplug_changed_at_ms = now_ms;
         s_hotplug_retry_at_ms = now_ms;
+        s_hotplug_retry_scheduled = false;
         s_hotplug_retry_ms = kHotplugRetryMinMs;
     }
 
@@ -772,6 +793,7 @@ board_sd_hotplug_result board_sd_hotplug_tick(uint32_t now_ms, bool allow_storag
     if (!s_hotplug_stable && s_card.load()) s_removal_pending = true;
     if (s_removal_pending && allow_storage) {
         s_removal_pending = false;
+        s_hotplug_retry_scheduled = false;
         if (board_sd_card_identity(result.card) != ESP_OK) result.card = {};
         result.error = board_sd_unmount();
         if (result.error == ESP_ERR_INVALID_STATE) result.error = ESP_OK;
@@ -781,7 +803,7 @@ board_sd_hotplug_result board_sd_hotplug_tick(uint32_t now_ms, bool allow_storag
     }
 
     if (!s_hotplug_stable || !s_hotplug_candidate || s_card.load() != nullptr || !allow_storage ||
-        !time_reached(now_ms, s_hotplug_retry_at_ms)) {
+        (s_hotplug_retry_scheduled && !time_reached(now_ms, s_hotplug_retry_at_ms))) {
         return result;
     }
 
@@ -791,10 +813,12 @@ board_sd_hotplug_result board_sd_hotplug_tick(uint32_t now_ms, bool allow_storag
         (void)board_sd_card_identity(result.card);
         s_hotplug_retry_ms = kHotplugRetryMinMs;
         s_hotplug_retry_at_ms = now_ms;
+        s_hotplug_retry_scheduled = false;
         ESP_LOGI(kTag, "检测到插卡，已自动重新挂载");
     } else {
         result.event = board_sd_hotplug_event::mount_failed;
         s_hotplug_retry_at_ms = now_ms + s_hotplug_retry_ms;
+        s_hotplug_retry_scheduled = true;
         s_hotplug_retry_ms = std::min<uint32_t>(kHotplugRetryMaxMs, s_hotplug_retry_ms * 2);
         ESP_LOGW(kTag, "插卡后自动挂载失败：%s，将在 %u ms 后重试",
                  esp_err_to_name(result.error), static_cast<unsigned>(s_hotplug_retry_at_ms - now_ms));
@@ -812,7 +836,9 @@ uint32_t board_sd_hotplug_wait_ms(uint32_t now_ms)
     }
     if (s_removal_pending) return 50;
     if (s_hotplug_stable && !s_card.load()) {
-        return time_reached(now_ms, s_hotplug_retry_at_ms) ? 50 : s_hotplug_retry_at_ms - now_ms;
+        return (!s_hotplug_retry_scheduled || time_reached(now_ms, s_hotplug_retry_at_ms))
+                   ? 50
+                   : s_hotplug_retry_at_ms - now_ms;
     }
     // 浅睡稳态下任务按 portMAX_DELAY 阻塞，仅在电平不一致时由守护任务唤醒；此处保留 30 秒兼容保底。
     return 30000;
@@ -1070,7 +1096,10 @@ esp_err_t open_browse_path(const char *path, FILE *&file, size_t &size, board_sd
     if (revision != nullptr) {
         revision->bytes = static_cast<size_t>(stat_info.st_size);
         revision->modified = stat_info.st_mtime;
-        // FAT 修改时间精度仅 2 秒，混入帧头与末尾最多 4 KiB 摘要以区分同窗口等长改写。
+        // FAT 修改时间精度仅 2 秒：组件覆盖完整附加编辑数据，普通照片覆盖帧头与尾 4 KiB 摘要。
+        const char *slash = strrchr(path, '/');
+        const char *basename = slash ? slash + 1 : path;
+        const bool is_component = !board_sd_can_embed_thumb(basename);
         uint32_t hash = 2166136261u;
         auto mix = [&](const uint8_t *data, size_t len) {
             for (size_t i = 0; i < len; ++i) {
@@ -1080,7 +1109,10 @@ esp_err_t open_browse_path(const char *path, FILE *&file, size_t &size, board_sd
         };
         mix(header, sizeof(header));
         const off_t total = stat_info.st_size;
-        const off_t tail_start = total > 4096 ? total - 4096 : 0;
+        const off_t frame_end = static_cast<off_t>(info.frame_bytes);
+        const off_t tail_start = (is_component && total > frame_end)
+                                     ? frame_end
+                                     : (total > 4096 ? total - 4096 : 0);
         if (fseek(opened, static_cast<long>(tail_start), SEEK_SET) != 0) {
             fclose(opened);
             return ESP_FAIL;
@@ -1106,15 +1138,24 @@ esp_err_t open_browse_path(const char *path, FILE *&file, size_t &size, board_sd
     return ESP_OK;
 }
 
-FILE *open_browse_frame(const char *name, size_t &size, board_sd_frame_revision *revision = nullptr)
+FILE *open_browse_frame(const char *name, size_t &size, board_sd_frame_revision *revision = nullptr,
+                        esp_err_t *out_err = nullptr)
 {
     char path[kFramePathBytes];
     bool found = false;
-    if (resolve_frame_path_locked(name, path, sizeof(path), found) != ESP_OK || !found) {
+    esp_err_t err = resolve_frame_path_locked(name, path, sizeof(path), found);
+    if (err != ESP_OK) {
+        if (out_err) *out_err = err;
+        return nullptr;
+    }
+    if (!found) {
+        if (out_err) *out_err = ESP_ERR_NOT_FOUND;
         return nullptr;
     }
     FILE *file = nullptr;
-    return open_browse_path(path, file, size, revision) == ESP_OK ? file : nullptr;
+    err = open_browse_path(path, file, size, revision);
+    if (out_err) *out_err = err;
+    return err == ESP_OK ? file : nullptr;
 }
 
 struct ResetEntryScan {
@@ -2623,13 +2664,17 @@ esp_err_t board_sd_browse_frames(board_sd_frame_names &names, int &count)
     }
     for (int i = 0; i < entries; ++i) {
         size_t size;
-        FILE *file = open_browse_frame(names[i], size);
+        esp_err_t open_err = ESP_OK;
+        FILE *file = open_browse_frame(names[i], size, nullptr, &open_err);
         if (file != nullptr) {
             fclose(file);
             if (count != i) {
                 strcpy(names[count], names[i]);
             }
             ++count;
+        } else if (open_err == ESP_FAIL) {
+            count = 0;
+            return ESP_FAIL;
         }
     }
     return ESP_OK;
@@ -2659,8 +2704,12 @@ esp_err_t board_sd_browse_page(const char *after, int limit, board_sd_frame_page
         for (int i = 0; i < candidates; ++i) {
             size_t size;
             board_sd_frame_revision revision;
-            FILE *file = open_browse_frame(s_display_frames[i], size, &revision);
-            if (file == nullptr) continue;
+            esp_err_t open_err = ESP_OK;
+            FILE *file = open_browse_frame(s_display_frames[i], size, &revision, &open_err);
+            if (file == nullptr) {
+                if (open_err == ESP_FAIL) return ESP_FAIL;
+                continue;
+            }
             fclose(file);
             if (page.count == limit) {
                 page.more = true;
@@ -3540,7 +3589,8 @@ static esp_err_t read_frame_memory(void *context, size_t offset, uint8_t *data, 
 template <typename ReadChunkFn>
 bool compute_frame_head_crc(size_t frame_bytes, uint32_t &crc_out, ReadChunkFn read_chunk)
 {
-    const size_t sample = std::min<size_t>(frame_bytes, 4096);
+    // 覆盖完整主帧而非前 4 KiB，防止仅替换中间像素时把旧缩略图误追加到新画面。
+    const size_t sample = frame_bytes;
     uint8_t buf[512];
     uint32_t crc = 0xffffffffU;
     size_t remain = sample;
@@ -4347,8 +4397,15 @@ int board_sd_scan_frames(char (*names)[BOARD_SD_FRAME_NAME_BYTES], board_sd_fram
             board_sd_frame_revision rev = {};
             if (validate_header) {
                 size_t sz = 0;
-                FILE *file = open_browse_frame(name, sz, &rev);
-                if (file == nullptr) continue;
+                esp_err_t open_err = ESP_OK;
+                FILE *file = open_browse_frame(name, sz, &rev, &open_err);
+                if (file == nullptr) {
+                    if (open_err == ESP_FAIL) {
+                        closedir(dir);
+                        return -1;
+                    }
+                    continue;
+                }
                 fclose(file);
             } else {
                 char path[kFramePathBytes];

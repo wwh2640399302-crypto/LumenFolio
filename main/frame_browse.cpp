@@ -650,6 +650,28 @@ bool widget_target_matches(httpd_req_t *request, const char *name, bool deleting
     return strcmp(expected, revision) == 0;
 }
 
+/** @brief 校验可选的 X-Lumen-Frame-Target（卡号/USB 代次/挂载代次/修订号），防换卡误删改同名照片。 */
+bool frame_target_matches(httpd_req_t *request, const char *name)
+{
+    constexpr char header[] = "X-Lumen-Frame-Target";
+    if (!httpd_req_get_hdr_value_len(request, header)) return true;
+    char target[128] = {};
+    if (httpd_req_get_hdr_value_str(request, header, target, sizeof(target)) != ESP_OK) return false;
+    board_sd_card_id card{};
+    board_sd_frame_revision file{};
+    if (!board_sd_frame_metadata(name, card, file)) return false;
+    char prefix[64];
+    snprintf(prefix, sizeof(prefix), "%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/",
+             card.serial, app_usb_revision(), app_storage_generation());
+    const size_t prefix_len = strlen(prefix);
+    if (strncmp(target, prefix, prefix_len) != 0) return false;
+    const char *expected = target + prefix_len;
+    if (!expected[0]) return false;
+    char revision[64];
+    format_revision(revision, card.mfg_id, card.serial, file);
+    return strcmp(expected, revision) == 0;
+}
+
 /** @brief 接收并校验完整帧，保存至 SD 后返回送屏回执。 */
 esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = false)
 {
@@ -1502,8 +1524,10 @@ void thumbnail_precache_task(void *)
         heap_caps_free);
     if (!names_storage) {
         ESP_LOGW("thumb", "缩略图预生成任务无法申请 PSRAM 列表缓冲，退出");
-        std::lock_guard lock(s_thumb_lock);
-        s_thumb_precache_task = nullptr;
+        {
+            std::lock_guard lock(s_thumb_lock);
+            s_thumb_precache_task = nullptr;
+        }
         vTaskDelete(nullptr);
         return;
     }
@@ -1674,6 +1698,9 @@ esp_err_t handle_frame_delete(httpd_req_t *request)
     if (app_storage_transfer_pending()) {
         return send_text(request, "409 Conflict", "SD 卡有上传画面正在等待送屏\n");
     }
+    if (!frame_target_matches(request, id)) {
+        return send_text(request, "409 Conflict", "相框或存储已变化，请刷新图库后重试\n");
+    }
     const esp_err_t err = playlist_remove_photo(id);
 
     switch (err) {
@@ -1769,6 +1796,9 @@ esp_err_t handle_frame_rename(httpd_req_t *request)
         return send_rename_error(request, "409 Conflict", "busy", "相框正在显示、上传或读取画面，请稍后重试");
     }
     const FrameTransfer transfer;
+    if (!frame_target_matches(request, old_name)) {
+        return send_rename_error(request, "409 Conflict", "storage_changed", "相框或存储已变化，请刷新图库后重试");
+    }
 
     PlaylistRenameResult result = {};
     const esp_err_t err = playlist_rename_frame(old_name, new_name, result);

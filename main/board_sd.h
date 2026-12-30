@@ -120,6 +120,9 @@ struct board_sd_hotplug_result {
  */
 void board_sd_hotplug_init(uint32_t now_ms);
 
+/** @brief 中断观测到卡检测高电平边沿（拔卡）时记录，防止短时拔插在任务采样前合并。 */
+void board_sd_hotplug_mark_removed(uint32_t now_ms);
+
 /** @brief 返回下次消抖、重挂或保底检查前可等待的毫秒数，卡槽中断可提前结束等待。 */
 uint32_t board_sd_hotplug_wait_ms(uint32_t now_ms);
 

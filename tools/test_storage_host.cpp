@@ -1917,6 +1917,24 @@ void test_sd_hotplug_state_machine()
         check(board_sd_card_identity(mounted) == ESP_OK && mounted.serial == kCards.second.serial,
               "mounted identity matches the replacement card");
 
+        // 模拟 135 ms 快拔插：ISR 见到高电平后采样时 CD 已回低，仍须卸载旧卡并重走插入消抖换读新卡。
+        hostSetSdCardSerial(kCards.first.serial);
+        board_sd_hotplug_mark_removed(2600);
+        result = board_sd_hotplug_tick(2600, true);
+        check(result.event == board_sd_hotplug_event::removed && !board_sd_mounted(),
+              "coalesced fast swap unmounts stale card");
+        check(board_sd_hotplug_tick(2719, true).event == board_sd_hotplug_event::none,
+              "coalesced fast swap waits insert debounce");
+        result = board_sd_hotplug_tick(2720, true);
+        check(result.event == board_sd_hotplug_event::mounted && result.card.serial == kCards.first.serial,
+              "coalesced fast swap remounts and refreshes CID");
+
+        // 模拟运行超过 24.86 天后 USB 交还重挂，无在途退避时不能把旧重试截止值判为未来时间。
+        check(board_sd_unmount() == ESP_OK, "unmount succeeds before long-uptime wrap check");
+        result = board_sd_hotplug_tick(2720U + 0x80000001U, true);
+        check(result.event == board_sd_hotplug_event::mounted && board_sd_mounted(),
+              "long-uptime wrap does not stall remount without scheduled backoff");
+
         int mount_events = 0;
         int unmount_events = 0;
         bool never_formats = true;

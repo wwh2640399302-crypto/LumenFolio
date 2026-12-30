@@ -3,6 +3,7 @@
 #include <ctime>
 
 #include <algorithm>
+#include <cinttypes>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -778,6 +779,21 @@ struct Activity {
     ~Activity() { app_frame_transfer_end(); }
 };
 
+/** @brief 校验可选的 X-Lumen-Frame-Target 卷级前缀（卡号/USB 代次/挂载代次），防换卡误改排序或规则。 */
+bool frame_volume_matches(httpd_req_t *request)
+{
+    constexpr char header[] = "X-Lumen-Frame-Target";
+    if (!httpd_req_get_hdr_value_len(request, header)) return true;
+    char target[128] = {};
+    if (httpd_req_get_hdr_value_str(request, header, target, sizeof(target)) != ESP_OK) return false;
+    char prefix[64];
+    snprintf(prefix, sizeof(prefix), "%" PRIu32 "/%" PRIu32 "/%" PRIu32,
+             board_sd_serial(), app_usb_revision(), app_storage_generation());
+    const size_t len = strlen(prefix);
+    return strcmp(target, prefix) == 0 ||
+           (strncmp(target, prefix, len) == 0 && target[len] == '/');
+}
+
 esp_err_t handle_playlist(httpd_req_t *request)
 {
     const Activity activity;
@@ -809,12 +825,15 @@ esp_err_t handle_playlist(httpd_req_t *request)
     }
     std::unique_ptr<char, decltype(&cJSON_free)> reply(nullptr, cJSON_free);
     esp_err_t result = ESP_OK;
+    bool target_mismatch = false;
     {
         std::lock_guard lock(config_lock);
-        if (input) {
+        if (input && !frame_volume_matches(request)) {
+            target_mismatch = true;
+        } else if (input) {
             result = save_rule(input.get());
         }
-        if (result == ESP_OK) {
+        if (!target_mismatch && result == ESP_OK) {
             const auto w = weather_options_locked();
             const bool location_configured = weather_location_valid(w);
             const bool credential_configured = weather_configured();
@@ -857,6 +876,10 @@ esp_err_t handle_playlist(httpd_req_t *request)
                 if (!reply) result = ESP_ERR_NO_MEM;
             }
         }
+    }
+    if (target_mismatch) {
+        httpd_resp_set_status(request, "409 Conflict");
+        return httpd_resp_sendstr(request, "相框或存储已变化，请刷新图库后重试");
     }
     if (result == ESP_ERR_INVALID_SIZE) {
         httpd_resp_set_status(request, "409 Conflict");

@@ -168,7 +168,7 @@ std::atomic<uint32_t> s_alloc_fail_caps{0};
 std::atomic<const char *> s_alloc_fail_func{""};
 std::atomic<const char *> s_last_result{"-"};   // 最近一次刷屏的结果，指向字符串常量
 lumenfolio::board_sleep::wake_info s_wake;  // 本次启动的唤醒来源，开机时填一次
-int64_t s_idle_since_us;           // 上一次有命令的时刻
+std::atomic<int64_t> s_idle_since_us{0}; // 上一次有命令的时刻
 volatile bool s_sleep_requested;   // 控制台要求立刻睡
 volatile bool s_sleep_hold;        // 本次开机不自动睡（台面调试用）
 std::atomic<int> s_frame_transfer_count{0}; // 正在处理的画面请求计数（HTTP 任务与缩略图后台任务共用）
@@ -510,8 +510,13 @@ void install_charge_edge_watch(TaskHandle_t target)
     }
 }
 
+std::atomic<bool> s_sd_removed_edge{false};
+
 void IRAM_ATTR sd_card_edge_isr(void *context)
 {
+    if (gpio_get_level(lumenfolio::board::kSdCardDetect) != 0) {
+        s_sd_removed_edge.store(true, std::memory_order_relaxed);
+    }
     BaseType_t woken = pdFALSE;
     vTaskNotifyGiveFromISR(static_cast<TaskHandle_t>(context), &woken);
     if (woken == pdTRUE) {
@@ -636,6 +641,7 @@ struct power_effects {
     bool write_charge_hint = false;
     int charge_hint = 0;
     bool notify_usb = false;
+    bool notify_env = false;
     bool status_changed = false;
     bool refresh_ble = false;
     bool wake_guard = false;
@@ -649,6 +655,7 @@ void run_power_effects(const power_effects &fx)
     if (s_nvs_ready && fx.write_charge_hint) power_nvs_write("charge_hint", fx.charge_hint);
     if (fx.reschedule_power) app_reschedule_power();
     if (fx.notify_usb) usb_disk_notify_config_changed();
+    if (fx.notify_env && s_env_task) xTaskNotifyGive(s_env_task);
     if (fx.status_changed) app_status_changed();
     if (fx.refresh_ble) board_ble_refresh_advertising();
     if (fx.wake_display) app_wake_display();
@@ -786,6 +793,7 @@ void publish_power(const board_power_sample_t &sample, bool valid, power_effects
     deviceStatusSetWifiIdleMs(level == power::Level::protect ? 3000 : 10000);
     const bool changed = s_plugged.exchange(plugged) != plugged;
     fx.notify_usb = changed;
+    fx.notify_env = changed;
     if (level == power::Level::shutdown && valid) {
         std::lock_guard lock(s_history_mutex);
         s_battery_history.mark_shutdown();
@@ -929,12 +937,18 @@ void sample_environment()
              s_environment.temperature, s_environment.humidity);
 }
 
+bool env_online()
+{
+    return s_plugged.load() || usb_serial_jtag_is_connected() || usb_disk_active() ||
+           board_ble_active() || board_wifi_active();
+}
+
 void env_task(void *)
 {
     sample_environment();
     for (;;) {
         if (s_going_to_sleep.load()) vTaskSuspend(nullptr);
-        const bool online = s_plugged || board_ble_active() || board_wifi_active();
+        const bool online = env_online();
         if (online) {
             sample_environment();
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
@@ -1342,7 +1356,7 @@ void power_guard_task(void *)
         if (s_serial_console_resume_pending.load() && !usb_disk) {
             app_serial_console_resume();
         }
-        const bool online = powered || board_ble_active() || board_wifi_active();
+        const bool online = env_online();
         if (online != was_online && s_env_task) xTaskNotifyGive(s_env_task);
         was_online = online;
         if (powered != was_powered) {
@@ -2261,6 +2275,7 @@ namespace {
 void storage_hotplug_task(void *)
 {
     uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+    s_sd_removed_edge.store(false, std::memory_order_relaxed);
     board_sd_hotplug_init(now_ms);
     {
         std::lock_guard lock(s_storage_mutex);
@@ -2276,6 +2291,9 @@ void storage_hotplug_task(void *)
     for (;;) {
         (void)ulTaskNotifyTake(pdTRUE, wait);
         now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+        if (s_sd_removed_edge.exchange(false, std::memory_order_relaxed)) {
+            board_sd_hotplug_mark_removed(now_ms);
+        }
         std::unique_lock<std::mutex> storage_lock(s_storage_mutex, std::defer_lock);
         bool allow_storage = false;
         if (!s_going_to_sleep.load() && storage_lock.try_lock()) {
@@ -2288,10 +2306,13 @@ void storage_hotplug_task(void *)
 
         const board_sd_hotplug_result result = board_sd_hotplug_tick(now_ms, allow_storage);
         const uint32_t delay_ms = irq == ESP_OK ? board_sd_hotplug_wait_ms(now_ms) : 50;
-        // 稳态（30 s 保底）下直接阻塞等待边沿中断或守护任务电平不一致唤醒，消除空转。
+        const bool maintenance_busy = !allow_storage &&
+                                      (s_storage_maintenance_active.load() || s_factory_reset_active.load());
+        // 稳态（30 s 保底）阻塞等待边沿中断或守护任务电平不一致唤醒；维护/磁盘锁忙期间放宽退避，避免每 50 ms 抢锁。
         wait = (irq == ESP_OK && delay_ms == 30000)
                    ? portMAX_DELAY
-                   : pdMS_TO_TICKS(delay_ms + portTICK_PERIOD_MS - 1);
+                   : pdMS_TO_TICKS((maintenance_busy ? std::max<uint32_t>(delay_ms, 1000) : delay_ms) +
+                                   portTICK_PERIOD_MS - 1);
         if (result.event == board_sd_hotplug_event::removed) {
             device_name_on_usb_disk_enter();
             if (has_valid_card_id(result.card)) {
