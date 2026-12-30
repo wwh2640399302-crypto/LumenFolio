@@ -1,11 +1,11 @@
 {
   "name": "0.6.2-release",
   "version": "0.6.2",
-  "build": 6021,
+  "build": 6022,
   "hardware": "Board1",
   "notes": [
-    "env_task 电池待机改为按需采样（阻塞 portMAX_DELAY），sd_hotplug 稳态改纯中断+电平不一致唤醒",
-    "power_guard_task 兜底唤醒对齐轮播 RTC 倒推 300 s 电池采样相位",
-    "停网卸载 lwIP/DNS/SNTP、修复停网竞态、强化帧修订摘要与 RC_FAST_D256 消除 7% 提前唤醒"
+    "补齐跨卡删改/排序校验头 X-Lumen-Frame-Target 与图库换卡拖动/排序竞态保护",
+    "修复插电后 env_task 停更、缩略图预生成锁死、SNTP 停网 DNS 残留与 Wi-Fi/SD 并发竞态",
+    "组件修订号覆盖完整附加数据、缩略图主帧全量 CRC 校验，并修正长运行热插拔回绕"
   ]
 }

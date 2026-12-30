@@ -1,15 +1,15 @@
 module.exports = {
   "name": "0.6.2-release",
   "version": "0.6.2",
-  "build": 6021,
+  "build": 6022,
   "hardware": "Board1",
   "notes": [
-    "env_task 电池待机改为按需采样（阻塞 portMAX_DELAY），sd_hotplug 稳态改纯中断+电平不一致唤醒",
-    "power_guard_task 兜底唤醒对齐轮播 RTC 倒推 300 s 电池采样相位",
-    "停网卸载 lwIP/DNS/SNTP、修复停网竞态、强化帧修订摘要与 RC_FAST_D256 消除 7% 提前唤醒"
+    "补齐跨卡删改/排序校验头 X-Lumen-Frame-Target 与图库换卡拖动/排序竞态保护",
+    "修复插电后 env_task 停更、缩略图预生成锁死、SNTP 停网 DNS 残留与 Wi-Fi/SD 并发竞态",
+    "组件修订号覆盖完整附加数据、缩略图主帧全量 CRC 校验，并修正长运行热插拔回绕"
   ],
   "project": "LumenFolio",
-  "imageId": "2743304f023bf537ac0ed92e6354a81ee8367c6dec4405435c02ac2c9fb90823",
+  "imageId": "9c8a57e3f9991ec791be98fc43b4a899c8fb181fc26f77735773a272ed52c521",
   "size": 2297856,
-  "sha256": "f8bbaa688f7041ec903302883b04f52f91d9d2cb0d18e8e1c8defec6641f1ca8"
+  "sha256": "e216303c172f529d1ec0ae086b379e3c88872c8b54bdecfa2ea7badd343fe2b8"
 }
