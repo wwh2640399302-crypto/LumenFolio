@@ -11,6 +11,7 @@
 #include "esp_check.h"
 #include "esp_event.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "esp_timer.h"
@@ -271,9 +272,22 @@ void on_wifi_event(void *, esp_event_base_t base, int32_t id, void *data)
         return;
     }
     const auto *event = static_cast<const wifi_event_sta_disconnected_t *>(data);
+    wifi_ap_record_t ap = {};
+    const bool has_ap = esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
     {
         std::lock_guard lock(state_mutex);
         if (stopping.load() || !started.load()) {
+            return;
+        }
+        // 切换热点后队列中可能残留旧 AP 的 DISCONNECTED；忽略与目标 SSID 不符或当前已重新关联的事件。
+        const size_t current_len = strlen(current_ssid);
+        const bool ssid_mismatch = event->ssid_len > 0 &&
+                                   (event->ssid_len != current_len ||
+                                    memcmp(event->ssid, current_ssid, current_len) != 0);
+        const bool still_associated =
+            has_ap && strncmp(reinterpret_cast<const char *>(ap.ssid), current_ssid, sizeof(current_ssid)) == 0;
+        if (ssid_mismatch || still_associated) {
+            ESP_LOGW(kTag, "忽略过期的断线事件（reason %d）", event->reason);
             return;
         }
         connected.store(false);
@@ -349,8 +363,13 @@ static esp_err_t init_sta()
     if (!s_sta_netif) {
         s_sta_netif = esp_netif_create_default_wifi_sta();
         if (!s_sta_netif) return ESP_ERR_NO_MEM;
-        // 首次申请 DHCP 租约时就携带产品主机名。
-        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_set_hostname(s_sta_netif, "LumenFolio"));
+        // 首次申请 DHCP 租约时就携带带 MAC 尾缀的产品主机名，避免多台相框同网冲突。
+        char hostname[24] = "LumenFolio";
+        uint8_t mac[6] = {};
+        if (esp_read_mac(mac, ESP_MAC_BASE) == ESP_OK) {
+            snprintf(hostname, sizeof(hostname), "LumenFolio-%02x%02x", mac[4], mac[5]);
+        }
+        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_set_hostname(s_sta_netif, hostname));
     }
 
     if (!s_wifi_inited) {
