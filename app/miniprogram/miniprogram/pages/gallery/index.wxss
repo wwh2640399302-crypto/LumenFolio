@@ -169,32 +169,6 @@
   text-align: center;
 }
 
-.preview-progress-shell {
-  box-sizing: border-box;
-  width: 420rpx;
-  max-width: 100%;
-  padding: 10rpx 12rpx;
-  border-radius: 999rpx;
-  border: 2rpx solid #161616;
-  background: #FFFDF8;
-}
-
-.preview-progress-track {
-  width: 100%;
-  height: 18rpx;
-  border-radius: 999rpx;
-  background: #E8E3D5;
-  overflow: hidden;
-}
-
-.preview-progress-fill {
-  width: 38%;
-  height: 100%;
-  border-radius: 999rpx;
-  background: #161616;
-  animation: loadingBar 1.15s ease-in-out infinite;
-}
-
 @keyframes previewFade {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -370,19 +344,6 @@
 
   .section-hint {
     color: #C7C0B3;
-  }
-
-  .preview-progress-shell {
-    border-color: #F4EEE2;
-    background: #1B242E;
-  }
-
-  .preview-progress-track {
-    background: #0C1117;
-  }
-
-  .preview-progress-fill {
-    background: #F4EEE2;
   }
 
   .sheet-mask {
