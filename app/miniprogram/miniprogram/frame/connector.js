@@ -260,11 +260,12 @@ function createConnector(deps = {}) {
 
   function onSessionChanged(session) {
     if (session) {
+      // 工作区接管会话后即结束本轮。即使新会话随即断开，旧探测也不能再次接管。
+      invalidatePending()
       session.background = background
       manualOffline = false
       failures = 0
       wifiFailures = 0
-      clearRetryTimer()
       if (!(isWifiOnlySession(session) && session.wifiOrigin === "fallback")) {
         clearError()
       }
@@ -324,7 +325,14 @@ function createConnector(deps = {}) {
     return reason === "manual" || reason === "status-tap" || reason === "launch" || reason === "gallery-retry"
   }
 
-  async function probeSession(create, saved, myEpoch) {
+  /** 释放未被接纳的探测连接，当前会话的生命周期由工作区管理。 */
+  async function discardProbe(session) {
+    if (!session || session === ws.current()) return
+    try { await session.close() } catch {}
+  }
+
+  /** 调用方在 await 返回后核对代次，避免探测完成到接管会话之间发生切换。 */
+  async function probeSession(create, saved) {
     let next = null
     try {
       next = create()
@@ -335,17 +343,13 @@ function createConnector(deps = {}) {
         isBle ? BLE_CONNECT_TIMEOUT_MS : WIFI_CONNECT_TIMEOUT_MS,
         isBle ? "连接超时，请靠近相框后重试" : "相框 Wi-Fi 未响应",
       )
-      if (myEpoch !== epoch) {
-        await next.close?.().catch(() => {})
-        return { stale: true, session: null, error: null }
-      }
       if (saved?.identity && status?.identity !== saved.identity) {
         throw new Error("设备不匹配")
       }
-      return { stale: false, session: next, error: null }
+      return { session: next, error: null }
     } catch (error) {
-      if (next) await next.close?.().catch(() => {})
-      return { stale: myEpoch !== epoch, session: null, error }
+      await discardProbe(next)
+      return { session: null, error }
     }
   }
 
@@ -368,18 +372,16 @@ function createConnector(deps = {}) {
     emit()
     const task = (async () => {
       try {
-        const result = await probeSession(() => api.FrameSession.bluetooth(saved), saved, myEpoch)
-        if (result.stale) return false
+        const result = await probeSession(() => api.FrameSession.bluetooth(saved), saved)
+        if (myEpoch !== epoch || ws.current() !== existing || existing.closed || existing.upgrading) {
+          await discardProbe(result.session)
+          return false
+        }
         if (!result.session) {
           if (isBluetoothOffError(result.error)) {
             btAvailable = false
             setError("bt_off", "手机蓝牙已关闭，打开后将自动重连")
           }
-          return false
-        }
-        const current = ws.current()
-        if (current !== existing || existing.closed || existing.upgrading) {
-          await result.session.close?.().catch(() => {})
           return false
         }
         if (existing.readState && existing.lastStatus?.mounted && result.session.lastStatus?.mounted &&
@@ -403,7 +405,8 @@ function createConnector(deps = {}) {
     return task
   }
 
-  function cancelPending() {
+  /** 只作废候选连接与重试，已连接的相框保留到新会话验证成功。 */
+  function invalidatePending() {
     clearRetryTimer()
     clearBtTimer()
     epoch += 1
@@ -425,23 +428,20 @@ function createConnector(deps = {}) {
     const shouldAccept = typeof options.shouldAccept === "function" ? options.shouldAccept : () => true
     const task = (async () => {
       try {
-        const result = await probeSession(() => api.FrameSession.bluetooth(device), null, myEpoch)
-        if (result.stale || myEpoch !== epoch) return { ok: false, stale: true, session: null, error: null }
+        const result = await probeSession(() => api.FrameSession.bluetooth(device))
+        if (myEpoch !== epoch || !shouldAccept()) {
+          await discardProbe(result.session)
+          return { ok: false, stale: true, session: null, error: null }
+        }
         if (!result.session) {
-          if (shouldAccept()) {
-            if (isBluetoothOffError(result.error)) {
-              btAvailable = false
-              setError("bt_off", "手机蓝牙已关闭，打开后将自动重连")
-            } else {
-              const info = classifyConnectionError(result.error, { kind: "bluetooth", btAvailable })
-              setError(info.code, info.message)
-            }
+          if (isBluetoothOffError(result.error)) {
+            btAvailable = false
+            setError("bt_off", "手机蓝牙已关闭，打开后将自动重连")
+          } else {
+            const info = classifyConnectionError(result.error, { kind: "bluetooth", btAvailable })
+            setError(info.code, info.message)
           }
           return { ok: false, stale: false, session: null, error: result.error }
-        }
-        if (!shouldAccept()) {
-          await result.session.close?.().catch(() => {})
-          return { ok: false, stale: true, session: null, error: null }
         }
         clearError()
         ws.open(result.session)
@@ -520,8 +520,11 @@ function createConnector(deps = {}) {
         for (const target of targets) {
           if (myEpoch !== epoch || ws.current()) return Boolean(ws.current())
           lastKind = target.kind
-          const result = await probeSession(target.create, saved, myEpoch)
-          if (result.stale || myEpoch !== epoch) return false
+          const result = await probeSession(target.create, saved)
+          if (myEpoch !== epoch || ws.current()) {
+            await discardProbe(result.session)
+            return false
+          }
           if (result.session) {
             failures = 0
             wifiFailures = 0
@@ -696,7 +699,10 @@ function createConnector(deps = {}) {
     getState: buildState,
     reconnect,
     connectDevice,
-    cancelPending,
+    cancelPending() {
+      invalidatePending()
+      emit()
+    },
     tryUpgradeToBle,
     resetLimit,
     setManualOffline,

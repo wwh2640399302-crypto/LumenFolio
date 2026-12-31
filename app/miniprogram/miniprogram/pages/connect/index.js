@@ -440,6 +440,9 @@ Page({
   async connectWifi() {
     const address = this.data.address.trim()
     if (!address || this.data.busy) return
+    // 手动选择优先于已发出的历史设备探测，不能等地址验证完才取消。
+    this.attempt = null
+    if (hasGlobalConnector()) connector.cancelPending()
     const request = this.addressRequest = {}
     const previous = workspace.current()
     let session

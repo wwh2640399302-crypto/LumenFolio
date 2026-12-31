@@ -49,6 +49,52 @@ test("地址失败后可重试，离开页面后旧请求不能接管新会话",
   connect.onUnload()
 })
 
+for (const first of ["A", "B"]) {
+  test(`手动输入 B 地址时旧蓝牙重连不能接管会话（${first} 先回包）`, async (t) => {
+    const connector = require("../miniprogram/frame/connector")
+    const home = page("connect")
+    const a = new FrameSession({ kind: "bluetooth", deviceId: "ble-A", async close() {} })
+    const b = new FrameSession({ kind: "wifi", host: "192.0.2.20", async close() {} })
+    a.identity = "aa:bb:cc:dd:ee:00"
+    b.identity = "aa:bb:cc:dd:ee:10"
+    let answerA, answerB
+    a.status = () => new Promise(resolve => { answerA = () => resolve({ identity: a.identity }) })
+    b.status = () => new Promise(resolve => { answerB = () => resolve({ identity: b.identity }) })
+    a.syncClock = b.syncClock = async () => {}
+    t.mock.method(FrameSession, "bluetooth", () => a)
+    t.mock.method(FrameSession, "wifi", () => b)
+    store.set("lastFrame", { identity: a.identity, deviceId: a.link.deviceId })
+    home.setData({ address: b.link.host, hasHistory: true })
+    connector.start()
+    t.after(() => {
+      connector.stop()
+      workspace.attachConnector(null)
+      workspace.close()
+      store.clear()
+    })
+
+    const reconnecting = connector.reconnect("backoff")
+    const manual = home.connectWifi()
+    if (first === "A") {
+      answerA()
+      await reconnecting
+      answerB()
+    } else {
+      answerB()
+      await manual
+      answerA()
+    }
+    await Promise.all([reconnecting, manual])
+    assert.equal(workspace.current()?.identity, b.identity)
+    assert.equal(store.get("lastFrame").identity, b.identity)
+    assert.equal(store.get("lastFrame").deviceId, "")
+    assert.equal(a.closed, true)
+    assert.equal(b.closed, false)
+    assert.equal(connector.getState().connecting, false)
+    assert.equal(home.data.error, "")
+  })
+}
+
 test("未配网时允许先设置网络，断开后清理后台组件和首页的旧网络", async (t) => {
   const connect = page("connect")
   const widgets = page("widgets")

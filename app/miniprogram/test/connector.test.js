@@ -277,6 +277,58 @@ test("自动重连按指数退避最多 3 次后进入 paused 停止风暴", asy
   assert.equal(attempts, MAX_AUTO_RETRIES, "must not retry after hitting limit")
 })
 
+test("后台重连返回时即使新会话已断开，也不能重开旧设备", async () => {
+  const ws = makeWorkspace()
+  const clock = makeFakeClock()
+  let finish
+  const a = makeSession("bluetooth", { statusFn: () => new Promise(resolve => { finish = resolve }) })
+  const b = makeSession("wifi", { identity: "aa:bb:cc:dd:ee:10" })
+  const conn = createConnector({
+    workspace: ws,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    getSavedFrame: () => ({ deviceId: a.link.deviceId, identity: a.identity }),
+    sessionApi: () => ({ FrameSession: { bluetooth: () => a } }),
+  })
+  conn.start()
+  const pending = conn.reconnect("backoff")
+  ws.open(b)
+  const busy = conn.getState().connecting
+  ws.close()
+  finish(a.lastStatus)
+  assert.equal(await pending, false)
+  assert.equal(busy, false)
+  assert.equal(ws.current(), null)
+  assert.equal(a.closed, true)
+  assert.deepEqual(clock.pendingDelays(), [1500])
+})
+
+test("手动选择另一台蓝牙相框后，旧探测失败不能下线新会话或安排重试", async () => {
+  const ws = makeWorkspace()
+  const clock = makeFakeClock()
+  let fail
+  const a = makeSession("bluetooth", { statusFn: () => new Promise((_, reject) => { fail = reject }) })
+  const b = makeSession("bluetooth", { identity: "aa:bb:cc:dd:ee:10", deviceId: "AA:BB:CC:DD:EE:12" })
+  const conn = createConnector({
+    workspace: ws,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    getSavedFrame: () => ({ deviceId: a.link.deviceId, identity: a.identity }),
+    sessionApi: () => ({ FrameSession: { bluetooth: device => device.deviceId === a.link.deviceId ? a : b } }),
+  })
+  conn.start()
+  const pending = conn.reconnect("backoff")
+  assert.equal((await conn.connectDevice(b.link)).session, b)
+  fail({ errCode: 10001 })
+  assert.equal(await pending, false)
+  assert.equal(ws.current(), b)
+  assert.equal(a.closed, true)
+  assert.equal(b.closed, false)
+  assert.equal(conn.getState().btAvailable, true)
+  assert.equal(conn.getState().errorCode, "")
+  assert.deepEqual(clock.pendingDelays(), [])
+})
+
 test("主动离线屏蔽自动重连，手动重连恢复；迟到探测必须关闭", async () => {
   const ws = makeWorkspace()
   const clock = makeFakeClock()
