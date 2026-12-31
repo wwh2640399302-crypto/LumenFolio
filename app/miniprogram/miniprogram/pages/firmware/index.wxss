@@ -49,10 +49,6 @@
   padding-top: 30rpx;
 }
 
-.setting-body > .muted {
-  text-align: center;
-}
-
 .inline-action {
   flex: none;
   width: auto !important;

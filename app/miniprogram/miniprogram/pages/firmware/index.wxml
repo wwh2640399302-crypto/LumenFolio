@@ -89,7 +89,7 @@
 
     <view class="panel-card stack setting-body" wx:if="{{openSection === 'standby'}}">
       <block wx:if="{{connectionKind === 'bluetooth' && wifi && standbyMode !== null}}">
-        <view class="muted">电池供电下的蓝牙待机策略；接入外供时保持 1 秒间歇在线。</view>
+        <view class="muted">电池待机策略，外供时固定 1 秒间歇在线。</view>
         <view class="lock-reason" wx:if="{{wifiBusy || usbBusy || busy}}">{{wifiBusy ? '正在切换待机模式' : usbBusy ? '正在切换 USB 连接模式' : '正在更新固件'}}</view>
         <view class="task-list">
           <view
@@ -120,7 +120,7 @@
             </view>
             <view class="task-content">
               <view class="task-title">间歇</view>
-              <view class="task-meta">平衡省电与响应（推荐，低电自动放慢）</view>
+              <view class="task-meta">平衡省电与响应（默认，低电自动放慢）</view>
             </view>
           </view>
         </view>
@@ -133,7 +133,7 @@
       <view class="empty-card stack" wx:elif="{{!connected}}">
         <view class="line-icon icon-battery"></view>
         <view class="heading">尚未连接相框</view>
-        <view class="muted">蓝牙连接相框后，可在这里选择关闭、间歇或持续。</view>
+        <view class="muted">蓝牙连接相框后，可在这里选择关闭或间歇。</view>
       </view>
       <view wx:elif="{{!wifi && wifiError}}" class="stack">
         <view class="error-banner">{{wifiError}}</view>
@@ -143,7 +143,7 @@
         <view class="loading-bar-shell"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
         <view class="loading-text">正在读取蓝牙待机设置…</view>
       </view>
-      <view class="section-note">电量 ≤5% 时会自动关机保护，接上充电器后会自动恢复唤醒。</view>
+      <view class="section-note">电压 ≤3.5V 自动关机保护，插电后自动恢复。</view>
       <view class="error-banner" wx:if="{{wifi && wifiError}}">{{wifiError}}</view>
     </view>
   </view>
@@ -163,11 +163,11 @@
 
     <view class="panel-card stack setting-body" wx:if="{{openSection === 'usb'}}">
       <block wx:if="{{connectionKind === 'bluetooth' && wifi && usbDiskMode !== null}}">
-        <view class="muted">默认仅供电并正常运行。选择移动磁盘后，只有电脑完成 USB 握手才会暂停轮播并交接 SD 卡；充电器接入不会暂停相框。</view>
+        <view class="muted">默认仅供电运行；选择移动磁盘后，仅连接电脑握手才会暂停轮播并交接 SD 卡，充电器不会触发。</view>
         <view class="lock-reason" wx:if="{{usbBusy || wifiBusy || busy}}">{{usbBusy ? '正在切换 USB 连接模式' : wifiBusy ? '正在保存无线设置' : '正在更新固件'}}</view>
         <view class="task-list">
           <button
-            class="task-bar tone-mint {{usbDiskMode === 0 ? 'selected-bar' : ''}}"
+            class="task-bar {{usbDiskMode === 0 ? 'tone-mint selected-bar' : ''}}"
             data-mode="0"
             hover-class="tap-pressed"
             hover-stay-time="110"
@@ -179,12 +179,12 @@
             </view>
             <view class="task-content">
               <view class="task-title">仅供电与正常运行</view>
-              <view class="task-meta">接入充电器或电脑时仍正常轮播，不把 SD 卡交给电脑</view>
+              <view class="task-meta">接入充电器或电脑时保持轮播，不交出 SD 卡</view>
             </view>
           </button>
 
           <button
-            class="task-bar tone-yellow {{usbDiskMode === 1 ? 'selected-bar' : ''}}"
+            class="task-bar {{usbDiskMode === 1 ? 'tone-yellow selected-bar' : ''}}"
             data-mode="1"
             hover-class="tap-pressed"
             hover-stay-time="110"
@@ -196,13 +196,13 @@
             </view>
             <view class="task-content">
               <view class="task-title">连接电脑作为移动磁盘</view>
-              <view class="task-meta">电脑握手后暂停轮播，紫灯常亮；实际读写时紫灯快闪</view>
+              <view class="task-meta">电脑握手后暂停轮播，紫灯常亮，读写时快闪</view>
             </view>
           </button>
         </view>
         <view class="notice-banner" wx:if="{{usbDiskMessage}}">{{usbDiskMessage}}</view>
         <view class="error-banner" wx:if="{{usbDiskError}}">{{usbDiskError}}</view>
-        <view class="muted">移动磁盘模式下请在电脑上安全弹出；弹出或拔线后相框会重新挂载 SD 卡并恢复轮播。</view>
+        <view class="section-note">移动磁盘模式下请在电脑上安全弹出；弹出或拔线后自动重新挂载并恢复轮播。</view>
       </block>
       <view class="empty-card stack" wx:elif="{{connectionKind === 'wifi'}}">
         <view class="line-icon icon-sd"></view>
@@ -212,7 +212,7 @@
       <view class="empty-card stack" wx:elif="{{!connected}}">
         <view class="line-icon icon-sd"></view>
         <view class="heading">尚未连接相框</view>
-        <view class="muted">蓝牙连接相框后，可在这里选择仅供电与正常运行，或连接电脑作为移动磁盘。</view>
+        <view class="muted">蓝牙连接相框后，可在这里切换仅供电或移动磁盘模式。</view>
       </view>
       <view wx:elif="{{!wifi && wifiError}}" class="stack">
         <view class="error-banner">{{wifiError}}</view>
@@ -275,7 +275,7 @@
               >自定义</view>
             </view>
           </view>
-          <view class="muted">在图库点选照片可单独设置。每张照片刷完后开始计时。</view>
+          <view class="section-note">在图库点选照片可单独设置。每张照片刷完后开始计时。</view>
         </block>
         <view wx:elif="{{playlistBusy}}" class="loading-block">
           <view class="loading-bar-shell"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
