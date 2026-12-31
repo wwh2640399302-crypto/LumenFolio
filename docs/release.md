@@ -13,7 +13,7 @@
 | `app-android` | `LumenFolio-Android-arm64.apk` | `main`、配套 App 标签 |
 | `app-android-unsigned` | `app-release-unsigned.apk` | PR，仅供构建验证，不能直接安装 |
 
-Windows 构建先跑 Go 测试和 `vet`，Android 构建先跑 `mobilepanel` 的 Go 检查。工作流不连接相框，不运行 Python 帧测试、板上解码测试或小程序测试；这些见[回归测试](development.md#回归测试)。小程序不随 `app-v` 标签发布。
+Windows 构建先跑 Go 测试和 `vet`，Android 构建先跑 `mobilepanel` 的 Go 检查。工作流不连接相框，不运行 Python 帧测试、板上解码测试或小程序测试；这些见[回归测试](development.md#回归测试)。小程序不随 `app-v` 标签发布，其版本号同步与上传前检查见[小程序发布检查清单](../app/miniprogram/RELEASE_CHECKLIST.md)。
 
 ## 发布带注释的标签
 

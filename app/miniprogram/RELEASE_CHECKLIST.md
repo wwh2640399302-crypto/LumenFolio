@@ -2,12 +2,14 @@
 
 ## 版本与产物
 
+- [ ] 小程序版本号每段均为单数字（`0.x.x`），与 CLI 上传参数 `--version` 保持一致（CLI 上传不会自动修改源码中的版本号）。
 - [ ] `CHANGELOG.md` 顶部版本号与本次发布一致。
 - [ ] `README.md` 当前版本号已同步。
-- [ ] 设置页页脚 `Rev 0.x.x` 已同步，且每段版本号均为单数字。
+- [ ] `miniprogram/pages/firmware/index.js` 设置页页脚 `footerText`（`Rev 0.x.x`）已同步。
 - [ ] `project.config.json`、`app.json` 无临时调试配置。
+- [ ] 固件 `main/release.json` 的 `name` 使用 `-release` / `-dev` 后缀（界面由 `shortReleaseName()` 显示为 `-Rel` / `-Dev`），`build` 单调递增。
 - [ ] 本次未改固件时，确认内置固件清单与 `ota-a` / `ota-b` 仍来自同一构建。
-- [ ] 本次改固件时，先运行 `python app/miniprogram/scripts/package-firmware.py --build`，再运行 `--check`。
+- [ ] 本次改固件或 `main/release.json` 时，先运行 `python app/miniprogram/scripts/package-firmware.py --build`（或重编签名 `build/release` 后直接运行该脚本），再运行 `--check`。
 
 ## 自动检查
 

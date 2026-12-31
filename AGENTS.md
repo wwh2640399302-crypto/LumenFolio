@@ -66,3 +66,11 @@ LumenFolio 的 Windows 配套 App 位于 `app/pc/`，Android 配套 App 位于 `
 
 - **双端同步**。新增、调整或修复 App 功能，以及变更 App 使用的相框接口时，必须在同一变更中同步更新 Windows 和 Android，并验证两端受影响的操作。
 - 取景、抖动和帧编码复用同一套 Go 实现。两端的界面和交互按各自平台设计。
+
+## 六、版本号同步准则
+
+固件与小程序版本各自递增，但每次发版或上传必须把同一条线内的版本字段一次改齐：
+
+- **小程序版本**（每段单数字 `0.x.x`，CLI `--version` 不会自动改源码）：上传或发版前必须同步更新 `app/miniprogram/miniprogram/pages/firmware/index.js` 的 `footerText`（`Rev 0.x.x`）、`app/miniprogram/README.md` 当前版本号、`app/miniprogram/CHANGELOG.md` 顶部记录，再执行微信开发者工具 CLI 上传；完整检查项见 `app/miniprogram/RELEASE_CHECKLIST.md`。
+- **固件版本**（单一来源 `main/release.json`）：`name` 仅使用 `-release` 或 `-dev` 后缀，`version` 为三段数字，`build` 单调递增；小程序界面通过 `shortReleaseName()` 自动缩写为 `-Rel` / `-Dev`，升级判定仅看硬件型号与 `build` 号。
+- **内置分包一致性**：只要改动固件源码或 `main/release.json`，必须重新构建签名 release 并运行 `app/miniprogram/scripts/package-firmware.py`（及 `--check`），使 `build/release/LumenFolio.bin`、`frame/firmware-manifest.js`、`ota-a/image.js`、`ota-b/image.js` 来自同一份构建产物。
