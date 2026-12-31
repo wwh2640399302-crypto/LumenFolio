@@ -167,3 +167,79 @@ test("图库换卡时清理拖动状态且丢弃旧卡排序失败回滚", async
   assert.deepEqual(page.data.pictures, [])
   assert.equal(page.data.orderBusy, false)
 })
+
+test("图库跨板切换会话时取消拖动并阻止按新板列表提交排序", async () => {
+  installRuntime()
+  const orderCalls = []
+  const sessionA = {
+    identity: "aa:bb:cc:dd:ee:01",
+    link: { kind: "bluetooth" },
+    lastStatus: { identity: "aa:bb:cc:dd:ee:01", mounted: true, card_id: 1, usb_revision: 0, storage_generation: 1, gallery_version: 1 },
+    playlist(rule, guard) { orderCalls.push({ rule, guard }); return Promise.resolve({}) },
+  }
+  const sessionB = {
+    identity: "aa:bb:cc:dd:ee:02",
+    link: { kind: "bluetooth" },
+    lastStatus: { identity: "aa:bb:cc:dd:ee:02", mounted: true, card_id: 2, usb_revision: 0, storage_generation: 1, gallery_version: 1 },
+    playlist(rule, guard) { orderCalls.push({ rule, guard }); return Promise.resolve({}) },
+  }
+  let currentSession = sessionA
+  const modulePath = path.resolve(__dirname, "../miniprogram/pages/gallery/index.js")
+  const workspacePath = require.resolve("../miniprogram/frame/workspace")
+  const original = require.cache[workspacePath]
+  require.cache[workspacePath] = {
+    id: workspacePath,
+    filename: workspacePath,
+    loaded: true,
+    exports: { current: () => currentSession, subscribe: () => () => {} },
+  }
+  let def = null
+  const originalPage = global.Page
+  global.Page = (d) => { def = d }
+  try {
+    delete require.cache[modulePath]
+    require(modulePath)
+  } finally {
+    global.Page = originalPage
+    if (original) require.cache[workspacePath] = original
+    else delete require.cache[workspacePath]
+  }
+  const page = { setData(patch) { Object.assign(this.data, patch) } }
+  Object.assign(page, def)
+  page.cancelPrefetch = () => {}
+  page.cancelThumb = () => {}
+  page.holdPreview = () => {}
+  page.focusCurrent = () => {}
+  page.refresh = () => {}
+  page.data = {
+    pictures: [{ id: "a1.bin", name: "a1" }, { id: "a2.bin", name: "a2" }],
+    dragPressedIndex: 0,
+    draggingIndex: 0,
+    busy: false,
+    orderBusy: true,
+    snapshot: false,
+    diskBusy: false,
+    renameOpen: false,
+    sd: "1/2",
+    next: "",
+    selected: "",
+    preview: "",
+    error: "",
+  }
+  page.cachedSession = sessionA
+  page.dragActive = true
+  page.dragFrom = 0
+  page.dragTo = 1
+  page.previewRequest = 0
+
+  currentSession = sessionB
+  page.showSession(sessionB, true)
+  assert.equal(page.dragActive, false)
+  assert.equal(page.data.orderBusy, false)
+  assert.equal(page.data.dragPressedIndex, -1)
+  assert.equal(page.data.draggingIndex, -1)
+
+  page.data.pictures = [{ id: "b1.bin", name: "b1" }, { id: "b2.bin", name: "b2" }]
+  await page.onDragTouchEnd()
+  assert.equal(orderCalls.length, 0)
+})

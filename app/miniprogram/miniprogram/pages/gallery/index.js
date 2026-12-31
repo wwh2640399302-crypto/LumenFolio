@@ -200,6 +200,7 @@ Page({
       this.picturesVolume = null
       this.cancelPrefetch()
       this.cancelThumb()
+      this.resetDragState()
       this.previewRequest += 1
       this.loadingSession = null
       this.refreshPending = false
@@ -240,7 +241,7 @@ Page({
       connected: Boolean(session), selected: "", preview: "", previewLoading: false,
       previewError: "", renameOpen: false, renameValue: "", renameBusy: false, error: "",
       // 同一次绘制中切换清单与只读标记，避免已命中缓存时先绘制空列表。
-      ...(changedSession ? { sd: "", sdMounted: false, busy: false, orderBusy: false } : {}),
+      ...(changedSession ? { sd: "", sdMounted: false, busy: false, orderBusy: false, dragPressedIndex: -1, draggingIndex: -1 } : {}),
       ...(keepPreview ? retain : {}),
       ...(showSaved ? {
         pictures, snapshot: !verified && Boolean(pictures.length), next: verified ? saved.next : "",
@@ -765,7 +766,7 @@ Page({
     this.setData({ dragPressedIndex: -1, draggingIndex: -1, pictures: next, orderBusy: true, error: "" })
 
     const session = workspace.current()
-    if (!session) {
+    if (!session || (this.cachedSession && session !== this.cachedSession)) {
       this.setData({ orderBusy: false })
       return
     }
