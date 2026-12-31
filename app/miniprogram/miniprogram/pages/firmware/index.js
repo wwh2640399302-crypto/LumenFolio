@@ -16,11 +16,11 @@ const wifiApi = require("../../frame/wifi")
 const { wifiBrief, standbyInfo, usbDiskInfo } = wifiApi
 const { userMessage } = require("../../frame/errors")
 const { rememberedAddress, forgetAddress } = require("../../frame/session")
-const { withTimeout } = require("../../frame/async")
+const { playlistChanged, clearPlaylist, syncPlaylist } = require("../../frame/playlist-form")
 const { readStorage, writeStorage, removeStorage } = require("../../frame/storage")
 const { subscribeSession, unsubscribePage } = require("../../frame/page-session")
 const { bumpWifiToken, submitWifiForm } = require("../../frame/wifi-form")
-const { storageSnapshot, isFreshStorage, frameVolumeGuard } = require("../../frame/widget-target")
+const { isFreshStorage } = require("../../frame/widget-target")
 const memoFont = require("../../frame/memo-font")
 
 function bluetoothMacFromIdentity(identity) {
@@ -133,13 +133,12 @@ Page({
     })
     if (this.owner !== session) {
       this.owner = session
-      this.playlistSession = null
-      this.playlistStorage = null
+      clearPlaylist(this)
       this.wifiSession = null
       this.wifiToken = (this.wifiToken || 0) + 1
       this.image = null
       this.setData({
-        playlist: null, playlistError: "", resetMessage: "",
+        resetMessage: "",
         selected: "", version: "", error: "",
         ...(keepConfirmed ? {} : { progress: "", otaPercent: -1 }),
         deviceName: "", deviceNameEditing: false, deviceNameDraft: "", deviceNameBusy: false,
@@ -189,7 +188,7 @@ Page({
       this.refreshUpgradeLock(null)
       return
     }
-    if (!(this.data.playlist && this.playlistSession === session &&
+    if (!(this.data.playlist && !this.data.playlistBusy && this.playlistSession === session &&
         isFreshStorage(this.playlistStorage, session.lastStatus))) {
       this.setData({ playlistError: "", resetMessage: "" })
       this.syncPlaylist()
@@ -361,14 +360,19 @@ Page({
       deviceName,
       ...nameUpdate,
     })
+    const restored = this.missingCard && status?.mounted === true
+    this.missingCard = status?.mounted === false
+    const changed = session && playlistChanged(this, session)
     if (this.data.diskBusy) {
       clearTimeout(this.usbTimer)
       this.usbTimer = null
-      this.playlistTicket = (this.playlistTicket || 0) + 1
-      if (this.data.playlistBusy) this.setData({ playlistBusy: false })
-    } else if (session && wasLocked && session === this.pageSession && !this.data.playlistBusy) {
+    } else if (session && wasLocked && (!this.data.wifi || this.data.openSection === "usb")) {
+      this.loadWifi()
+    }
+    if (this.data.diskBusy || this.missingCard) {
+      if (this.playlistStorage || this.data.playlist) clearPlaylist(this)
+    } else if (session && (changed || ((wasLocked || restored) && !this.data.playlistBusy))) {
       this.syncPlaylist()
-      if (!this.data.wifi || this.data.openSection === "usb") this.loadWifi()
     }
     this.refreshUpgradeLock(status)
     this.renderDeviceInfo(session, status)
@@ -563,37 +567,16 @@ Page({
     }
   },
 
-  async syncPlaylist(rule) {
-    const session = workspace.current()
-    if (!session || this.data.diskBusy) return
-    const ticket = this.playlistTicket = (this.playlistTicket || 0) + 1
-    const snap = rule ? null : storageSnapshot(session.lastStatus)
-    this.setData({ playlistBusy: true, playlistError: "" })
-    this.refreshUpgradeLock()
-    try {
-      const guard = rule ? frameVolumeGuard(this.playlistStorage || storageSnapshot(session.lastStatus)) : ""
-      const playlist = await withTimeout(session.playlist(rule, guard), 10000, "读取相框设置超时，请重试")
-      if (session !== workspace.current() || ticket !== this.playlistTicket) return
-      this.playlistSession = session
-      this.playlistStorage = snap
-      this.setData({
-        playlist,
-        duration: durationLabel(playlist.minutes),
-        isCustomDuration: !DURATION_PRESETS.some((item) => item.minutes === Number(playlist.minutes)),
-      })
-    } catch (error) {
-      if (ticket === this.playlistTicket) {
-        this.setData({
-          playlistError: userMessage(error, "读取相框设置失败，请检查连接后重试。"),
-          playlist: this.data.playlist,
-        })
-      }
-    } finally {
-      if (ticket === this.playlistTicket) {
-        this.setData({ playlistBusy: false })
-        this.refreshUpgradeLock()
-      }
-    }
+  syncPlaylist(rule) {
+    return syncPlaylist(this, workspace, rule, 10000)
+  },
+
+  applyPlaylist(playlist) {
+    this.setData({
+      playlist,
+      duration: durationLabel(playlist.minutes),
+      isCustomDuration: !DURATION_PRESETS.some((item) => item.minutes === Number(playlist.minutes)),
+    })
   },
 
   retryPlaylist() {
@@ -605,26 +588,24 @@ Page({
     this.syncPlaylist({ enabled: event.detail.value, minutes: this.data.playlist.minutes })
   },
 
-  chooseDefault() {
+  chooseDefault(custom = false) {
+    const ticket = this.playlistTicket
     const session = workspace.current()
-    if (!session || this.data.diskBusy || this.data.playlistBusy || this.data.busy) return
-    chooseDuration(false, (minutes) => {
-      if (session !== workspace.current() || !this.data.playlist || this.data.playlistBusy || this.data.busy) return
+    if (!session || !this.data.playlist || this.data.diskBusy || this.data.playlistBusy || this.data.busy) return
+    const save = (minutes) => {
+      if (session !== workspace.current() || ticket !== this.playlistTicket ||
+          !this.data.playlist || this.data.playlistBusy || this.data.busy) return
       this.syncPlaylist({ enabled: this.data.playlist.enabled, minutes })
-    })
+    }
+    if (custom === true) promptCustomDuration(save)
+    else chooseDuration(false, save)
   },
 
   selectPresetDuration(event) {
     const session = workspace.current()
     if (!session || !this.data.playlist || this.data.diskBusy || this.data.playlistBusy || this.data.busy) return
     const raw = event.currentTarget.dataset.minutes
-    if (raw === "custom") {
-      promptCustomDuration((minutes) => {
-        if (session !== workspace.current() || !this.data.playlist || this.data.playlistBusy || this.data.busy) return
-        this.syncPlaylist({ enabled: this.data.playlist.enabled, minutes })
-      })
-      return
-    }
+    if (raw === "custom") return this.chooseDefault(true)
     const minutes = Number(raw)
     if (!Number.isFinite(minutes) || minutes <= 0 || minutes === Number(this.data.playlist.minutes)) return
     this.syncPlaylist({ enabled: this.data.playlist.enabled, minutes })

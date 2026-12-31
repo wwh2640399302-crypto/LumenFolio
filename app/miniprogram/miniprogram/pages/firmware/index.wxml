@@ -251,7 +251,7 @@
           <view class="task-meta" wx:if="{{connected && playlist}}">默认展示 {{duration}}</view>
         </view>
       </view>
-      <view class="task-pill" wx:if="{{connected}}">{{diskBusy ? '电脑占用' : playlist ? (playlist.enabled ? '已开启' : '已关闭') : playlistError ? '读取失败' : '读取中'}}</view>
+      <view class="task-pill" wx:if="{{connected}}">{{diskBusy ? '电脑占用' : cardMissing ? '未插卡' : playlist ? (playlist.enabled ? '已开启' : '已关闭') : playlistError ? '读取失败' : '读取中'}}</view>
       <view class="disclosure {{openSection === 'playlist' ? 'expanded' : ''}}"></view>
     </view>
 
@@ -262,9 +262,10 @@
         <view class="muted">连接相框后选择默认展示时长，并在图库调整每张画面的播放顺序。</view>
       </view>
       <block wx:else>
-        <block wx:if="{{playlist}}">
-          <view class="lock-reason" wx:if="{{diskBusy || playlistBusy || busy}}">
-            {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : playlistBusy ? '正在同步轮播设置' : '相框正在执行其他任务'}}
+        <view class="lock-reason" wx:if="{{diskBusy || cardMissing}}">{{liveActivity}}</view>
+        <block wx:elif="{{playlist}}">
+          <view class="lock-reason" wx:if="{{playlistBusy || busy}}">
+            {{playlistBusy ? '正在同步轮播设置' : '相框正在执行其他任务'}}
           </view>
           <view class="row-between">
             <view class="heading">画面轮播</view>

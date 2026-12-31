@@ -14,9 +14,10 @@ const { subscribeSession, unsubscribePage } = require("../../frame/page-session"
 const { readStorage } = require("../../frame/storage")
 const { fetchThumbnailWithRetry } = require("../../frame/thumb-loader")
 
+const { playlistChanged, clearPlaylist, syncPlaylist } = require("../../frame/playlist-form")
 const { types, readWidgetList } = require("../../frame/widget-list")
 const {
-  storageSnapshot, sameStorage, sameVolume, isFreshStorage, checkWidgetTarget, frameVolumeGuard,
+  storageSnapshot, sameStorage, sameVolume, isFreshStorage, checkWidgetTarget,
 } = require("../../frame/widget-target")
 
 function isDarkTheme() {
@@ -78,10 +79,16 @@ Page({
     if (changed || this.data.diskBusy) this.setData({ itemsReady: false })
     const restored = this.missingCard && status?.mounted === true
     this.missingCard = status?.mounted === false
-    if (session && (wasLocked || restored || changed) && !this.data.diskBusy && !this.missingCard && this.pageSession === session) {
-      if (!this.data.kind) this.loadItems()
-      else if (this.data.kind === "weather" && !this.data.editingPlace) this.syncPlaylist()
+    const weather = this.data.kind === "weather"
+    if (this.data.diskBusy || this.missingCard) {
+      if (weather && (this.playlistStorage || this.data.playlist)) clearPlaylist(this)
+      return
     }
+    if (!session || session !== this.pageSession) return
+    const refresh = wasLocked || restored || changed
+    if (!this.data.kind && refresh) this.loadItems()
+    if (weather && (playlistChanged(this, session) ||
+        (refresh && !this.data.editingPlace && !this.data.playlistBusy))) this.syncPlaylist()
   },
 
   bindSession(session) {
@@ -159,27 +166,40 @@ Page({
     }
   },
 
-  cancelPending() {
-    this.listTicket = (this.listTicket || 0) + 1
-    this.fontTicket = (this.fontTicket || 0) + 1
+  /** 取消原卡的天气预览、更新轮询与定位回调。 */
+  cancelWeatherTasks() {
     if (this.weatherPreviewSignal) {
       this.weatherPreviewSignal.aborted = true
       this.weatherPreviewSignal.cancel?.()
       this.weatherPreviewSignal = null
     }
-    this.cancelSave()
-    this.setData({ itemsLoading: false, playlistBusy: false, weatherBusy: false, weatherPreviewLoading: false, fontLoading: false })
-    this.pageSession = null
-    this.playlistTicket = (this.playlistTicket || 0) + 1
     this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
     this.clearWeatherThumb()
     this.locationTicket = (this.locationTicket || 0) + 1
     this.citySearchTicket = (this.citySearchTicket || 0) + 1
-    if (this.data.locating || this.data.searchingCity) {
-      this.setData({ locating: false, searchingCity: false })
-    }
     this.weatherTicket = (this.weatherTicket || 0) + 1
     clearTimeout(this.weatherTimer)
+    this.setData({ locating: false, searchingCity: false, weatherBusy: false, weatherPreviewLoading: false })
+  },
+
+  clearWeatherSettings() {
+    this.cancelWeatherTasks()
+    this.setData({
+      weatherVisible: false, weatherReady: false, weatherLabel: "", weatherPlaceLabel: "",
+      editingPlace: false, cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1,
+      weatherError: "", weatherPreviewError: "",
+    })
+  },
+
+  cancelPending() {
+    this.listTicket = (this.listTicket || 0) + 1
+    this.fontTicket = (this.fontTicket || 0) + 1
+    this.playlistTicket = (this.playlistTicket || 0) + 1
+    if (this.data.playlistBusy) this.playlistStorage = null
+    this.cancelWeatherTasks()
+    this.cancelSave()
+    this.setData({ itemsLoading: false, playlistBusy: false, fontLoading: false })
+    this.pageSession = null
     clearTimeout(this.paintTimer)
   },
 
@@ -253,20 +273,10 @@ Page({
 
   back() {
     this.cancelSave()
-    this.weatherTicket = (this.weatherTicket || 0) + 1
+    this.cancelWeatherTasks()
     this.playlistTicket = (this.playlistTicket || 0) + 1
     this.fontTicket = (this.fontTicket || 0) + 1
-    this.setData({ playlistBusy: false, weatherBusy: false, weatherPreviewLoading: false, fontLoading: false, fontFallback: false })
-    clearTimeout(this.weatherTimer)
-    this.weatherPreviewTicket = (this.weatherPreviewTicket || 0) + 1
-    if (this.weatherPreviewSignal) {
-      this.weatherPreviewSignal.aborted = true
-      this.weatherPreviewSignal.cancel?.()
-      this.weatherPreviewSignal = null
-    }
-    this.clearWeatherThumb()
-    this.locationTicket = (this.locationTicket || 0) + 1
-    this.citySearchTicket = (this.citySearchTicket || 0) + 1
+    this.setData({ playlistBusy: false, fontLoading: false, fontFallback: false })
     clearTimeout(this.paintTimer)
     this.buffer = null
     this.setData({
@@ -817,53 +827,31 @@ Page({
     if (!this.data.playlistBusy && !this.data.diskBusy) this.syncPlaylist()
   },
 
-  async syncPlaylist(rule) {
-    const session = workspace.current()
-    if (!session || this.data.diskBusy || this.data.cardMissing) return
-    const ticket = this.playlistTicket = (this.playlistTicket || 0) + 1
-    const snap = rule ? null : storageSnapshot(session.lastStatus)
-    this.setData({ playlistBusy: true, playlistError: "" })
-    try {
-      const guard = rule ? frameVolumeGuard(this.playlistStorage || storageSnapshot(session.lastStatus)) : ""
-      const playlist = await session.playlist(rule, guard)
-      if (rule) this.invalidateList(session)
-      if (session !== workspace.current() || ticket !== this.playlistTicket) return
-      this.playlistSession = session
-      this.playlistStorage = snap
-      const weatherReady = Boolean(playlist.weather && playlist.weather.location_configured &&
-        location.isValidCoordinate(playlist.weather.latitude, playlist.weather.longitude))
-      const weatherVisible = Boolean(weatherReady && playlist.weather.configured && playlist.weather.enabled)
-      const weatherPlaceLabel = playlist.weather ? location.placeLabel(playlist.weather) : ""
-      this.citySearchTicket = (this.citySearchTicket || 0) + 1
-      this.setData({
-        playlist, duration: durationLabel(playlist.minutes),
-        weatherLabel: playlist.weather ? durationLabel(playlist.weather.minutes) : "",
-        editingPlace: false, searchingCity: false,
-        cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1,
-        weatherPlaceLabel,
-        weatherReady,
-        weatherVisible,
-      })
-      if (weatherReady && !weatherPlaceLabel) this.backfillWeatherCity()
-      if (playlist.weather && playlist.weather.busy) this.watchWeather(session)
-      else {
-        this.setData({ weatherBusy: false })
-        if (weatherVisible) {
-          if (!(this.data.weatherPreview && !rule && isFreshStorage(this.weatherPreviewStorage, session.lastStatus))) {
-            this.loadWeatherPreview(session)
-          }
-        }
-      }
-    } catch (error) {
-      if (ticket === this.playlistTicket) {
-        this.setData({
-          playlistError: userMessage(error, "读取相框设置失败，请检查连接后重试。"),
-          playlist: this.data.playlist,
-        })
-      }
-    } finally {
-      if (ticket === this.playlistTicket) this.setData({ playlistBusy: false })
-    }
+  syncPlaylist(rule) {
+    return syncPlaylist(this, workspace, rule)
+  },
+
+  applyPlaylist(playlist, session, rule) {
+    if (rule) this.invalidateList(session)
+    const weatherReady = Boolean(playlist.weather && playlist.weather.location_configured &&
+      location.isValidCoordinate(playlist.weather.latitude, playlist.weather.longitude))
+    const weatherVisible = Boolean(weatherReady && playlist.weather.configured && playlist.weather.enabled)
+    const weatherPlaceLabel = playlist.weather ? location.placeLabel(playlist.weather) : ""
+    this.citySearchTicket = (this.citySearchTicket || 0) + 1
+    this.setData({
+      playlist, duration: durationLabel(playlist.minutes),
+      weatherLabel: playlist.weather ? durationLabel(playlist.weather.minutes) : "",
+      editingPlace: false, searchingCity: false,
+      cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1,
+      weatherPlaceLabel,
+      weatherReady,
+      weatherVisible,
+    })
+    if (weatherReady && !weatherPlaceLabel) this.backfillWeatherCity()
+    if (playlist.weather?.busy) return this.watchWeather(session)
+    this.setData({ weatherBusy: false })
+    const cached = this.data.weatherPreview && !rule && isFreshStorage(this.weatherPreviewStorage, session.lastStatus)
+    if (weatherVisible && !cached) this.loadWeatherPreview(session)
   },
 
   updateWeather(change) {
@@ -931,7 +919,10 @@ Page({
       wx.showToast({ title: "正在同步天气设置，请稍候", icon: "none" })
       return
     }
-    chooseDuration(false, (minutes) => this.updateWeather({ minutes }))
+    const ticket = this.playlistTicket
+    chooseDuration(false, (minutes) => {
+      if (ticket === this.playlistTicket) this.updateWeather({ minutes })
+    })
   },
 
   chooseHours() {
@@ -943,10 +934,13 @@ Page({
       wx.showToast({ title: "正在同步天气设置，请稍候", icon: "none" })
       return
     }
+    const ticket = this.playlistTicket
     const choices = [6, 12, 24]
     wx.showActionSheet({
       itemList: choices.map((hours) => `${hours} 小时`),
-      success: ({ tapIndex }) => this.updateWeather({ hours: choices[tapIndex] }),
+      success: ({ tapIndex }) => {
+        if (ticket === this.playlistTicket) this.updateWeather({ hours: choices[tapIndex] })
+      },
     })
   },
 

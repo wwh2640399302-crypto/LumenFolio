@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict")
 const fs = require("node:fs")
 const path = require("node:path")
+const { storageSnapshot } = require("../miniprogram/frame/widget-target")
 
 const current = { session: null }
 let pageDefinition = null
@@ -105,6 +106,8 @@ function loadPage(session, options = {}) {
   page.data.title = "天气"
   page.data.body = ""
   page.pageSession = session
+  page.playlistSession = session
+  page.playlistStorage = storageSnapshot(session.lastStatus)
   page.pageHidden = false
   return { page, runtime }
 }
@@ -121,6 +124,8 @@ function baseWeather(overrides = {}) {
 function makeSession(weather) {
   let currentWeather = { ...weather }
   return {
+    identity: "frame",
+    lastStatus: { identity: "frame", mounted: true, card_id: 10, usb_revision: 0, storage_generation: 1 },
     locationResult: () => Promise.resolve({ latitude: 31.2304, longitude: 121.4737 }),
     lookupCalls: [],
     lookupPlaceResult: { province: "上海市", city: "上海市", name: "黄浦区" },
