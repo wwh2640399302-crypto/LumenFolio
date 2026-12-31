@@ -974,7 +974,23 @@ void test_blank_widget_visibility()
     frame.resize(kBlankEpdFrameBytes);
     frame.insert(frame.end(), source.begin() + photo_frame().size(), source.end());
     check(board_sd_save_frame(name, frame.data(), frame.size(), true) == ESP_OK, "overwrite blank template");
-    check(!playlist_frame_visible(name), "unregistered memo hidden");
+    check(!playlist_frame_visible(name), "unregistered memo hidden from carousel");
+    check(playlist_frame_manageable(name), "unregistered non-empty memo manageable in gallery");
+    FrameState memo_state = {};
+    check(playlist_frame_state(name, memo_state) && memo_state.exists && memo_state.has_user_content &&
+              !memo_state.registered && !memo_state.enabled && !memo_state.carousel,
+          "unregistered memo state reports saved but not registered");
+    check(playlist_browse_page("", 5, page) == ESP_OK && page.count == 1 &&
+              std::strcmp(page.names[0], name) == 0,
+          "unregistered non-empty memo listed in gallery");
+    std::vector<uint8_t> blank_cal(kBlankComponentMaxBytes);
+    size_t blank_cal_size = 0;
+    check(build_canonical_blank_component(WidgetKind::calendar, blank_cal.data(), blank_cal.size(),
+                                          blank_cal_size) && blank_cal_size > 0,
+          "generate blank calendar");
+    blank_cal.resize(blank_cal_size);
+    write_bytes(test_path("LumenFolio/LF-calendar.bin"), blank_cal);
+    check(!playlist_frame_manageable("LF-calendar.bin"), "blank unregistered calendar stays hidden");
     check(playlist_register_widget(name) == ESP_OK && playlist_frame_count() == 1, "first save registers memo");
     load_playlist(true);
     check(playlist_frame_visible(name), "registered memo survives restart");

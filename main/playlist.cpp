@@ -245,7 +245,7 @@ bool component_manageable_locked(const char *name)
     }
     if (!board_sd_is_component_frame(name)) return false;
     PhotoRule rule = {};
-    if (!explicit_rule_locked(name, rule)) return false;
+    if (!explicit_rule_locked(name, rule)) return widget_has_user_data_locked(name);
     if (!lumenfolio::storage::system_template_name(name)) return true;
     return widget_has_user_data_locked(name);
 }
