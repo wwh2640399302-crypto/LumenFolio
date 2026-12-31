@@ -656,7 +656,7 @@ Page({
   async selectStandbyMode(event) {
     const mode = Number(event.currentTarget.dataset.mode)
     const session = workspace.current()
-    if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy || this.data.busy || ![0, 1, 2].includes(mode)) return
+    if (!session || session.link.kind !== "bluetooth" || this.data.wifiBusy || this.data.busy || ![0, 1].includes(mode)) return
     if (mode === this.data.standbyMode || this.data.usbBusy) return
     const token = this.wifiToken = (this.wifiToken || 0) + 1
     this.setData({ wifiBusy: true, wifiError: "" })

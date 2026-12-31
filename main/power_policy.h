@@ -46,25 +46,25 @@ constexpr Level classify(int millivolts, uint8_t percent, bool powered, bool lat
     return percent <= 20 ? Level::protect : Level::normal;
 }
 
-/** @brief 保护档限制持续广播，保留用户主动关闭随时蓝牙的选择。 */
+/** @brief 仅保留关闭(0)与间歇(1)，兼容旧值 2 归一到间歇。 */
 constexpr uint8_t effective_mode(uint8_t configured, Level level)
 {
     if (level == Level::shutdown) return 0;
-    if (level == Level::protect && configured == 2) return 1;
-    return configured;
+    return configured == 0 ? 0 : 1;
 }
 
-/** @brief 已连接的空闲链路可随控制器自动浅睡，持续档保留常醒语义。 */
-constexpr bool allow_idle_sleep(uint8_t mode, bool keep_ble, bool connected)
+/** @brief 已连接或开启间歇蓝牙时均允许自动浅睡。 */
+constexpr bool allow_idle_sleep(uint8_t /*mode*/, bool keep_ble, bool connected)
 {
-    return mode != 2 && (keep_ble || connected);
+    return keep_ble || connected;
 }
 
-/** @brief 配对窗口、外部供电或 OTA 待确认重连保持快速广播，电池后台白名单广播按电量调整。单位为 0.625 ms。 */
-constexpr uint16_t interval(uint8_t configured, Level level, bool pairing, bool powered = false,
+/** @brief 仅配对窗口与 OTA 待确认重连保持 100 ms 快广播；外供统一 1 s 间歇，电池保护档放慢到 5 s。单位 0.625 ms。 */
+constexpr uint16_t interval(uint8_t /*configured*/, Level level, bool pairing, bool powered = false,
                             bool fast_bonded = false)
 {
-    if (pairing || powered || fast_bonded || effective_mode(configured, level) == 2) return 160;
+    if (pairing || fast_bonded) return 160;
+    if (powered) return 1600;
     return level == Level::protect ? 8000 : 1600;
 }
 

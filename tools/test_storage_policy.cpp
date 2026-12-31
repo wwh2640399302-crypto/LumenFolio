@@ -126,8 +126,14 @@ void test_battery_history()
     check(allow_idle_sleep(0, false, true), "idle connection allows automatic light sleep");
     check(!allow_idle_sleep(0, false, false), "unconnected off mode follows deep sleep timeout");
     check(allow_idle_sleep(1, true, false), "intermittent advertising allows light sleep");
-    check(!allow_idle_sleep(2, true, true), "continuous mode stays responsive");
+    check(allow_idle_sleep(2, true, true), "legacy mode 2 normalizes to intermittent light sleep");
+    check(effective_mode(2, Level::normal) == 1 && effective_mode(0, Level::normal) == 0,
+          "effective_mode normalizes legacy mode 2 to intermittent");
     check(interval(0, Level::normal, false, false, false) == 1600, "battery normal stays 1s bonded adv");
+    check(interval(0, Level::normal, false, true, false) == 1600, "external power upgrades off mode to 1s adv");
+    check(interval(1, Level::normal, false, true, false) == 1600, "external power keeps intermittent 1s adv");
+    check(interval(2, Level::normal, false, false, false) == 1600, "legacy mode 2 uses 1s intermittent adv");
+    check(interval(0, Level::normal, true, false, false) == 160, "pairing window keeps 100ms adv");
     check(interval(0, Level::normal, false, false, true) == 160, "post-OTA normal verify speeds up bonded adv");
     check(interval(1, Level::protect, false, false, false) == 8000, "battery protect stays 5s bonded adv");
     check(interval(1, Level::protect, false, false, true) == 160, "post-OTA protect verify speeds up bonded adv");

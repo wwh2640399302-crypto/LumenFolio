@@ -89,7 +89,7 @@
 
     <view class="panel-card stack setting-body" wx:if="{{openSection === 'standby'}}">
       <block wx:if="{{connectionKind === 'bluetooth' && wifi && standbyMode !== null}}">
-        <view class="muted">电池供电下的蓝牙待机策略；接入 USB 供电时始终保持在线。</view>
+        <view class="muted">电池供电下的蓝牙待机策略；接入外供时保持 1 秒间歇在线。</view>
         <view class="lock-reason" wx:if="{{wifiBusy || usbBusy || busy}}">{{wifiBusy ? '正在切换待机模式' : usbBusy ? '正在切换 USB 连接模式' : '正在更新固件'}}</view>
         <view class="task-list">
           <view
@@ -121,22 +121,6 @@
             <view class="task-content">
               <view class="task-title">间歇</view>
               <view class="task-meta">平衡省电与响应（推荐，低电自动放慢）</view>
-            </view>
-          </view>
-
-          <view
-            class="task-bar {{standbyMode === 2 ? 'tone-mint selected-bar' : ''}} {{wifiBusy || usbBusy || busy ? 'is-disabled' : ''}}"
-            data-mode="2"
-            hover-class="tap-pressed"
-            hover-stay-time="110"
-            bindtap="selectStandbyMode"
-          >
-            <view class="check-circle {{standbyMode === 2 ? 'solid' : ''}}">
-              <view class="line-icon sm icon-check" wx:if="{{standbyMode === 2}}"></view>
-            </view>
-            <view class="task-content">
-              <view class="task-title">持续</view>
-              <view class="task-meta">随时秒连，耗电略高（低电自动转为省电）</view>
             </view>
           </view>
         </view>

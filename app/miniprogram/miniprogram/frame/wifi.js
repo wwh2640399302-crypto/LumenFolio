@@ -80,14 +80,13 @@ function validationError(ssid, password) {
 const STANDBY_META = {
   0: { short: "关闭", desc: "关闭 · 空闲 2 分钟深睡" },
   1: { short: "间歇", desc: "低频广播浅睡" },
-  2: { short: "持续", desc: "持续 · 高频广播不休眠" },
 }
 
-/** 解析固件返回的蓝牙待机档位 standby_mode（0/1/2）。 */
+/** 解析固件返回的蓝牙待机档位 standby_mode（0/1，旧值 2 归一为 1）。 */
 function standbyMode(wifi) {
   if (!wifi) return null
   if (typeof wifi.standby_mode === "number" && Number.isFinite(wifi.standby_mode)) {
-    return Math.min(2, Math.max(0, Math.trunc(wifi.standby_mode)))
+    return Math.min(1, Math.max(0, Math.trunc(wifi.standby_mode)))
   }
   return null
 }

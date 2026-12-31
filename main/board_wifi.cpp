@@ -98,7 +98,7 @@ uint32_t now_ms()
 {
     return static_cast<uint32_t>(esp_timer_get_time() / 1000);
 }
-std::atomic<uint8_t> standby_mode{0};
+std::atomic<uint8_t> standby_mode{1};
 std::atomic<bool> usb_disk_mode{false};
 bool initialized;
 
@@ -125,7 +125,7 @@ void load_config()
     memset(current_ssid, 0, sizeof(current_ssid));
     memset(current_password, 0, sizeof(current_password));
     current_ip[0] = '\0';
-    standby_mode.store(0);
+    standby_mode.store(1);
     usb_disk_mode.store(false);
     provisioned.store(false);
 
@@ -133,11 +133,12 @@ void load_config()
     if (handle.open(kNamespace, NVS_READONLY) != ESP_OK) {
         return;
     }
-    uint8_t value = 0;
+    uint8_t value = 1;
     if (nvs_get_u8(handle, "standby", &value) == ESP_OK && value <= 2) {
-        standby_mode.store(value);
+        // 兼容已移除的“持续”档位(2)，归一为间歇(1)，避免升级后误关随时蓝牙。
+        standby_mode.store(value == 0 ? 0 : 1);
     } else {
-        standby_mode.store(0);
+        standby_mode.store(1);
     }
     if (nvs_get_u8(handle, "usb_disk", &value) == ESP_OK && value <= 1) {
         usb_disk_mode.store(value != 0);
@@ -641,7 +642,7 @@ uint8_t board_wifi_standby_mode()
 
 esp_err_t board_wifi_set_standby_mode(uint8_t mode)
 {
-    if (mode > 2) return ESP_ERR_INVALID_ARG;
+    if (mode > 1) return ESP_ERR_INVALID_ARG;
     if (app_factory_reset_in_progress()) return ESP_ERR_INVALID_STATE;
     const esp_err_t err = lumenfolio::nvs::write_u8(kNamespace, "standby", mode);
     if (err == ESP_OK) {

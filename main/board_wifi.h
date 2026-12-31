@@ -71,9 +71,9 @@ void board_wifi_touch();
 bool board_wifi_active();
 /** @brief 读取当前 Wi-Fi RSSI、信道与 modem 省电模式（0=NONE, 1=MIN, 2=MAX），未连上返回 false。 */
 bool board_wifi_rf_info(int *rssi, int *channel, int *ps);
-/** @brief 电池待机模式：0=关闭（2分钟深睡），1=间歇（1s广播+浅睡），2=持续（高频广播常醒）。 */
+/** @brief 电池待机模式：0=关闭（2分钟深睡），1=间歇（1s广播+浅睡）。 */
 uint8_t board_wifi_standby_mode();
-/** @brief 持久化电池待机模式（0/1/2）并刷新 BLE 广播间隔。 */
+/** @brief 持久化电池待机模式（0/1）并刷新 BLE 广播间隔。 */
 esp_err_t board_wifi_set_standby_mode(uint8_t mode);
 
 /** @brief USB 连接模式：false=仅供电与正常运行，true=连接电脑作为移动磁盘。 */
