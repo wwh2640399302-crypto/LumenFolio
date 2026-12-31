@@ -33,23 +33,15 @@
   </view>
 
   <view class="section-head">
-    <view class="section-title" wx:if="{{!pictures.length && (busy || !sd)}}">相框画面</view>
+    <view class="section-title" wx:if="{{!pictures.length && (busy || (connected && !snapshot && !sd && !error))}}">相框画面 · 正在读取…</view>
+    <view class="section-title" wx:elif="{{!pictures.length && !sd}}">相框画面</view>
     <view class="section-title" wx:else>画面 · {{orderBusy && !renameBusy ? '正在保存顺序…' : ((next ? '已加载 ' : '共 ') + pictures.length + ' 项')}}</view>
-    <view class="section-status" wx:if="{{(snapshot && connBusy && !busy) || (pictures.length && (busy || orderBusy)) || (connected && !snapshot && !pictures.length && !sd && !error && !busy) || (!busy && !snapshot && !connBusy)}}">
-      <view class="loading-bar-shell section-loading" wx:if="{{(snapshot && connBusy && !busy) || (pictures.length && (busy || orderBusy)) || (connected && !snapshot && !pictures.length && !sd && !error && !busy)}}">
+    <view class="section-status" wx:if="{{(snapshot && connBusy) || busy || orderBusy || (connected && !snapshot && !pictures.length && !sd && !error) || (!busy && !snapshot && !connBusy && pictures.length > 1)}}">
+      <view class="loading-bar-shell section-loading" wx:if="{{(snapshot && connBusy) || busy || orderBusy || (connected && !snapshot && !pictures.length && !sd && !error)}}">
         <view class="loading-bar-track"><view class="loading-bar-fill"></view></view>
       </view>
       <view class="section-hint" wx:elif="{{pictures.length > 1 && !snapshot && !next && pictures[1].enabled !== false}}">长按右侧排序</view>
       <view class="section-hint" wx:elif="{{pictures.length > 1 && !snapshot && next}}">加载全部后可排序</view>
-    </view>
-  </view>
-
-  <view class="panel-card empty-card gallery-loading-card" wx:if="{{!pictures.length && busy && !error}}">
-    <view class="line-icon icon-crop"></view>
-    <view class="heading">正在读取相框画面</view>
-    <view class="muted">正在同步 SD 卡容量与已保存的画面列表…</view>
-    <view class="loading-bar-shell gallery-loading-bar">
-      <view class="loading-bar-track"><view class="loading-bar-fill"></view></view>
     </view>
   </view>
 

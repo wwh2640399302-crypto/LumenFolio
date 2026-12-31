@@ -297,15 +297,6 @@
   text-align: center;
 }
 
-.gallery-loading-card {
-  gap: 14rpx;
-  padding: 64rpx 36rpx;
-}
-
-.gallery-loading-bar {
-  margin-top: 12rpx;
-}
-
 @media (prefers-color-scheme: dark) {
   .gallery-item.dragging .task-bar {
     box-shadow: 0 10rpx 0 #F4EEE2;
