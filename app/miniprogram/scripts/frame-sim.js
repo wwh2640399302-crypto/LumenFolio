@@ -24,8 +24,11 @@ function parseArgs(argv) {
 
 function mvToPercent(mv) {
   const curve = [
-    [4200, 100], [4000, 85], [3900, 75], [3800, 60],
-    [3700, 40], [3600, 20], [3500, 10], [3400, 5], [3300, 0],
+    [4200, 100], [4150, 95], [4110, 90], [4080, 85], [4020, 80],
+    [3980, 75], [3950, 70], [3910, 65], [3870, 60], [3850, 55],
+    [3840, 50], [3820, 45], [3800, 40], [3790, 35], [3770, 30],
+    [3750, 25], [3730, 20], [3710, 15], [3690, 10], [3610, 5],
+    [3270, 0],
   ]
   if (mv >= curve[0][0]) return 100
   if (mv <= curve[curve.length - 1][0]) return 0
@@ -127,9 +130,8 @@ function createSimulator(options = {}) {
 
   function currentLevel() {
     if (state.charge === "charging" || state.charge === "full") return "normal"
-    const p = currentPercent()
-    if (p <= 5) return "shutdown"
-    if (p <= 20) return "protect"
+    if (state.mv <= 3500) return "shutdown"
+    if (currentPercent() <= 20) return "protect"
     return "normal"
   }
 
@@ -260,7 +262,7 @@ function createSimulator(options = {}) {
         wakeWifi()
         return sendJson(res, 200, wifiJson())
       }
-      if (/^standby=[012]$/.test(raw)) {
+      if (/^standby=[01]$/.test(raw)) {
         state.standbyMode = Number(raw.slice(8))
         return sendJson(res, 200, wifiJson())
       }
