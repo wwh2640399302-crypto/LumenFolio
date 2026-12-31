@@ -12,15 +12,16 @@ Level current();
 
 inline constexpr uint32_t kChargeCheckSeconds = 60;
 inline constexpr uint32_t kLowConfirmDelayMs = 2000;
+inline constexpr int kShutdownMv = 3500;
 
-/** @brief 调用者串行提交样本。负载期间沿用的百分比不能当作新的低电证据。 */
+/** @brief 调用者串行提交空载电压样本。低电关机独立按电压阈值判定，避免被 OCV 曲线变动牵连。 */
 struct LowBatteryCheck {
     uint8_t strikes = 0;
     int64_t first_us = 0;
 
-    constexpr void observe(uint8_t percent, bool powered, bool valid, int64_t now_us)
+    constexpr void observe(int millivolts, bool powered, bool valid, int64_t now_us)
     {
-        if (powered || (valid && percent > 5)) {
+        if (powered || (valid && millivolts > kShutdownMv)) {
             strikes = 0;
         } else if (valid && strikes == 0) {
             strikes = 1;
@@ -31,17 +32,17 @@ struct LowBatteryCheck {
     }
 };
 
-/** @brief 连续两次独立采样都确认未接外供且电量 <= 5% 才进入关机，抑制插拔瞬变误触发。 */
+/** @brief 连续两次独立采样都确认未接外供且电压 <= 3500 mV 才进入关机，抑制插拔瞬变误触发。 */
 constexpr bool shutdown_confirmed(uint8_t strikes, bool powered)
 {
     return !powered && strikes >= 2;
 }
 
-/** @brief 只接收空载复测后的电量。关机后忽略卸载引起的电压回升。 */
-constexpr Level classify(uint8_t percent, bool powered, bool latched, bool shutdown_ok = true)
+/** @brief 关机按空载电压 <= kShutdownMv 判定，保护档与其余策略仍按电量百分比。 */
+constexpr Level classify(int millivolts, uint8_t percent, bool powered, bool latched, bool shutdown_ok = true)
 {
     if (powered) return Level::normal;
-    if (latched || (shutdown_ok && percent <= 5)) return Level::shutdown;
+    if (latched || (shutdown_ok && millivolts <= kShutdownMv)) return Level::shutdown;
     return percent <= 20 ? Level::protect : Level::normal;
 }
 

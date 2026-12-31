@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstdint>
 
+#include "power_policy.h"
+
 namespace lumenfolio::power {
 
 // Board1 样机使用 1200 mAh。成品切换到 6000 mAh 时在此处修改额定值。
@@ -275,7 +277,7 @@ struct BatteryHistory {
     /** @brief 低电关机紧接着充电时，小时桶和最新值都可能只剩充电样本。单独留存最后的复测。 */
     void mark_shutdown()
     {
-        if (!count || latest.plugged || latest.percent > 5) return;
+        if (!count || latest.plugged || latest.mv > kShutdownMv) return;
         last_shutdown = latest;
         has_shutdown = true;
     }

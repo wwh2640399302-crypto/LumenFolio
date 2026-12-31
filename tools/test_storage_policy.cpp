@@ -213,11 +213,15 @@ void test_battery_history()
     check(startup.baseline.percent == 15 && startup.estimated_tenths_ma() < 0,
           "unknown charge is never a discharge baseline");
 
+    BatteryHistory shutdown_skip{};
+    shutdown_skip.record({15, 3501, 3, false});
+    shutdown_skip.mark_shutdown();
+    check(!shutdown_skip.has_shutdown, "voltage above shutdown threshold does not record shutdown");
     BatteryHistory shutdown{};
-    shutdown.record({15, 3380, 4, false});
+    shutdown.record({15, 3490, 3, false});
     shutdown.mark_shutdown();
-    shutdown.record({120, 4125, 4, true});
-    check(shutdown.has_shutdown && shutdown.last_shutdown.mv == 3380 && shutdown.last_shutdown.percent == 4,
+    shutdown.record({120, 4125, 3, true});
+    check(shutdown.has_shutdown && shutdown.last_shutdown.mv == 3490 && shutdown.last_shutdown.percent == 3,
           "charge in the same hour preserves shutdown confirmation");
     BatteryHistory history{};
     history.record({1, 4200, 100, false});
@@ -682,16 +686,24 @@ void test_weather_city_label_and_text()
 int main()
 {
     constexpr auto check_low = [] {
-        lumenfolio::power::LowBatteryCheck low;
-        low.observe(5, false, true, 1000);
-        low.observe(4, false, true, 1000000);
+        using namespace lumenfolio::power;
+        LowBatteryCheck low;
+        low.observe(3500, false, true, 1000);
+        low.observe(3490, false, true, 1000000);
         if (low.strikes != 1) return false;
-        low.observe(5, false, false, 3000000);
+        low.observe(3500, false, false, 3000000);
         if (low.strikes != 1) return false;
-        low.observe(5, false, true, 4000000);
+        low.observe(3500, false, true, 4000000);
         if (low.strikes != 2) return false;
-        low.observe(5, true, false, 5000000);
-        return low.strikes == 0;
+        low.observe(3501, false, true, 4500000);
+        if (low.strikes != 0) return false;
+        low.observe(3480, false, true, 5000000);
+        low.observe(3480, true, false, 6000000);
+        return low.strikes == 0 &&
+               classify(3500, 10, false, false, true) == Level::shutdown &&
+               classify(3501, 3, false, false, true) == Level::protect &&
+               classify(3730, 20, false, false, true) == Level::protect &&
+               classify(3740, 21, false, false, true) == Level::normal;
     };
     static_assert(check_low());
     test_startup_check();

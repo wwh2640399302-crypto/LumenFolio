@@ -662,6 +662,18 @@ void run_power_effects(const power_effects &fx)
     if (fx.wake_guard) app_wake_guard();
 }
 
+/** @brief 恒压（CV）阶段充电电流趋近 0，IR 压降同步衰减；在 4080–4200 mV 区间线性收敛补偿值。 */
+int compensated_charge_mv(int millivolts)
+{
+    int effective_drop = s_charge_drop_mv;
+    if (millivolts >= kChargeTaperStartMv) {
+        const int span = kFullVoltageMv - kChargeTaperStartMv;
+        const int remain = std::max(0, kFullVoltageMv - millivolts);
+        effective_drop = (s_charge_drop_mv * remain + span / 2) / span;
+    }
+    return std::max(0, millivolts - effective_drop);
+}
+
 /** @brief 串行确认首次满电，仅在连续正常充电期间累计电量，断开后重新建立基准。 */
 void apply_charge_compensation(board_power_sample_t &sample, bool quiet, bool edge, power_effects &fx)
 {
@@ -724,14 +736,7 @@ void apply_charge_compensation(board_power_sample_t &sample, bool quiet, bool ed
             ESP_LOGI(kTag, "TP4056 充电抬升学习：+%d mV -> 补偿 %d mV", delta, s_charge_drop_mv);
         }
     }
-    // 恒压（CV）阶段充电电流趋近 0，IR 压降同步衰减；在 4080–4200 mV 区间线性收敛补偿值。
-    int effective_drop = s_charge_drop_mv;
-    if (sample.millivolts >= kChargeTaperStartMv) {
-        const int span = kFullVoltageMv - kChargeTaperStartMv;
-        const int remain = std::max(0, kFullVoltageMv - sample.millivolts);
-        effective_drop = (s_charge_drop_mv * remain + span / 2) / span;
-    }
-    const int comp_mv = std::max(0, sample.millivolts - effective_drop);
+    const int comp_mv = compensated_charge_mv(sample.millivolts);
     const int estimate = s_charge_estimate.observe(prev_pins, pins, board_power_percent(comp_mv), now_us);
     sample.percent_unknown = estimate < 0;
     sample.percent = static_cast<uint8_t>(std::max(0, estimate));
@@ -778,7 +783,7 @@ void publish_power(const board_power_sample_t &sample, bool valid, power_effects
     led_state_set(LED_STATE_CHARGING, plugged && !is_full);
     led_state_set(LED_STATE_FULL, is_full);
     const bool ext = plugged || usb_serial_jtag_is_connected() || usb_disk_active();
-    s_low_battery.observe(sample.percent, ext, valid, esp_timer_get_time());
+    s_low_battery.observe(sample.millivolts, ext, valid, esp_timer_get_time());
     const bool unplugged = !plugged && s_last_charge != BOARD_CHARGE_IDLE;
     const bool settling = !plugged && !valid && (unplugged || s_recheck_power.load());
     const bool pending = s_low_battery.strikes == 1 || settling;
@@ -788,7 +793,7 @@ void publish_power(const board_power_sample_t &sample, bool valid, power_effects
         fx.reschedule_power = true;
     }
     const auto level = settling && !ext ? power::current() : power::classify(
-        sample.percent, ext, false, power::shutdown_confirmed(s_low_battery.strikes, ext));
+        sample.millivolts, sample.percent, ext, false, power::shutdown_confirmed(s_low_battery.strikes, ext));
     const bool level_changed = s_level.exchange(level) != level;
     deviceStatusSetWifiIdleMs(level == power::Level::protect ? 3000 : 10000);
     const bool changed = s_plugged.exchange(plugged) != plugged;
@@ -1650,7 +1655,7 @@ bool recovery_power_ready()
     if (sample_power_sync(true) != ESP_OK || !deviceStatusPower(&sample)) return false;
     if (sample.charge == BOARD_CHARGE_FULL) return true;
     if (sample.charge == BOARD_CHARGE_CHARGING) return sample.millivolts >= kShutdownUnlockMv;
-    return sample.percent > 5 && power::current() != power::Level::shutdown;
+    return sample.millivolts > power::kShutdownMv && power::current() != power::Level::shutdown;
 }
 
 /** @brief 三路启动回调并发到达，只有最后完成的一方可以开放 OTA 确认。 */
@@ -2848,10 +2853,10 @@ extern "C" void app_main(void)
     }
     // 早期启动阶段 USB-SERIAL-JTAG 驱动尚未安装，仅以 TP4056 充电状态判断外接供电。
     bool plugged = !s_shutdown_latched && board_power_charge() != BOARD_CHARGE_IDLE;
-    // 防止冷启动或插拔瞬变单次毛刺误触发关机刷屏：首次 <= 5% 时等 1.5 秒二次确认。
-    if (!s_shutdown_latched && sampled && !plugged && initial.percent <= 5) {
-        ESP_LOGW(kTag, "开机首次测得电量 %u%%（%d mV），等待 1.5 秒二次确认",
-                 static_cast<unsigned>(initial.percent), initial.millivolts);
+    // 防止冷启动或插拔瞬变单次毛刺误触发关机刷屏：首次 <= 3500 mV 时等 1.5 秒二次确认。
+    if (!s_shutdown_latched && sampled && !plugged && initial.millivolts <= power::kShutdownMv) {
+        ESP_LOGW(kTag, "开机首次测得电压 %d mV（%u%%），等待 1.5 秒二次确认",
+                 initial.millivolts, static_cast<unsigned>(initial.percent));
         vTaskDelay(pdMS_TO_TICKS(1500));
         board_power_sample_t confirm = {};
         if (read_power(confirm) == ESP_OK) {
@@ -2863,13 +2868,13 @@ extern "C" void app_main(void)
         plugged = board_power_charge() != BOARD_CHARGE_IDLE;
     }
     if (sampled || s_shutdown_latched) {
-        s_level.store(power::classify(initial.percent, plugged, s_shutdown_latched));
+        s_level.store(power::classify(initial.millivolts, initial.percent, plugged, s_shutdown_latched));
     }
     if (power::current() == power::Level::shutdown) {
         const bool first_shutdown = !s_shutdown_latched;
         s_shutdown_latched = true;
         if (first_shutdown) {
-            if (sampled && initial.charge == BOARD_CHARGE_IDLE && initial.percent <= 5) {
+            if (sampled && initial.charge == BOARD_CHARGE_IDLE && initial.millivolts <= power::kShutdownMv) {
                 record_battery(initial, true);
                 s_battery_history.mark_shutdown();
             }
@@ -2985,6 +2990,11 @@ extern "C" void app_main(void)
             } else if (reason == ESP_RST_USB || reason == ESP_RST_SW) {
                 baseline = power::restore_charge_hint(power_nvs_read("charge_hint", 0), initial.millivolts);
                 s_full_confirmation.confirmed = baseline == 100;
+            }
+            if (baseline < 0 && initial.millivolts > 0) {
+                const int comp_mv = compensated_charge_mv(initial.millivolts);
+                baseline = std::min<int>(board_power_percent(comp_mv), 99);
+                ESP_LOGI(kTag, "无历史充电基准，按开机补偿电压 %d mV（%d%%）开始积分", comp_mv, baseline);
             }
             s_charge_estimate.start(baseline, esp_timer_get_time());
         }

@@ -19,8 +19,10 @@ constexpr const char *kTag = "power";
 constexpr int kAdcOffsetMv = 108;
 // 分压接通时 C58 看到的等效源阻抗为 220k ∥ 110k，配 10 nF 时间常数约 0.73 ms。
 constexpr uint32_t kSettleMs = 10;
-// 取中位数而不是平均值：Wi-Fi 突发时 ADC 偶有单点毛刺，平均值会被带偏。
-constexpr int kSampleCount = 15;
+// 取 64 点去头尾均值（保留中间 32 点）：既剔除 Wi-Fi 突发毛刺，又利用本底抖动突破约 3 mV 的单码量化台阶。
+constexpr int kSampleCount = 64;
+constexpr int kTrimEachSide = 16;
+constexpr int kKeepCount = kSampleCount - 2 * kTrimEachSide;
 
 adc_oneshot_unit_handle_t s_adc;
 adc_cali_handle_t s_cali;
@@ -32,9 +34,13 @@ struct curve_point {
     uint8_t percent;
 };
 
+// 25 °C 静置开路电压-电量对照（每档 5%），中间值线性插值。低电关机独立按 3500 mV 判定。
 constexpr curve_point kCurve[] = {
-    {4200, 100}, {4000, 85}, {3900, 75}, {3800, 60}, {3700, 40},
-    {3600, 20},  {3500, 10}, {3400, 5},  {3300, 0},
+    {4200, 100}, {4150, 95}, {4110, 90}, {4080, 85}, {4020, 80},
+    {3980, 75},  {3950, 70}, {3910, 65}, {3870, 60}, {3850, 55},
+    {3840, 50},  {3820, 45}, {3800, 40}, {3790, 35}, {3770, 30},
+    {3750, 25},  {3730, 20}, {3710, 15}, {3690, 10}, {3610, 5},
+    {3270, 0},
 };
 
 uint8_t voltage_to_percent(int millivolts)
@@ -58,7 +64,7 @@ uint8_t voltage_to_percent(int millivolts)
     return 0;
 }
 
-int median_of(int *values, int count)
+void sort_ints(int *values, int count)
 {
     for (int i = 1; i < count; ++i) {
         const int key = values[i];
@@ -69,7 +75,6 @@ int median_of(int *values, int count)
         }
         values[j + 1] = key;
     }
-    return values[count / 2];
 }
 
 }  // namespace
@@ -135,21 +140,42 @@ esp_err_t board_power_read(board_power_sample_t *out)
         return err;
     }
 
-    const int code = median_of(raw, kSampleCount);
-    int pin_mv = 0;
+    sort_ints(raw, kSampleCount);
+    int sum = 0;
+    for (int i = kTrimEachSide; i < kSampleCount - kTrimEachSide; ++i) {
+        sum += raw[i];
+    }
+    // 保留小数码值并做校准曲线相邻点插值，乘分压比后再取整，避免退回约 3 mV 量化步进。
+    const int64_t div_num = static_cast<int64_t>(lumenfolio::board::kBatteryDividerNum);
+    const int64_t div_den = static_cast<int64_t>(lumenfolio::board::kBatteryDividerDen);
+    int raw_mv = 0;
     if (s_cali != nullptr) {
-        err = adc_cali_raw_to_voltage(s_cali, code, &pin_mv);
+        const int code_lo = sum / kKeepCount;
+        const int rem = sum % kKeepCount;
+        // 校准函数返回整数 mV（单码约 0.75 mV），在 ±8 码区间取割线插值可消除整数台阶。
+        const int c_lo = code_lo > 8 ? code_lo - 8 : 0;
+        const int c_hi = code_lo < 4087 ? code_lo + 8 : 4095;
+        const int span = c_hi - c_lo;
+        int mv_lo = 0;
+        int mv_hi = 0;
+        err = adc_cali_raw_to_voltage(s_cali, c_lo, &mv_lo);
+        if (err == ESP_OK) {
+            err = adc_cali_raw_to_voltage(s_cali, c_hi, &mv_hi);
+        }
         if (err != ESP_OK) {
             ESP_LOGE(kTag, "校准换算失败：%s", esp_err_to_name(err));
             return err;
         }
+        const int64_t offset_num = int64_t(code_lo - c_lo) * kKeepCount + rem;
+        const int64_t pin_mv_num =
+            int64_t(mv_lo) * span * kKeepCount + int64_t(mv_hi - mv_lo) * offset_num;
+        const int64_t den = int64_t(span) * kKeepCount * div_den;
+        raw_mv = static_cast<int>((pin_mv_num * div_num + den / 2) / den);
     } else {
-        // 12 dB 档满量程约 3.1 V，12 位码值按比例折算。
-        pin_mv = static_cast<int>(static_cast<int64_t>(code) * 3100 / 4095);
+        // 12 dB 档满量程约 3.1 V，按平均码值直接折算后再乘分压比。
+        const int64_t den = int64_t(kKeepCount) * 4095 * div_den;
+        raw_mv = static_cast<int>((int64_t(sum) * 3100 * div_num + den / 2) / den);
     }
-
-    const int raw_mv = pin_mv * static_cast<int>(lumenfolio::board::kBatteryDividerNum) /
-                       static_cast<int>(lumenfolio::board::kBatteryDividerDen);
     out->millivolts = raw_mv > 0 ? raw_mv + kAdcOffsetMv : 0;
     out->percent = voltage_to_percent(out->millivolts);
 
