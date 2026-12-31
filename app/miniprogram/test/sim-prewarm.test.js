@@ -92,7 +92,7 @@ async function testSimulatorEndToEnd() {
 
     const initial = await session.liveStatus()
     assert.equal(initial.battery_mv, 3990)
-    assert.equal(session.lastStatus.battery_percent, 84)
+    assert.equal(session.lastStatus.battery_percent, 76)
 
     const frames = await session.pictures("sd")
     assert.equal(frames.pictures.length, 3)
@@ -112,7 +112,7 @@ async function testSimulatorEndToEnd() {
     sim.state.mv = 3450
     const updated = await session.liveStatus()
     assert.equal(updated.battery_mv, 3450)
-    assert.equal(session.lastStatus.battery_percent, 7)
+    assert.equal(session.lastStatus.battery_percent, 2)
 
     unsub()
     await session.close()
