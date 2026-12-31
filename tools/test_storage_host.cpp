@@ -1027,7 +1027,10 @@ void test_factory_reset_user_widgets()
         hostSetSdMountResult(ESP_OK);
         hostSetSdCardSerial(kCards.first.serial);
         board_sd_test_clear_card();
-        check(board_sd_mount() == ESP_OK, "mount card with canonical templates");
+        check(board_sd_mount() == ESP_OK, "mount empty card without creating blank templates");
+        check(directory_names(test_path("LumenFolio")).empty() &&
+                  directory_names(test_path("image")).empty(),
+              "empty card mount writes no blank template files");
         write_playlist(R"({"enabled":false,"minutes":60,"photos":{}})");
         load_playlist();
         hostNvsPutStr("wifi", "ssid", "user-net");
@@ -1062,8 +1065,8 @@ void test_factory_reset_user_widgets()
                       hostNvsGetStr("wifi", "ssid") == "user-net", "rollback restores settings");
         } else {
             if (scenario == "success") {
-                check(err == ESP_OK && result.counts.photos == 1 && result.counts.templates == 4,
-                      "response counts photos separately from instances");
+                check(err == ESP_OK && result.counts.photos == 1 && result.counts.templates == 0,
+                      "response counts photos without creating blank templates");
             }
             playlist_reset_restore_state();
             check(board_sd_unmount() == ESP_OK && factory_reset_resume_pending(false), "restart with pending reset");
@@ -1074,8 +1077,9 @@ void test_factory_reset_user_widgets()
                 check(!has_frame_anywhere(name) && !playlist_widget_readable(name.c_str()) &&
                           board_sd_frame_index(name.c_str()) < 0, "instance absent from storage and widget API");
             }
-            check(!playlist_widget_readable("LF-memo.bin") && !playlist_widget_readable("LF-countdown.bin"),
-                  "templates have no user data");
+            check(!has_frame_anywhere("LF-memo.bin") && !has_frame_anywhere("LF-countdown.bin") &&
+                      !playlist_widget_readable("LF-memo.bin") && !playlist_widget_readable("LF-countdown.bin"),
+                  "no blank templates created after reset");
         }
         check(read_bytes(test_path("image/LF-memo-1798560000002.bin")) == damaged &&
                   read_bytes(test_path("image/LF-other.bin")) == photo, "preserve unknown and broken payloads");
@@ -1092,15 +1096,14 @@ void test_factory_reset_full_and_card_binding()
     check(apply_factory_reset(false, result) == ESP_OK, "factory reset apply succeeds");
     check(!result.rolled_back, "factory reset not rolled back");
     check(result.counts.photos == 2, "two ordinary photos staged");
-    check(result.counts.components == 5, "components counted and preserved");
+    check(result.counts.components == 5, "components counted and staged");
+    check(result.counts.templates == 0, "no blank templates rewritten during reset");
     check(result.counts.uncertain == 1, "unknown trailing frame retained");
     check(!has_frame_anywhere("photo one.bin") && !has_frame_anywhere("照片.bin"),
           "ordinary photos removed from card");
-    check(has_exact_name(test_path("LumenFolio"), "weather.bin") &&
-              has_exact_name(test_path("LumenFolio"), "LF-calendar.bin") &&
-              has_exact_name(test_path("LumenFolio"), "LF-memo.bin") &&
-              has_exact_name(test_path("LumenFolio"), "LF-countdown.bin"),
-          "one canonical template per component type preserved");
+    check(!has_frame_anywhere("weather.bin") && !has_frame_anywhere("LF-calendar.bin") &&
+              !has_frame_anywhere("LF-memo.bin") && !has_frame_anywhere("LF-countdown.bin"),
+          "no blank templates kept or created");
     check(read_bytes(test_path("LF-memo-123.bin")) == photo_frame(),
           "unrecognized LF name without a widget payload remains untouched");
     check(!has_frame_anywhere("LF-countdown-abc.bin") && !has_frame_anywhere("renamed-component.bin"),
@@ -1110,15 +1113,6 @@ void test_factory_reset_full_and_card_binding()
           "unknown files and similar temporary names preserved");
     check(!fs::exists(test_path("LumenFolio/weather.cache")), "weather cache cleared");
     check(!fs::exists(test_path("LumenFolio/weather.city")), "weather city label cleared");
-    const auto blank = read_bytes(test_path("LumenFolio/weather.bin"));
-    check(is_blank_epd1(blank.data(), blank.size()), "blank weather pixels");
-    for (const char *name : {"LF-calendar.bin", "LF-memo.bin", "LF-countdown.bin"}) {
-        const auto bytes = read_bytes(test_path(std::string("LumenFolio/") + name));
-        WidgetPayloadInfo info;
-        check(bytes.size() > kBlankEpdFrameBytes && is_blank_epd1(bytes.data(), kBlankEpdFrameBytes) &&
-              widget_payload_inspect(bytes.data() + kBlankEpdFrameBytes, bytes.size() - kBlankEpdFrameBytes, &info) &&
-              !info.user_data && !playlist_frame_visible(name), std::string("hidden empty template ") + name);
-    }
     check(factory_reset_pending(), "marker remains until reboot resume");
     check(result.target_epoch == 1 && factory_reset_epoch() == 0, "epoch reserved until reboot cleanup");
     verify_reset_nvs(false);
@@ -1133,27 +1127,49 @@ void test_factory_reset_full_and_card_binding()
     check(has_exact_name(test_path("LumenFolio/factory-reset-photos"), "photo one.bin") &&
               has_exact_name(test_path("LumenFolio/factory-reset-photos"), "unknown.tmp"),
           "near-CID card staging untouched");
-    check(has_exact_name(test_path("LumenFolio"), "weather.bin"), "near-CID card templates untouched");
+    check(has_exact_name(test_path("LumenFolio/factory-reset-components"), "weather.bin"),
+          "near-CID card component backup untouched");
     board_sd_test_set_card_identity(kCards.second);
     check(!factory_reset_resume_sd(false), "mismatched card cannot resume reset");
     check(factory_reset_pending(), "mismatched card retains marker");
     check(has_exact_name(test_path("LumenFolio/factory-reset-photos"), "photo one.bin") &&
               has_exact_name(test_path("LumenFolio/factory-reset-photos"), "unknown.tmp"),
           "mismatched card staging untouched");
-    check(has_exact_name(test_path("LumenFolio"), "weather.bin"), "mismatched card templates untouched");
+    check(has_exact_name(test_path("LumenFolio/factory-reset-components"), "weather.bin"),
+          "mismatched card component backup untouched");
 
     board_sd_test_set_card_identity(kCards.first);
     check(factory_reset_resume_sd(false), "original card resumes reset");
     check(!factory_reset_pending(), "marker cleared after resume");
     check(factory_reset_epoch() == result.target_epoch, "publish reserved epoch once");
     check(!fs::exists(test_path("LumenFolio/factory-reset-photos")), "staging directory removed");
+    check(!fs::exists(test_path("LumenFolio/factory-reset-components")), "component backup directory removed");
     check(has_exact_name(root_path, "unknown.tmp"), "staging unknown moved back to root");
-    check(has_exact_name(test_path("LumenFolio"), "weather.bin") &&
-              has_exact_name(test_path("LumenFolio"), "LF-calendar.bin") &&
-              has_exact_name(test_path("LumenFolio"), "LF-memo.bin") &&
-              has_exact_name(test_path("LumenFolio"), "LF-countdown.bin") &&
-              !has_frame_anywhere("LF-countdown-abc.bin"),
-          "components survive resume");
+    check(!has_frame_anywhere("weather.bin") && !has_frame_anywhere("LF-calendar.bin") &&
+              !has_frame_anywhere("LF-memo.bin") && !has_frame_anywhere("LF-countdown.bin") &&
+              !has_frame_anywhere("LF-countdown-abc.bin") &&
+              read_bytes(test_path("LF-memo-123.bin")) == photo_frame(),
+          "confirmed components removed and unrecognized files preserved after resume");
+
+    {
+        Fixture legacy_blank;
+        std::vector<uint8_t> blank_memo(kBlankComponentMaxBytes);
+        size_t blank_size = 0;
+        check(build_canonical_blank_component(WidgetKind::memo, blank_memo.data(), blank_memo.size(),
+                                              blank_size) && blank_size > 0,
+              "build legacy blank memo");
+        blank_memo.resize(blank_size);
+        write_bytes(test_path("LumenFolio/LF-memo.bin"), blank_memo);
+        hostSetSdSlotPresent(true);
+        hostSetSdMountResult(ESP_OK);
+        hostSetSdCardSerial(kCards.first.serial);
+        board_sd_test_clear_card();
+        check(board_sd_mount() == ESP_OK, "mount card with pre-existing blank template");
+        check(read_bytes(test_path("LumenFolio/LF-memo.bin")) == blank_memo &&
+                  !has_frame_anywhere("weather.bin") && !has_frame_anywhere("LF-calendar.bin") &&
+                  !has_frame_anywhere("LF-countdown.bin"),
+              "mount keeps pre-existing blank template untouched and creates no new ones");
+    }
 
     Fixture preserve;
     seed_reset_settings_and_files();
@@ -1203,7 +1219,7 @@ void test_factory_reset_rollback_and_resume_interruptions()
         check(result.rolled_back, "mid-stage failure rolls back cleanly");
         verify_factory_rollback_state(original_playlist);
     }
-    for (const char *point_text : {"factory.component_replace_move", "factory.cache_move", "sd.save_system_before_replace", "sd.save_system_after_replace"}) {
+    for (const char *point_text : {"factory.cache_move", "sd.save_system_before_replace", "sd.save_system_after_replace"}) {
         const std::string point = point_text;
         Fixture fixture;
         seed_reset_settings_and_files();
@@ -1281,12 +1297,12 @@ void test_factory_reset_rollback_and_resume_interruptions()
         check(factory_reset_epoch() == 1, "retry publishes the original epoch " + point);
         check(!has_frame_anywhere("photo one.bin") && !has_frame_anywhere("照片.bin"),
               "photos remain removed after interrupted resume " + point);
-        check(has_exact_name(test_path("LumenFolio"), "weather.bin") &&
-                  has_exact_name(test_path("LumenFolio"), "LF-calendar.bin") &&
-                  has_exact_name(test_path("LumenFolio"), "LF-memo.bin") &&
-                  has_exact_name(test_path("LumenFolio"), "LF-countdown.bin") &&
+        check(!has_frame_anywhere("weather.bin") && !has_frame_anywhere("LF-calendar.bin") &&
+                  !has_frame_anywhere("LF-memo.bin") && !has_frame_anywhere("LF-countdown.bin") &&
+                  !has_frame_anywhere("LF-countdown-abc.bin") &&
+                  has_exact_name(root_path, "LF-memo-123.bin") &&
                   has_exact_name(root_path, "unknown.bin"),
-              "components survive interrupted resume " + point);
+              "confirmed components removed and unknown files survive interrupted resume " + point);
         verify_reset_nvs(false);
         verify_reset_playlist_defaults();
         check(apply_factory_reset(false, result) == ESP_OK && result.target_epoch == 2 &&
@@ -1298,7 +1314,7 @@ void test_factory_reset_power_loss_resume()
 {
     for (const char *point_text :
          {"factory.after_marker", "factory.stage_before_move", "factory.stage_after_move",
-          "factory.component_stage_after_move", "factory.component_after_replace", "factory.cache_after_move",
+          "factory.component_stage_after_move", "factory.cache_after_move",
           "factory.after_stage", "factory.after_settings", "factory.after_playlist"}) {
         const std::string point = point_text;
         Fixture fixture;
@@ -1318,12 +1334,12 @@ void test_factory_reset_power_loss_resume()
         check(!factory_reset_pending(), "marker cleared after resume " + point);
         check(!has_frame_anywhere("photo one.bin") && !has_frame_anywhere("照片.bin"),
               "user photos removed after resume " + point);
-        check(has_exact_name(test_path("LumenFolio"), "weather.bin") &&
-                  has_exact_name(test_path("LumenFolio"), "LF-calendar.bin") &&
-                  has_exact_name(test_path("LumenFolio"), "LF-memo.bin") &&
-                  has_exact_name(test_path("LumenFolio"), "LF-countdown.bin") &&
+        check(!has_frame_anywhere("weather.bin") && !has_frame_anywhere("LF-calendar.bin") &&
+                  !has_frame_anywhere("LF-memo.bin") && !has_frame_anywhere("LF-countdown.bin") &&
+                  !has_frame_anywhere("LF-countdown-abc.bin") &&
+                  has_exact_name(root_path, "LF-memo-123.bin") &&
                   has_exact_name(root_path, "unknown.bin") && has_exact_name(root_path, "notes.txt"),
-              "components and unknown files preserved after resume " + point);
+              "confirmed components removed and unknown files preserved after resume " + point);
         verify_reset_nvs(false);
         verify_reset_playlist_defaults();
     }

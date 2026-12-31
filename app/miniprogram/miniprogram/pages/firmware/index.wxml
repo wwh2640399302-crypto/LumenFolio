@@ -461,7 +461,7 @@
       <block wx:if="{{factoryExpanded && connected && connectionKind === 'bluetooth'}}">
         <view class="heading">清除前请先备份</view>
         <view class="muted">普通照片、组件内容和天气缓存将永久删除。蓝牙配对、Wi-Fi、天气位置、待机和轮播设置会重置。</view>
-        <view class="muted">保留空白组件模板、和风天气凭据、硬件身份与校准数据。</view>
+        <view class="muted">保留和风天气凭据、硬件身份、校准数据与无法识别的文件。</view>
         <view class="notice-banner">备份方法：可在上方开启「USB 移动磁盘模式」连电脑拷贝，或断电后取出 SD 卡用读卡器备份。</view>
         <view class="error-banner" wx:if="{{resetError}}">{{resetError}}</view>
         <view class="loading-bar-shell" wx:if="{{resetBusy}}"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>

@@ -25,7 +25,7 @@ Windows、Android 和微信小程序都可通过低功耗蓝牙直连相框。�
 
 ## 通过蓝牙恢复出厂设置
 
-`POST /factory-reset` 仅允许与 `/wifi` 相同的可信 BLE 回环，请求体必须严格为固定字节 `{"confirm":true}`。接口会忘记 Wi-Fi 配置、恢复蓝牙待机档位和轮播/天气展示设置为出厂默认，并按 NimBLE 配对对象键白名单清除 `peer_sec_*`、`our_sec_*`、`cccd_sec_*`、`csfc_sec_*`、`ead_sec_*`、`p_dev_rec_*`、`rpa_rec_*`。和风天气凭据 `qweather/jwt` 保留，但天气地点确认、中文城市字段、`LumenFolio/weather.city` 标签点阵、天气缓存、`image/` 中的普通照片、用户组件实例及其内嵌缩略图会清除；`LumenFolio/` 中的 `weather.bin`、`LF-calendar.bin`、`LF-memo.bin`、`LF-countdown.bin` 保留为规范空白模板。`nimble_bond/local_irk_*`、未知 NVS 键、设备 MAC 身份、无法识别的文件和电池校准都会保留，挂载失败也绝不会格式化 SD 卡。完整默认值、保留边界和错误码见[控制接口](控制接口.md#恢复出厂设置)。
+`POST /factory-reset` 仅允许与 `/wifi` 相同的可信 BLE 回环，请求体必须严格为固定字节 `{"confirm":true}`。接口会忘记 Wi-Fi 配置、恢复蓝牙待机档位和轮播/天气展示设置为出厂默认，并按 NimBLE 配对对象键白名单清除 `peer_sec_*`、`our_sec_*`、`cccd_sec_*`、`csfc_sec_*`、`ead_sec_*`、`p_dev_rec_*`、`rpa_rec_*`。和风天气凭据 `qweather/jwt` 保留，但天气地点确认、中文城市字段、`LumenFolio/weather.city` 标签点阵、天气缓存、`image/` 中的普通照片以及已确认的组件文件（`weather.bin`、`LF-calendar.bin`、`LF-memo*.bin`、`LF-countdown*.bin` 与其他含合法组件尾部的 `.bin`）及其内嵌缩略图会清除；恢复出厂与挂载新卡均不再生成空白模板 `.bin`。`nimble_bond/local_irk_*`、未知 NVS 键、设备 MAC 身份、无法识别的文件和电池校准都会保留，挂载失败也绝不会格式化 SD 卡。完整默认值、保留边界和错误码见[控制接口](控制接口.md#恢复出厂设置)。
 
 成功后返回含 `state:"rebooting"`、`reboot_in_ms:1500` 与保留/删除计数的 JSON，保持当前 BLE 连接 1.5 秒再安全重启。操作前写入绑定完整 SD CID 的 64 字节 `lf_factory/pending_v2` 标记并读回校验；启动早期在 BLE／Wi-Fi 初始化前再次清理用户设置，挂载 SD 后只对同一 CID 完成照片删除、把无法确认的暂存文件移回根目录、写默认设置并清除标记，防止断链回写或中途断电留下半完成状态。换卡、空卡、损坏标记或恢复失败时保留标记并冻结写入，不会清理新卡或误报完成；成功收尾后，下一次供电正常的启动会单次刷新内嵌中性样片与 LumenFolio 品牌标识，不读取被删除的 SD 照片，低电／关机安全画面和睡眠转换优先。重启后需要长按 KEY3 约两秒重新开放配对窗口，旧手机上的配对记录可删除后重新配对。
 
@@ -44,4 +44,4 @@ Windows、Android 和微信小程序都可通过低功耗蓝牙直连相框。�
 - **从已有构建目录编译时报 NimBLE 不可用** → 生成的 `sdkconfig` 仍关闭蓝牙 → 执行 `idf.py --preset release fullclean`，再用 Release preset 构建。Debug 使用对应的 `debug` preset。
 - **Android 提示无法扫描** → Android 12 及以后需要「附近的设备」权限，Android 8–11 扫描需要位置权限和系统定位开关 → 在系统设置中打开对应权限后重试。
 - **蓝牙传整帧或固件较慢** → 速度取决于双方协商的 ATT MTU 和连接间隔 → 保持在相框附近，等待 App 的传输进度。链路中断后，核对图库或 OTA 状态再决定是否重试。
-- **恢复出厂后搜不到相框** → 配对和配网已按白名单清除，设备不会自动开放广播 → 灯未亮时先按一下重刷键点亮电量灯，松开后 5 秒内再长按约两秒打开 60 秒配对窗口；校准、身份、和风天气凭据、空白组件模板与未知文件仍保留。
+- **恢复出厂后搜不到相框** → 配对和配网已按白名单清除，设备不会自动开放广播 → 灯未亮时先按一下重刷键点亮电量灯，松开后 5 秒内再长按约两秒打开 60 秒配对窗口；校准、身份、和风天气凭据与未知文件仍保留。

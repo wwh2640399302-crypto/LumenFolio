@@ -412,19 +412,18 @@ esp_err_t board_sd_reset_stage_photos(const board_sd_card_id &card, board_sd_res
 esp_err_t board_sd_reset_rollback_photos(const board_sd_card_id &card);
 
 /**
- * @brief 暂存组件与天气缓存原稿，并按组件类型各生成一个规范空白模板。
- * @note 原稿保留在内部组件事务目录直到重启收尾或普通失败回滚完成；天气、日历、备忘、
- *       倒数日分别收敛为 weather.bin、LF-calendar.bin、LF-memo.bin、LF-countdown.bin。
- *       未知、损坏或无法重建的文件不移动。
+ * @brief 将已确认的组件与天气缓存原稿暂存到内部事务目录，不写入空白模板。
+ * @note 原稿保留在内部组件事务目录直到重启收尾或普通失败回滚完成；
+ *       未知、损坏或无法识别类型的文件不移动。
  */
 esp_err_t board_sd_reset_stage_components(const board_sd_card_id &card, board_sd_reset_counts &counts);
 /** @brief 普通失败时精确恢复已暂存的组件与缓存原稿。 */
 esp_err_t board_sd_reset_rollback_components(const board_sd_card_id &card);
-/** @brief 重启后完成组件单模板收敛、清理原稿与天气缓存；可重复执行。 */
+/** @brief 重启后清理已确认的组件原稿与天气缓存，并将无法识别类型的备份移回原目录；可重复执行。 */
 esp_err_t board_sd_reset_finish_components(const board_sd_card_id &card);
 
 /**
- * @brief 重启后完成恢复出厂：删除 image/、旧根目录和暂存区的普通照片及用户组件实例，保留单模板与未知文件。
+ * @brief 重启后完成恢复出厂：删除 image/、旧根目录和暂存区的普通照片及用户组件实例，保留未知文件。
  * @note 仅删除 card 匹配且可确认的用户帧；暂存区未知文件会尽量移回根目录并报告。可重复执行。
  */
 esp_err_t board_sd_reset_finish_photos(const board_sd_card_id &card, board_sd_reset_counts &counts);

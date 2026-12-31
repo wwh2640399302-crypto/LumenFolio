@@ -74,7 +74,6 @@ constexpr size_t kFramePathBytes =
 constexpr size_t kResetPathBytes = kFramePathBytes + sizeof("/factory-reset-photos") + 2;
 constexpr const char *kFrameDirs[] = {kImageFolder, kSystemFolder, BOARD_SD_MOUNT_POINT};
 
-bool canonical_blank_matches_locked(const char *name, bool weather, WidgetKind kind);
 bool file_matches_canonical_blank_locked(const char *path, const char *name, bool weather, WidgetKind kind);
 bool valid_frame_file_locked(const char *path, const char *name);
 
@@ -318,8 +317,6 @@ esp_err_t unique_photo_name_locked(const char *folder, const char *name, char *o
     }
     return ESP_FAIL;
 }
-
-esp_err_t ensure_canonical_templates_locked();
 
 /** @brief 移除空的恢复出厂事务目录；非空目录保留，避免打断可回滚事务。 */
 esp_err_t remove_empty_reset_directories_locked()
@@ -712,12 +709,6 @@ esp_err_t board_sd_mount()
     // FAT 覆盖需两次改名。掉电时优先保留已提交的文件，否则恢复最近一份有效组件。
     recover_component_backups_locked();
     recover_system_backups_locked();
-    if (!reset_transaction_present_locked()) {
-        const esp_err_t template_err = ensure_canonical_templates_locked();
-        if (template_err != ESP_OK) {
-            ESP_LOGW(kTag, "系统模板补齐未完成：%s", esp_err_to_name(template_err));
-        }
-    }
     s_card = card;
     sdmmc_card_print_info(stdout, card);
     ESP_LOGI(kTag, "已挂载到 %s", BOARD_SD_MOUNT_POINT);
@@ -2012,13 +2003,6 @@ esp_err_t stage_reset_cache_locked()
     return remove_weather_cache_locked();
 }
 
-struct ResetComponentPresence {
-    bool weather = false;
-    bool calendar = false;
-    bool memo = false;
-    bool countdown = false;
-};
-
 esp_err_t component_kind_from_path_locked(const char *path, const char *name, bool &weather,
                                           WidgetKind &kind)
 {
@@ -2114,119 +2098,6 @@ bool file_matches_canonical_blank_locked(const char *path, const char *name, boo
     return matches;
 }
 
-bool canonical_blank_matches_locked(const char *name, bool weather, WidgetKind kind)
-{
-    char target[kFramePathBytes];
-    if (frame_path_in_folder(kSystemFolder, name, target, sizeof(target)) != ESP_OK) return false;
-    return file_matches_canonical_blank_locked(target, name, weather, kind);
-}
-
-esp_err_t delete_canonical_blank_locked(const char *name, bool weather, WidgetKind kind)
-{
-    if (!canonical_component_name(weather, kind, name)) return ESP_ERR_INVALID_ARG;
-    uint8_t *bytes = nullptr;
-    size_t size = 0;
-    esp_err_t err = build_canonical_blank_for_kind(weather, kind, bytes, size);
-    if (err != ESP_OK) return err;
-    char target[kFramePathBytes];
-    err = frame_path_in_folder(kSystemFolder, name, target, sizeof(target));
-    if (err != ESP_OK) {
-        heap_caps_free(bytes);
-        return err;
-    }
-    struct stat info = {};
-    if (stat(target, &info) != 0) {
-        heap_caps_free(bytes);
-        return errno == ENOENT ? ESP_OK : ESP_FAIL;
-    }
-    if (!S_ISREG(info.st_mode)) {
-        heap_caps_free(bytes);
-        return ESP_ERR_NOT_ALLOWED;
-    }
-    bool matches = false;
-    err = root_file_matches(target, bytes, size, matches);
-    heap_caps_free(bytes);
-    if (err != ESP_OK) return err;
-    if (matches && unlink(target) != 0 && errno != ENOENT) return ESP_FAIL;
-    return ESP_OK;
-}
-
-esp_err_t write_canonical_blank_locked(const char *name, bool weather, WidgetKind kind)
-{
-    if (!canonical_component_name(weather, kind, name)) return ESP_ERR_INVALID_ARG;
-    uint8_t *bytes = nullptr;
-    size_t size = 0;
-    esp_err_t err = build_canonical_blank_for_kind(weather, kind, bytes, size);
-    if (err != ESP_OK) return err;
-    err = ensure_system_folder();
-    if (err != ESP_OK) {
-        heap_caps_free(bytes);
-        return err;
-    }
-    char target[kFramePathBytes];
-    err = frame_path_in_folder(kSystemFolder, name, target, sizeof(target));
-    if (err != ESP_OK) {
-        heap_caps_free(bytes);
-        return err;
-    }
-    struct stat info = {};
-    if (stat(target, &info) == 0) {
-        bool matches = false;
-        err = root_file_matches(target, bytes, size, matches);
-        heap_caps_free(bytes);
-        return err == ESP_OK && matches ? ESP_OK : ESP_ERR_NOT_ALLOWED;
-    }
-    if (errno != ENOENT) {
-        heap_caps_free(bytes);
-        return ESP_FAIL;
-    }
-    err = prepare_reset_directory_locked(kResetComponents, true, false);
-    char work[sizeof(kResetComponents) + sizeof(kResetWorkTempName) + 2];
-    if (err == ESP_OK) err = reset_work_path(work, sizeof(work));
-    if (err == ESP_OK) err = write_file_synced(work, bytes, size);
-    heap_caps_free(bytes);
-    if (err != ESP_OK) return err;
-    LUMEN_STORAGE_FAULT_POINT("factory.component_before_replace");
-    if (LUMEN_STORAGE_FAIL_POINT("factory.component_replace_move")) {
-        unlink(work);
-        return ESP_FAIL;
-    }
-    if (rename(work, target) != 0) {
-        unlink(work);
-        return errno == ENOSPC ? ESP_ERR_NO_MEM : ESP_FAIL;
-    }
-    LUMEN_STORAGE_FAULT_POINT("factory.component_after_replace");
-    return canonical_blank_matches_locked(name, weather, kind) ? ESP_OK : ESP_ERR_INVALID_CRC;
-}
-
-esp_err_t ensure_canonical_template_locked(const char *name, bool weather, WidgetKind kind)
-{
-    char target[kFramePathBytes];
-    esp_err_t err = frame_path_in_folder(kSystemFolder, name, target, sizeof(target));
-    if (err != ESP_OK) return err;
-    struct stat info = {};
-    if (stat(target, &info) == 0) {
-        return S_ISREG(info.st_mode) ? ESP_OK : ESP_ERR_NOT_ALLOWED;
-    }
-    if (errno != ENOENT) return ESP_FAIL;
-    return write_canonical_blank_locked(name, weather, kind);
-}
-
-esp_err_t ensure_canonical_templates_locked()
-{
-    esp_err_t err = ensure_canonical_template_locked(kWeatherName, true, WidgetKind::none);
-    if (err == ESP_OK) {
-        err = ensure_canonical_template_locked(kCalendarName, false, WidgetKind::calendar);
-    }
-    if (err == ESP_OK) {
-        err = ensure_canonical_template_locked(kMemoName, false, WidgetKind::memo);
-    }
-    if (err == ESP_OK) {
-        err = ensure_canonical_template_locked(kCountdownName, false, WidgetKind::countdown);
-    }
-    return err;
-}
-
 esp_err_t move_component_to_backup_locked(const char *name, const char *path)
 {
     char backup[sizeof(kResetComponents) + BOARD_SD_FRAME_NAME_BYTES];
@@ -2300,61 +2171,11 @@ esp_err_t remove_all_weather_cache_locked()
     return err;
 }
 
-bool reset_backup_has_kind_locked(bool weather, WidgetKind kind)
-{
-    DIR *dir = opendir(kResetComponents);
-    if (dir == nullptr) return false;
-    bool found = false;
-    for (;;) {
-        const struct dirent *entry = readdir(dir);
-        if (entry == nullptr) break;
-        const char *name = entry->d_name;
-        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 ||
-            strcmp(name, kResetWorkTempName) == 0 || reset_cache_by_backup_name(name) != nullptr ||
-            !has_bin_suffix(name)) {
-            continue;
-        }
-        char backup[sizeof(kResetComponents) + 256];
-        snprintf(backup, sizeof(backup), "%s/%s", kResetComponents, name);
-        ResetEntryScan scan;
-        if (classify_reset_path(backup, name, scan) != ESP_OK ||
-            scan.kind != lumenfolio::storage::ResetEntryKind::component) {
-            continue;
-        }
-        bool backup_weather = false;
-        WidgetKind backup_kind = WidgetKind::none;
-        if (component_kind_from_path_locked(backup, name, backup_weather, backup_kind) != ESP_OK) {
-            continue;
-        }
-        if (backup_weather == weather && (weather || backup_kind == kind)) {
-            found = true;
-            break;
-        }
-    }
-    closedir(dir);
-    return found;
-}
-
 esp_err_t rollback_component_transaction_new_locked()
 {
-    esp_err_t err = ESP_OK;
-    if (reset_backup_has_kind_locked(true, WidgetKind::none)) {
-        err = delete_canonical_blank_locked(kWeatherName, true, WidgetKind::none);
-    }
-    if (err == ESP_OK && reset_backup_has_kind_locked(false, WidgetKind::calendar)) {
-        err = delete_canonical_blank_locked(kCalendarName, false, WidgetKind::calendar);
-    }
-    if (err == ESP_OK && reset_backup_has_kind_locked(false, WidgetKind::memo)) {
-        err = delete_canonical_blank_locked(kMemoName, false, WidgetKind::memo);
-    }
-    if (err == ESP_OK && reset_backup_has_kind_locked(false, WidgetKind::countdown)) {
-        err = delete_canonical_blank_locked(kCountdownName, false, WidgetKind::countdown);
-    }
-    if (err != ESP_OK) return err;
-
     bool exists = false;
     size_t entries = 0;
-    err = reset_directory_entries(kResetComponents, entries, exists);
+    esp_err_t err = reset_directory_entries(kResetComponents, entries, exists);
     if (err != ESP_OK || !exists) return err;
     while (err == ESP_OK) {
         char name[256] = {};
@@ -2392,7 +2213,6 @@ esp_err_t finish_component_transaction_new_locked()
     esp_err_t err = prepare_reset_directory_locked(kResetComponents, true, false);
     if (err != ESP_OK) return err;
 
-    ResetComponentPresence present;
     ResetRootList list;
     err = scan_root_reset_locked(list, true);
     for (size_t index = 0; err == ESP_OK && index < list.component_count; ++index) {
@@ -2406,22 +2226,13 @@ esp_err_t finish_component_transaction_new_locked()
             ESP_LOGW(kTag, "无法识别组件类型，保留原文件：%s", name);
             continue;
         }
-        if (canonical_blank_matches_locked(name, weather, kind)) {
-            if (weather) present.weather = true;
-            else if (kind == WidgetKind::calendar) present.calendar = true;
-            else if (kind == WidgetKind::memo) present.memo = true;
-            else if (kind == WidgetKind::countdown) present.countdown = true;
-            continue;
-        }
         char backup[sizeof(kResetComponents) + BOARD_SD_FRAME_NAME_BYTES];
         err = reset_component_path(name, backup, sizeof(backup));
         if (err != ESP_OK) break;
         struct stat info = {};
         if (stat(backup, &info) == 0) {
-            if (!canonical_blank_matches_locked(name, weather, kind)) {
-                err = ESP_ERR_NOT_ALLOWED;
-                break;
-            }
+            err = ESP_ERR_NOT_ALLOWED;
+            break;
         } else if (errno == ENOENT) {
             err = move_component_to_backup_locked(name, path);
             if (err != ESP_OK) break;
@@ -2429,10 +2240,6 @@ esp_err_t finish_component_transaction_new_locked()
             err = ESP_FAIL;
             break;
         }
-        if (weather) present.weather = true;
-        else if (kind == WidgetKind::calendar) present.calendar = true;
-        else if (kind == WidgetKind::memo) present.memo = true;
-        else if (kind == WidgetKind::countdown) present.countdown = true;
     }
     free_reset_root_list(list);
     if (err != ESP_OK) return err;
@@ -2474,24 +2281,8 @@ esp_err_t finish_component_transaction_new_locked()
             if (err != ESP_OK) break;
             continue;
         }
-        if (weather) present.weather = true;
-        else if (kind == WidgetKind::calendar) present.calendar = true;
-        else if (kind == WidgetKind::memo) present.memo = true;
-        else if (kind == WidgetKind::countdown) present.countdown = true;
     }
     closedir(backups);
-    if (err != ESP_OK) return err;
-
-    if (present.weather) err = write_canonical_blank_locked(kWeatherName, true, WidgetKind::none);
-    if (err == ESP_OK && present.calendar) {
-        err = write_canonical_blank_locked(kCalendarName, false, WidgetKind::calendar);
-    }
-    if (err == ESP_OK && present.memo) {
-        err = write_canonical_blank_locked(kMemoName, false, WidgetKind::memo);
-    }
-    if (err == ESP_OK && present.countdown) {
-        err = write_canonical_blank_locked(kCountdownName, false, WidgetKind::countdown);
-    }
     if (err != ESP_OK) return err;
 
     for (;;) {
@@ -2523,7 +2314,6 @@ esp_err_t stage_components_new_locked(const board_sd_card_id &card, board_sd_res
     counts.photos = list.photo_count;
     counts.components = list.component_count;
     counts.uncertain = list.uncertain_count;
-    ResetComponentPresence present;
     for (size_t index = 0; err == ESP_OK && index < list.component_count; ++index) {
         const char *path = list.components[index];
         const char *name = path_basename(path);
@@ -2537,26 +2327,10 @@ esp_err_t stage_components_new_locked(const board_sd_card_id &card, board_sd_res
         }
         err = move_component_to_backup_locked(name, path);
         if (err != ESP_OK) break;
-        if (weather) present.weather = true;
-        else if (kind == WidgetKind::calendar) present.calendar = true;
-        else if (kind == WidgetKind::memo) present.memo = true;
-        else if (kind == WidgetKind::countdown) present.countdown = true;
     }
     free_reset_root_list(list);
     if (err != ESP_OK) return err;
-    if (present.weather) err = write_canonical_blank_locked(kWeatherName, true, WidgetKind::none);
-    if (err == ESP_OK && present.calendar) {
-        err = write_canonical_blank_locked(kCalendarName, false, WidgetKind::calendar);
-    }
-    if (err == ESP_OK && present.memo) {
-        err = write_canonical_blank_locked(kMemoName, false, WidgetKind::memo);
-    }
-    if (err == ESP_OK && present.countdown) {
-        err = write_canonical_blank_locked(kCountdownName, false, WidgetKind::countdown);
-    }
-    counts.templates = (present.weather ? 1U : 0U) + (present.calendar ? 1U : 0U) +
-                       (present.memo ? 1U : 0U) + (present.countdown ? 1U : 0U);
-    if (err != ESP_OK) return err;
+    counts.templates = 0;
     return stage_reset_cache_locked();
 }
 

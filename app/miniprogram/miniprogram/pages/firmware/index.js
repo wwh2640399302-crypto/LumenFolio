@@ -853,7 +853,7 @@ Page({
     }
     wx.showModal({
       title: "恢复出厂",
-      content: `目标相框 ${session.identity || this.data.connectionLabel}。将恢复全部设备设置默认值，删除普通照片，清空小组件内容并保留空白模板与和风天气凭据，清除天气位置确认。请先备份照片，完成后需重新配网。`,
+      content: `目标相框 ${session.identity || this.data.connectionLabel}。将恢复全部设备设置默认值，删除普通照片与小组件文件，保留和风天气凭据并清除天气位置确认。请先备份照片，完成后需重新配网。`,
       confirmText: "继续",
       success: (first) => {
         if (!first.confirm) return
