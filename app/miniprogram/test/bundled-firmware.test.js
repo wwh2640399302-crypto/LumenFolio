@@ -46,6 +46,9 @@ function bundledImage() {
 test("内置分包解压结果匹配完整摘要、发布清单和项目镜像头", () => {
   const image = bundledImage()
   for (const key of Object.keys(source)) assert.deepEqual(release[key], source[key])
+  assert.equal(image.byteLength, release.size)
+  const marker = `"hardware":"${source.hardware}","build":${source.build}`
+  assert.ok(Buffer.from(image).includes(marker), "内置镜像中的硬件和构建号必须与发布清单一致")
   assert.equal(inspectFirmware(image, { requireChecksum: true }).imageId, release.imageId)
   assert.deepEqual([...new Uint8Array(image, image.byteLength - 4096, 2)], [0xe7, 2])
   assert.equal(inspectFirmware(image).version, release.version)
