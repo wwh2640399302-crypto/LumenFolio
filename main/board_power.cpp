@@ -152,9 +152,9 @@ esp_err_t board_power_read(board_power_sample_t *out)
     if (s_cali != nullptr) {
         const int code_lo = sum / kKeepCount;
         const int rem = sum % kKeepCount;
-        // 校准函数返回整数 mV（单码约 0.75 mV），在 ±8 码区间取割线插值可消除整数台阶。
-        const int c_lo = code_lo > 8 ? code_lo - 8 : 0;
-        const int c_hi = code_lo < 4087 ? code_lo + 8 : 4095;
+        // 校准函数返回整数 mV（单码约 0.75 mV），固定 16 码网格插值既消除整数台阶又保证分段节点连续单调。
+        const int c_lo = code_lo & ~15;
+        const int c_hi = c_lo + 16 < 4095 ? c_lo + 16 : 4095;
         const int span = c_hi - c_lo;
         int mv_lo = 0;
         int mv_hi = 0;
