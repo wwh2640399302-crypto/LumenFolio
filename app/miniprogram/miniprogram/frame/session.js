@@ -554,7 +554,7 @@ class FrameSession {
         title: "高速连接不可用", content: "是否通过蓝牙继续？大文件传输会更慢。",
         confirmText: "蓝牙传输", success: (res) => resolve(res.confirm), fail: () => resolve(false),
       }))
-      if (!proceed || this.link.closed) throw new Error("已取消传输")
+      if (!proceed || this.closed || this.link.closed || this.link.connected === false || this.background) throw new Error("已取消传输")
       return this
     }
   }
@@ -860,6 +860,7 @@ class FrameSession {
   async withTransferChannel(action) {
     this.requireStorage()
     const channel = await this.transport()
+    if (this.closed || channel.closed) throw new Error("连接已关闭")
     const viaWifi = this.link.kind === "bluetooth" && channel.link.kind === "wifi"
     if (viaWifi) {
       this.borrowingWifi += 1
@@ -1080,13 +1081,22 @@ class FrameSession {
       }
       throw fail(response.status, response.body, "相框没有接收这张图片")
     }
-    if (signal && signal.accepted) signal.accepted()
     const receipt = json(response.body)
+    if (signal && signal.accepted) signal.accepted(receipt)
     if (widget && receipt.queued === false) {
       return receipt.registered === undefined ? { queued: false } : receipt
     }
     if (!receipt.id) throw new Error("相框已接收画面，但没有返回写屏回执")
-    const result = await this.waitTransfer(receipt.id)
+    let result
+    try {
+      result = await this.waitTransfer(receipt.id)
+    } catch (error) {
+      // 202 已确认写卡。送屏失败或回执中断都不能再创建同一组件。
+      if (widget) return { ...receipt, displayUnconfirmed: true }
+      throw Object.assign(new Error("照片已保存，请到图库核对显示结果"), {
+        saved: true, id: name, revision: receipt.revision,
+      })
+    }
     if (!widget && source === "sd" && receipt.revision) {
       // 缓存失败不能把已确认的上传误报为失败，避免重复写卡。
       try {
@@ -1096,7 +1106,7 @@ class FrameSession {
         console.warn("[thumb] 上传预览缓存失败", error.message)
       }
     }
-    return widget ? { ...result, ...receipt } : result
+    return widget ? receipt : result
   }
 
   async waitTransfer(id) {

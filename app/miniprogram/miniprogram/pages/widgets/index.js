@@ -43,7 +43,7 @@ function describeDate(dateText) {
 
 /** 设备编辑数据随会话销毁，避免旧画面被提交到另一台相框。 */
 function memoDraftKey(volume, id) {
-  if (!volume?.identity || volume.card == null) return null
+  if (!volume?.identity || volume.card == null) return id ? null : "lf-draft:offline"
   return "lf-draft:" + [volume.identity, volume.resetEpoch ?? 0, volume.card, id || "new"].join("/")
 }
 
@@ -79,7 +79,25 @@ Page({
     this.bindSession(workspace.current())
   },
 
+  bindOfflineDraft(status) {
+    if (this.data.kind !== "memo" || this.draftKey !== "lf-draft:offline" ||
+        !status?.identity || status.mounted === false || status.card_id == null) return
+    const volume = storageSnapshot(status)
+    if (this.editStorage?.identity && !sameStorage(this.editStorage, status)) return
+    this.editStorage = volume
+    const key = memoDraftKey(volume)
+    // 已有相框草稿时保留两个独立副本，直至用户主动保存。
+    if (readStorage(key)) return
+    const oldKey = this.draftKey
+    this.draftKey = key
+    if (!this.draftDirty && !readStorage(oldKey)) return
+    this.draftDirty = true
+    if (this.flushDraft()) removeStorage(oldKey)
+    else this.draftKey = oldKey
+  },
+
   onFrameStatus(session, status, wasLocked) {
+    if (session && session === this.pageSession) this.bindOfflineDraft(status)
     if (this.data.kind === "memo" && this.editStorage?.identity && session?.identity === this.editStorage.identity &&
         status?.mounted && status.card_id === this.editStorage.card &&
         (status.factory_reset_epoch ?? 0) === this.editStorage.resetEpoch &&
@@ -106,7 +124,8 @@ Page({
 
   bindSession(session) {
     if (this.owner !== session && (this.owner || this.editStorage?.identity)) {
-      this.flushDraft()
+      const stored = this.flushDraft()
+      if (!stored) this.unsavedMemo = { key: this.draftKey, draft: this.draftSnapshot() }
       this.buffer = null
       this.listSession = null
       this.listStorage = null
@@ -117,10 +136,12 @@ Page({
       removeFile(this.weatherThumbPath)
       this.weatherThumbPath = ""
       // 同一台相框切换连接方式时保留编辑器，保存仍按打开时的卡和文件版本核对。
-      const keepDraft = this.data.kind === "memo" && this.editStorage?.identity &&
-        (!session || (session.identity === this.editStorage.identity &&
-          (session.lastStatus?.factory_reset_epoch ?? this.editStorage.resetEpoch) === this.editStorage.resetEpoch &&
-          (!session.lastStatus?.mounted || session.lastStatus.card_id === this.editStorage.card)))
+      const origin = this.editStorage
+      const offline = this.draftKey === "lf-draft:offline" && !origin?.identity
+      const sameDevice = origin?.identity && session?.identity === origin.identity &&
+        (session.lastStatus?.factory_reset_epoch ?? origin.resetEpoch) === origin.resetEpoch
+      const sameCard = !session?.lastStatus?.mounted || session.lastStatus.card_id === origin?.card
+      const keepDraft = this.data.kind === "memo" && (offline || (origin?.identity && !session) || (sameDevice && sameCard))
       if (!keepDraft) {
         this.draftKey = null
         this.setData(initialData())
@@ -144,7 +165,10 @@ Page({
       this.setData({ items: compatible ? cached.items : [], itemsReady: freshList })
     }
     if (this.data.kind && this.data.kind !== "weather") {
-      if (!this.editStorage?.identity && !this.data.editing && session) this.editStorage = storageSnapshot(session.lastStatus)
+      this.bindOfflineDraft(session?.lastStatus)
+      if (!this.editStorage?.identity && !this.data.editing && session && session.lastStatus?.mounted !== false) {
+        this.editStorage = storageSnapshot(session.lastStatus)
+      }
       this.preview()
     }
     if (!session || this.data.diskBusy || this.data.cardMissing) return
@@ -215,6 +239,7 @@ Page({
   },
 
   cancelPending() {
+    this.editorRead = null
     this.listTicket = (this.listTicket || 0) + 1
     this.fontTicket = (this.fontTicket || 0) + 1
     this.playlistTicket = (this.playlistTicket || 0) + 1
@@ -301,31 +326,37 @@ Page({
     this.draftTimer = setTimeout(() => this.flushDraft(), 350)
   },
 
+  draftSnapshot() {
+    const { title, body, marks, checked, align, style, memoStyle } = this.data
+    return { content: { title, body, marks, checked, align, style, layout: memoStyle.id }, revision: this.editRevision }
+  },
+
   flushDraft() {
     clearTimeout(this.draftTimer)
-    if (!this.draftDirty || !this.draftKey || this.data.kind !== "memo") return
+    if (!this.draftDirty || !this.draftKey || this.data.kind !== "memo") return true
     if (readStorage("lumenfolio-reset-epoch-" + this.editStorage.identity, 0) > (this.editStorage.resetEpoch ?? 0)) {
       this.clearDraft()
-      return
+      return true
     }
-    const { title, body, marks, checked, align, style, memoStyle } = this.data
-    const content = { title, body, marks, checked, align, style, layout: memoStyle.id }
-    if (!writeStorage(this.draftKey, { content, revision: this.editRevision })) {
-      this.setData({ error: "本地草稿保存失败，请先保存到相框" })
-      return
+    if (!writeStorage(this.draftKey, this.draftSnapshot())) {
+      this.setData({ error: "本地草稿保存失败，请先保存到相框或释放存储空间" })
+      return false
     }
+    if (this.unsavedMemo?.key === this.draftKey) this.unsavedMemo = null
     this.draftDirty = false
+    return true
   },
 
   clearDraft() {
     clearTimeout(this.draftTimer)
+    if (this.unsavedMemo?.key === this.draftKey) this.unsavedMemo = null
     if (this.draftKey) removeStorage(this.draftKey)
     this.draftDirty = false
     this.draftKey = null
   },
 
   back() {
-    this.flushDraft()
+    if (!this.flushDraft()) return
     this.draftKey = null
     this.cancelSave()
     this.cancelWeatherTasks()
@@ -333,6 +364,7 @@ Page({
     this.fontTicket = (this.fontTicket || 0) + 1
     this.setData({ playlistBusy: false, fontLoading: false, fontFallback: false })
     clearTimeout(this.paintTimer)
+    this.editor = null
     this.buffer = null
     this.setData({
       kind: "",
@@ -373,30 +405,51 @@ Page({
 
   open(kind, item, restored = null) {
     this.cancelSave()
+    this.editorRead = null
     this.editor = null
-    this.editStorage = (item || kind === "calendar") ? this.listStorage : storageSnapshot(this.pageSession?.lastStatus)
+    const status = this.pageSession?.lastStatus
+    this.editStorage = restored?.volume || ((item || kind === "calendar")
+      ? this.listStorage : storageSnapshot(status?.mounted === false ? null : status))
     this.editRevision = item?.revision
     this.draftDirty = false
     this.draftKey = null
     const volume = this.editStorage
-    if (kind === "memo" && volume?.identity && volume.card != null) {
+    if (kind === "memo") {
       const key = memoDraftKey(volume, item?.id)
-      this.draftKey = key
-      const draft = !restored && readStorage(key)
+      const local = !restored && key && (this.unsavedMemo?.key === key ? this.unsavedMemo.draft : readStorage(key))
+      const offline = !restored && !item && !local && key !== "lf-draft:offline" && readStorage("lf-draft:offline")
+      this.draftKey = restored?.key || (offline ? "lf-draft:offline" : key)
+      const draft = local || offline
       if (typeof draft?.content?.body === "string" && typeof wx.showModal === "function") {
+        const session = this.pageSession
+        const ticket = this.fontTicket
+        const draftKey = this.draftKey
         const conflict = item && (!item.revision || draft.revision !== item.revision)
         wx.showModal({
-          title: "恢复本地草稿？",
+          title: offline ? "恢复离线草稿？" : "恢复本地草稿？",
           content: conflict ? "原组件已变化，恢复后将另存为新组件。" : "上次编辑的备忘录还没有保存到相框。",
           confirmText: "恢复", cancelText: "丢弃",
           success: ({ confirm, cancel }) => {
-            if (this.pageHidden || this.draftKey !== key || this.editStorage !== volume) return
-            if (cancel) removeStorage(key)
-            if (confirm || cancel) this.open(kind, item, { content: confirm && draft.content, asNew: confirm && conflict })
+            if (this.pageHidden || ticket !== this.fontTicket || this.draftKey !== draftKey ||
+                this.editStorage !== volume || session !== this.pageSession) return
+            if (session && (session !== workspace.current() || this.data.diskBusy ||
+                (volume?.identity && !sameVolume(volume, session)))) {
+              this.setData({ error: "相框或存储已变化，请重新打开草稿" })
+              return
+            }
+            if (cancel && !removeStorage(draftKey)) {
+              this.setData({ error: "草稿未能删除，请重试" })
+              return
+            }
+            if (cancel && this.unsavedMemo?.key === draftKey) this.unsavedMemo = null
+            if (confirm || cancel) this.open(kind, item, {
+              volume, key: confirm ? draftKey : key, content: confirm && draft.content, asNew: confirm && conflict,
+            })
           },
         })
         return
       }
+      if (restored?.content && this.unsavedMemo?.key === this.draftKey) this.draftDirty = true
       if (restored?.asNew) {
         item = null
         this.editRevision = undefined
@@ -544,8 +597,9 @@ Page({
   },
 
   editorReady() {
+    const ticket = this.fontTicket
     this.createSelectorQuery().select("#memo-editor").context(async res => {
-      if (!res?.context || this.data.kind !== "memo" || this.data.memoStyle.id === "plan") return
+      if (this.pageHidden || ticket !== this.fontTicket || !res?.context || this.data.kind !== "memo" || this.data.memoStyle.id === "plan") return
       this.editor = res.context
       const editor = this.editor
       const model = this.model()
@@ -565,7 +619,8 @@ Page({
   },
 
   editorInput(event) {
-    if (!this.editor || this.data.memoStyle.id === "plan" || this.data.busy) return
+    if (this.pageHidden || !this.editor || this.data.memoStyle.id === "plan" || this.data.busy) return
+    this.editorRead = null
     const { delta } = event.detail
     if (!delta?.ops) return
     const content = widget.readDelta(delta, this.data.style)
@@ -610,8 +665,9 @@ Page({
     else if (key === "align") editor.format("align", this.data.alignments[index].id)
     else editor.format(key)
     // 部分基础库仅改变选区格式时不触发 input。
+    const read = this.editorRead = {}
     editor.getContents({ success: detail => {
-      if (editor === this.editor) this.editorInput({ detail })
+      if (read === this.editorRead && editor === this.editor) this.editorInput({ detail })
     } })
   },
 
@@ -698,6 +754,8 @@ Page({
     }
     if (!this.data.previewReady) return
     const owner = this.owner
+    const ticket = this.fontTicket
+    const active = () => ticket === this.fontTicket && owner === this.owner && !this.pageHidden
     let model
     try {
       model = this.model()
@@ -706,18 +764,18 @@ Page({
       return
     }
     this.createSelectorQuery().select("#sheet").fields({ node: true }).exec(([result]) => {
-      if (!result || !result.node || owner !== this.owner || this.pageHidden) return
+      if (!result || !result.node || !active()) return
       const grid = this.data.kind === "memo" && this.data.memoStyle.id === "grid"
       if (grid) widget.paint(result.node.getContext("2d"), model, undefined, !model.body.trim())
       wx.canvasToTempFilePath({
         complete: () => {
-          if (grid && owner === this.owner && !this.pageHidden) this.preview()
+          if (grid && active()) this.preview()
         },
         canvas: result.node, destWidth: 1200, destHeight: 1600,
         success: ({ tempFilePath }) => {
-          if (owner === this.owner && !this.pageHidden) show(tempFilePath)
+          if (active()) show(tempFilePath)
         },
-        fail: () => wx.showToast({ title: "预览生成失败，请重试", icon: "none" }),
+        fail: () => active() && wx.showToast({ title: "预览生成失败，请重试", icon: "none" }),
       })
     })
   },
@@ -757,6 +815,20 @@ Page({
       const frame = widget.encode(model, widget.localDay())
       const track = createUploadProgress("正在上传")
       this.setData({ progress: "正在上传 0% · 正在估算剩余时间", uploadPercent: 5 })
+      let accepted = false
+      const saved = receipt => {
+        if (!active()) return
+        accepted = true
+        this.editRevision = receipt?.revision
+        this.editStorage = { ...this.editStorage, version: receipt?.gallery_version }
+        this.setData({ editing: id })
+        if (this.draftKey) {
+          this.clearDraft()
+          this.draftKey = memoDraftKey(this.editStorage, id)
+        }
+        this.invalidateList(session, id)
+      }
+      signal.accepted = saved
       const result = await session.saveWidget(frame, id, (sent, total) => {
         if (!active()) return
         const step = track(sent, total, "等待相框上屏")
@@ -765,14 +837,11 @@ Page({
           progress: sent >= total ? "正在等待相框上屏…" : step.text,
         })
       }, signal)
-      this.invalidateList(session, id)
-      if (!active()) return
-      if (this.draftKey) {
-        this.clearDraft()
-        this.draftKey = memoDraftKey(this.editStorage, id)
+      if (!active()) {
+        this.invalidateList(session, id)
+        return
       }
-      this.editRevision = result?.revision
-      this.editStorage = { ...this.editStorage, version: result?.gallery_version }
+      if (!accepted) saved(result)
       const registered = !result || result.registered !== false
       const enabled = result && typeof result.enabled === "boolean"
         ? result.enabled
@@ -797,7 +866,9 @@ Page({
         editing: id,
         editingRule: rule || this.data.editingRule || { id, enabled: true, minutes: 0, label: durationLabel(0) },
         uploadPercent: 100,
-        progress: "已更新相框，可在图库调整顺序与停留时间。",
+        progress: result?.displayUnconfirmed
+          ? "组件已保存，请到图库核对显示结果。"
+          : "已更新相框，可在图库调整顺序与停留时间。",
       })
     } catch (error) {
       const persisted = Boolean(error && error.saved === true)
@@ -842,8 +913,9 @@ Page({
       weatherError: "", locating: true,
       cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1, searchingCity: false,
     })
-    const current = () => session === this.pageSession && workspace.current() === session &&
-      ticket === this.locationTicket
+    const playlist = this.playlistTicket
+    const current = () => !this.pageHidden && session === this.pageSession && workspace.current() === session &&
+      ticket === this.locationTicket && playlist === this.playlistTicket
     return location.requestLocationOnce()
       .then(async (result) => {
         if (!current()) return null
@@ -920,7 +992,7 @@ Page({
         })
       })
       .finally(() => {
-        if (current()) this.setData({ locating: false })
+        if (ticket === this.locationTicket && session === this.pageSession) this.setData({ locating: false })
       })
   },
 
@@ -1021,9 +1093,8 @@ Page({
       return
     }
     const ticket = this.playlistTicket
-    chooseDuration(false, (minutes) => {
-      if (ticket === this.playlistTicket) this.updateWeather({ minutes })
-    })
+    chooseDuration(false, minutes => this.updateWeather({ minutes }),
+      () => !this.pageHidden && ticket === this.playlistTicket && this.pageSession === workspace.current())
   },
 
   chooseHours() {
@@ -1040,7 +1111,8 @@ Page({
     wx.showActionSheet({
       itemList: choices.map((hours) => `${hours} 小时`),
       success: ({ tapIndex }) => {
-        if (ticket === this.playlistTicket) this.updateWeather({ hours: choices[tapIndex] })
+        if (!this.pageHidden && ticket === this.playlistTicket && this.pageSession === workspace.current() &&
+            choices[tapIndex]) this.updateWeather({ hours: choices[tapIndex] })
       },
     })
   },
@@ -1060,9 +1132,11 @@ Page({
     }
     const session = this.pageSession
     const id = this.data.editing
-    chooseDuration(false, (minutes) => {
-      if (session === this.pageSession && this.data.editing === id) this.updateWidgetRule({ minutes })
-    })
+    const ticket = this.playlistTicket
+    const editor = this.fontTicket
+    chooseDuration(false, minutes => this.updateWidgetRule({ minutes }),
+      () => !this.pageHidden && ticket === this.playlistTicket && editor === this.fontTicket &&
+        session === this.pageSession && session === workspace.current() && this.data.editing === id)
   },
 
   editPlace() {

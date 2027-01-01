@@ -358,3 +358,109 @@ test("新备忘录登记失败后再次保存沿用同一文件和新修订号",
     widget.encode = original
   }
 })
+
+test("草稿确认时换卡，恢复与丢弃都不能修改新卡或清除原稿", () => {
+  const cache = new Map()
+  let reply
+  global.wx = {
+    getStorageSync: key => cache.get(key), setStorageSync: (key, value) => cache.set(key, value),
+    removeStorageSync: key => cache.delete(key), showModal: o => { reply = o.success },
+  }
+  const session = { identity: "A", lastStatus: { identity: "A", mounted: true, card_id: 1 } }
+  workspace.current = () => session
+  const page = loadPage("widgets")
+  page.pageSession = session
+  page.listStorage = { identity: "A", card: 1 }
+  const item = { id: "memo.bin", revision: "v1" }
+  page.open("memo", item)
+  page.updateMemo({ body: "card A" })
+  page.flushDraft()
+  const reopened = loadPage("widgets")
+  reopened.pageSession = session
+  reopened.listStorage = page.listStorage
+  reopened.open("memo", { ...item, revision: "v2" })
+  session.lastStatus.card_id = 2
+  reopened.listStorage = { identity: "A", card: 2 }
+  reply({ confirm: true })
+  reply({ cancel: true })
+  assert.equal(reopened.data.kind, "")
+  assert.equal(cache.size, 1)
+  assert.equal(cache.get(page.draftKey).content.body, "card A")
+})
+
+test("离线草稿连接后迁移，存储满时返回保留编辑器和原稿", () => {
+  const cache = new Map()
+  global.wx = {
+    getStorageSync: key => cache.get(key), setStorageSync: (key, value) => cache.set(key, value),
+    removeStorageSync: key => cache.delete(key),
+  }
+  const page = loadPage("widgets")
+  page.preview = () => {}
+  page.open("memo")
+  page.updateMemo({ body: "offline" })
+  page.flushDraft()
+  assert.equal(cache.get("lf-draft:offline").content.body, "offline")
+  const session = { identity: "A", lastStatus: { identity: "A", mounted: true, card_id: 1 } }
+  workspace.current = () => session
+  page.bindSession(session)
+  assert.equal(cache.has("lf-draft:offline"), false)
+  assert.equal(cache.get(page.draftKey).content.body, "offline")
+  wx.setStorageSync = () => { throw new Error("quota") }
+  page.updateMemo({ body: "changed" })
+  page.back()
+  assert.equal(page.data.kind, "memo")
+  assert.equal(page.data.body, "changed")
+  assert.match(page.data.error, /空间/)
+  assert.equal(cache.get(page.draftKey).content.body, "offline")
+})
+
+test("确认落盘后显示失败或回执断开仍保留组件修订号", async () => {
+  for (const failure of ["failed", "offline"]) {
+    const session = new FrameSession({ kind: "bluetooth", async request(method) {
+      if (method === "POST") return { status: 202, body: Buffer.from(JSON.stringify({
+        id: 7, queued: true, registered: true, revision: "v2", gallery_version: 12,
+      })) }
+      if (failure === "offline") throw new Error("disconnect")
+      return { status: 200, body: Buffer.from(JSON.stringify({ stage: "failed" })) }
+    } })
+    let accepted
+    const result = await session.sendFrame(new ArrayBuffer(16), "sd", "memo.bin", null, true,
+      { signal: { accepted: receipt => { accepted = receipt } } })
+    assert.equal(accepted.revision, "v2")
+    assert.equal(result.revision, "v2")
+    assert.equal(result.displayUnconfirmed, true)
+    assert.equal(result.registered, true)
+  }
+})
+
+test("写卡回执到达即绑定文件，等待刷新时隐藏页面也沿用原 ID", async () => {
+  const widget = require("../miniprogram/frame/widget")
+  const original = widget.encode
+  const status = { identity: "A", mounted: true, card_id: 1, usb_revision: 0, storage_generation: 1, gallery_version: 5 }
+  const page = loadPage("widgets")
+  let savedId
+  global.wx = { nextTick: fn => fn() }
+  const session = {
+    identity: "A", lastStatus: status, status: async () => status,
+    async saveWidget(frame, id, progress, signal) {
+      savedId = id
+      signal.accepted({ revision: "written", gallery_version: 6 })
+      page.onHide()
+      return { displayUnconfirmed: true, revision: "written" }
+    },
+  }
+  workspace.current = () => session
+  page.owner = page.pageSession = session
+  page.open("memo")
+  page.setData({ body: "draft", previewReady: true })
+  page.model = () => ({ kind: "memo", layout: "grid", body: "draft", marks: [] })
+  widget.encode = () => new ArrayBuffer(16)
+  try {
+    await page.save()
+    assert.ok(savedId)
+    assert.equal(page.data.editing, savedId)
+    assert.equal(page.editRevision, "written")
+  } finally {
+    widget.encode = original
+  }
+})
