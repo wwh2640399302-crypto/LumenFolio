@@ -283,3 +283,78 @@ test("照片锁定上传前的卡，切换通道期间换卡取消发送", async
   delete session.sendFrame
   await assert.rejects(session.uploadFrame(new ArrayBuffer(16), "sd", "a.bin"), /changed/)
 })
+
+test("未挂载重连保留编辑内容，页面重建恢复本地草稿，文件冲突时另存", () => {
+  const cache = new Map()
+  global.wx = {
+    getStorageSync: key => cache.get(key), setStorageSync: (key, value) => cache.set(key, value),
+    removeStorageSync: key => cache.delete(key), showModal: opts => opts.success({ confirm: true }),
+  }
+  const volume = { identity: "A", card: 11, generation: 1, resetEpoch: 0 }
+  const page = loadPage("widgets")
+  page.listStorage = volume
+  page.owner = { identity: "A" }
+  page.open("memo", { id: "memo.bin", revision: "v1" })
+  page.updateMemo({ body: "draft", checked: [0] })
+  page.pageHidden = true
+  page.bindSession({ identity: "A", lastStatus: { mounted: false } })
+  assert.equal(page.data.body, "draft")
+  const reopened = loadPage("widgets")
+  reopened.listStorage = volume
+  reopened.open("memo", { id: "memo.bin", revision: "v2" })
+  assert.equal(reopened.data.body, "draft")
+  assert.deepEqual(reopened.data.checked, [0])
+  assert.equal(reopened.data.editing, "")
+  reopened.clearDraft()
+  assert.equal(cache.size, 0)
+})
+
+test("组件补登记失败仍向编辑器传递刚写入的修订号", async () => {
+  const session = new FrameSession({ kind: "bluetooth" })
+  session.transport = async () => session
+  session.syncClock = async () => {}
+  session.sendFrame = async () => {
+    throw Object.assign(new Error("saved"), { saved: true, id: "memo.bin", registered: false, revision: "new" })
+  }
+  session.registerWidget = async () => { throw new Error("timeout") }
+  await assert.rejects(session.saveWidget(null, "memo.bin", null, { guard: "1/2/3/4/old" }),
+    { saved: true, registered: false, revision: "new" })
+})
+
+test("新备忘录登记失败后再次保存沿用同一文件和新修订号", async () => {
+  global.wx = { nextTick: fn => fn() }
+  const widget = require("../miniprogram/frame/widget")
+  const { storageSnapshot } = require("../miniprogram/frame/widget-target")
+  const original = widget.encode
+  const page = loadPage("widgets")
+  const status = { identity: "A", card_id: 1, usb_revision: 0, storage_generation: 1, gallery_version: 5 }
+  const ids = []
+  const session = {
+    identity: "A", status: async () => status,
+    widgets: async () => ({ widgets: [{ id: ids[0], exists: true, revision: "r2" }] }),
+    async saveWidget(frame, id, progress, signal) {
+      ids.push(id)
+      if (ids.length === 1) {
+        status.gallery_version++
+        throw Object.assign(new Error("saved"), { saved: true, registered: false, revision: "r2" })
+      }
+      assert.equal(signal.guard, "1/0/1/6/r2")
+      return { registered: true, queued: false, revision: "r3" }
+    },
+  }
+  workspace.current = () => session
+  page.owner = page.pageSession = session
+  page.editStorage = storageSnapshot(status)
+  page.setData({ kind: "memo", body: "draft", previewReady: true })
+  page.model = () => ({ kind: "memo", layout: "grid", body: "draft", marks: [] })
+  widget.encode = () => new ArrayBuffer(16)
+  try {
+    await page.save()
+    await page.save()
+    assert.equal(ids.length, 2)
+    assert.equal(ids[0], ids[1])
+    assert.equal(page.editRevision, "r3")
+  } finally {
+    widget.encode = original
+  }
+})

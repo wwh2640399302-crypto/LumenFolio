@@ -23,6 +23,11 @@ function clearMiniProgramCaches(options = {}) {
     if (last?.identity === targetIdentity) removeStorage("lastFrame")
     forgetAddress(targetIdentity)
     forgetGallery(targetIdentity)
+    try {
+      for (const key of wx.getStorageInfoSync().keys || []) {
+        if (key.startsWith("lf-draft:" + targetIdentity + "/")) removeStorage(key)
+      }
+    } catch {}
     forgetDeviceThumbs(targetIdentity)
     removeStorage("lf-cover-tone-" + targetIdentity)
     if (!preserveResetEpochs) removeStorage(resetEpochKey(targetIdentity))

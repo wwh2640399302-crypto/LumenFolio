@@ -11,7 +11,7 @@ const { readWidgets, saveWidgets, forgetWidgets } = require("../../frame/gallery
 const { userMessage } = require("../../frame/errors")
 const { createUploadProgress } = require("../../frame/progress")
 const { subscribeSession, unsubscribePage } = require("../../frame/page-session")
-const { readStorage } = require("../../frame/storage")
+const { readStorage, writeStorage, removeStorage } = require("../../frame/storage")
 const { fetchThumbnailWithRetry } = require("../../frame/thumb-loader")
 
 const { playlistChanged, clearPlaylist, syncPlaylist } = require("../../frame/playlist-form")
@@ -42,6 +42,11 @@ function describeDate(dateText) {
 }
 
 /** 设备编辑数据随会话销毁，避免旧画面被提交到另一台相框。 */
+function memoDraftKey(volume, id) {
+  if (!volume?.identity || volume.card == null) return null
+  return "lf-draft:" + [volume.identity, volume.resetEpoch ?? 0, volume.card, id || "new"].join("/")
+}
+
 function initialData() {
   return {
     previewError: "", previewReady: false,
@@ -75,6 +80,14 @@ Page({
   },
 
   onFrameStatus(session, status, wasLocked) {
+    if (this.data.kind === "memo" && this.editStorage?.identity && session?.identity === this.editStorage.identity &&
+        status?.mounted && status.card_id === this.editStorage.card &&
+        (status.factory_reset_epoch ?? 0) === this.editStorage.resetEpoch &&
+        status.usb_revision === this.editStorage.usb && status.storage_generation != null) {
+      // 原卡重新挂载后仍由 checkWidgetTarget 核对文件修订号。
+      this.editStorage = { ...this.editStorage, generation: status.storage_generation }
+      if (!this.data.editing) this.editStorage.version = status.gallery_version
+    }
     const changed = this.data.itemsReady && !sameStorage(this.listStorage, status)
     if (changed || this.data.diskBusy) this.setData({ itemsReady: false })
     const restored = this.missingCard && status?.mounted === true
@@ -93,6 +106,7 @@ Page({
 
   bindSession(session) {
     if (this.owner !== session && (this.owner || this.editStorage?.identity)) {
+      this.flushDraft()
       this.buffer = null
       this.listSession = null
       this.listStorage = null
@@ -104,8 +118,13 @@ Page({
       this.weatherThumbPath = ""
       // 同一台相框切换连接方式时保留编辑器，保存仍按打开时的卡和文件版本核对。
       const keepDraft = this.data.kind === "memo" && this.editStorage?.identity &&
-        (!session || sameVolume(this.editStorage, session))
-      if (!keepDraft) this.setData(initialData())
+        (!session || (session.identity === this.editStorage.identity &&
+          (session.lastStatus?.factory_reset_epoch ?? this.editStorage.resetEpoch) === this.editStorage.resetEpoch &&
+          (!session.lastStatus?.mounted || session.lastStatus.card_id === this.editStorage.card)))
+      if (!keepDraft) {
+        this.draftKey = null
+        this.setData(initialData())
+      }
     }
     this.owner = session
     if (this.pageHidden) return
@@ -140,6 +159,7 @@ Page({
   },
 
   onHide() {
+    this.flushDraft()
     live.detach(this)
     this.pageHidden = true
     unsubscribePage(this)
@@ -274,7 +294,39 @@ Page({
     }
   },
 
+  queueDraft() {
+    if (!this.draftKey || this.data.kind !== "memo") return
+    this.draftDirty = true
+    clearTimeout(this.draftTimer)
+    this.draftTimer = setTimeout(() => this.flushDraft(), 350)
+  },
+
+  flushDraft() {
+    clearTimeout(this.draftTimer)
+    if (!this.draftDirty || !this.draftKey || this.data.kind !== "memo") return
+    if (readStorage("lumenfolio-reset-epoch-" + this.editStorage.identity, 0) > (this.editStorage.resetEpoch ?? 0)) {
+      this.clearDraft()
+      return
+    }
+    const { title, body, marks, checked, align, style, memoStyle } = this.data
+    const content = { title, body, marks, checked, align, style, layout: memoStyle.id }
+    if (!writeStorage(this.draftKey, { content, revision: this.editRevision })) {
+      this.setData({ error: "本地草稿保存失败，请先保存到相框" })
+      return
+    }
+    this.draftDirty = false
+  },
+
+  clearDraft() {
+    clearTimeout(this.draftTimer)
+    if (this.draftKey) removeStorage(this.draftKey)
+    this.draftDirty = false
+    this.draftKey = null
+  },
+
   back() {
+    this.flushDraft()
+    this.draftKey = null
     this.cancelSave()
     this.cancelWeatherTasks()
     this.playlistTicket = (this.playlistTicket || 0) + 1
@@ -319,11 +371,38 @@ Page({
     if (item) this.open(item.kind, item)
   },
 
-  open(kind, item) {
+  open(kind, item, restored = null) {
     this.cancelSave()
     this.editor = null
     this.editStorage = (item || kind === "calendar") ? this.listStorage : storageSnapshot(this.pageSession?.lastStatus)
     this.editRevision = item?.revision
+    this.draftDirty = false
+    this.draftKey = null
+    const volume = this.editStorage
+    if (kind === "memo" && volume?.identity && volume.card != null) {
+      const key = memoDraftKey(volume, item?.id)
+      this.draftKey = key
+      const draft = !restored && readStorage(key)
+      if (typeof draft?.content?.body === "string" && typeof wx.showModal === "function") {
+        const conflict = item && (!item.revision || draft.revision !== item.revision)
+        wx.showModal({
+          title: "恢复本地草稿？",
+          content: conflict ? "原组件已变化，恢复后将另存为新组件。" : "上次编辑的备忘录还没有保存到相框。",
+          confirmText: "恢复", cancelText: "丢弃",
+          success: ({ confirm, cancel }) => {
+            if (this.pageHidden || this.draftKey !== key || this.editStorage !== volume) return
+            if (cancel) removeStorage(key)
+            if (confirm || cancel) this.open(kind, item, { content: confirm && draft.content, asNew: confirm && conflict })
+          },
+        })
+        return
+      }
+      if (restored?.asNew) {
+        item = null
+        this.editRevision = undefined
+        this.editStorage = { ...volume, version: undefined }
+      }
+    }
     clearTimeout(this.paintTimer)
     const type = types.find((t) => t.kind === kind)
     const target = item && Number.isFinite(item.target) ? item.target : widget.localDay() + 30
@@ -337,6 +416,7 @@ Page({
       editing: item ? item.id : "", editingRule: item && item.rule ? item.rule : null, error: "", progress: "",
       template: Boolean(item && item.template),
       ...(kind === "memo" ? this.memoFields(widget.openMemo(item || {})) : {}),
+      ...(restored?.content ? { ...this.memoFields(widget.memoDraft(restored.content)), title: restored.content.title } : {}),
       date, dateRelation: kind === "countdown" ? describeDate(date) : "",
       editingPlace: false, locating: false, searchingCity: false,
       cityQuery: "", cityResults: [], selectedPlace: null, selectedIndex: -1,
@@ -411,6 +491,7 @@ Page({
     if (this.data.busy || this.data.kind !== "memo") return
     clearTimeout(this.paintTimer)
     this.setData({ ...patch, previewReady: false, previewError: "", error: "", progress: "" }, () => this.preview())
+    this.queueDraft()
   },
 
   /** 编辑时按行维护完成状态，删除中间项会同步移动后面的勾选。 */
@@ -451,6 +532,7 @@ Page({
       patch.checked = this.data.checked.filter(i => i !== index)
     }
     this.setData(patch)
+    this.queueDraft()
     clearTimeout(this.paintTimer)
     this.paintTimer = setTimeout(() => this.preview(), 150)
     if (text !== event.detail.value) return text
@@ -497,6 +579,7 @@ Page({
     }
     const { tasks } = this.memoFields({ ...content, checked })
     this.setData({ ...content, tasks, checked, previewReady: false, previewError: "", progress: "", error: "" })
+    this.queueDraft()
     clearTimeout(this.paintTimer)
     this.paintTimer = setTimeout(() => this.preview(), 150)
   },
@@ -557,6 +640,7 @@ Page({
       next.dateRelation = describeDate(event.detail.value)
     }
     this.setData(next)
+    this.queueDraft()
     clearTimeout(this.paintTimer)
     this.paintTimer = setTimeout(() => this.preview(), 150)
   },
@@ -683,6 +767,10 @@ Page({
       }, signal)
       this.invalidateList(session, id)
       if (!active()) return
+      if (this.draftKey) {
+        this.clearDraft()
+        this.draftKey = memoDraftKey(this.editStorage, id)
+      }
       this.editRevision = result?.revision
       this.editStorage = { ...this.editStorage, version: result?.gallery_version }
       const registered = !result || result.registered !== false
@@ -715,12 +803,22 @@ Page({
       const persisted = Boolean(error && error.saved === true)
       if (persisted) this.invalidateList(session, id)
       if (!active()) return
+      if (persisted && error.revision) {
+        this.editRevision = error.revision
+        if (this.draftKey) {
+          const previousKey = this.draftKey
+          this.draftKey = memoDraftKey(this.editStorage, id)
+          this.draftDirty = true
+          this.flushDraft()
+          if (!this.draftDirty && previousKey !== this.draftKey) removeStorage(previousKey)
+        }
+      }
       this.setData({
         editing: persisted ? id : previousEditing,
         uploadPercent: -1,
         error: userMessage(error, "保存组件失败，请检查相框连接后重试。"),
         progress: persisted && error.registered === false
-          ? "组件已保存，但轮播登记失败，请重试。"
+          ? (error.revision ? "组件已保存，轮播登记失败，请再次保存。" : "请返回组件列表重新打开已保存的组件。")
           : "",
       })
     } finally {
@@ -1249,6 +1347,7 @@ Page({
       }
       this.invalidateList(session, id)
       if (session !== workspace.current() || ticket !== this.fontTicket || id !== this.data.editing) return
+      this.clearDraft()
       wx.showToast({ title: "已从相框移除", icon: "none" })
       this.back()
     } catch (error) {

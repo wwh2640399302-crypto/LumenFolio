@@ -953,6 +953,7 @@ class FrameSession {
             wrapped.saved = true
             wrapped.registered = false
             wrapped.id = id
+            if (error.id === id) wrapped.revision = error.revision
             wrapped.status = registerError.status
             throw wrapped
           }
