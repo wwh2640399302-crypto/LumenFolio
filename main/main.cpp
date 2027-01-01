@@ -1171,6 +1171,7 @@ esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_onl
 esp_err_t show_picked_frame(const display_request &request, std::unique_lock<std::mutex> *storage_lock = nullptr,
                             bool force_weather = true)
 {
+    if (request.bound_to_card && request.generation != app_storage_generation()) return ESP_ERR_INVALID_STATE;
     return show_sd_file(request.sd_name, request.transfer_id, false, nullptr, storage_lock, force_weather);
 }
 
@@ -1982,6 +1983,8 @@ static esp_err_t post_display(display_cmd cmd, const char *sd_name, uint32_t tra
             s_display_submit_count.fetch_sub(1);
             return ESP_ERR_INVALID_ARG;
         }
+        request.bound_to_card = true;
+        request.generation = app_storage_generation();
         strcpy(request.sd_name, sd_name);
     }
     if (xQueueSend(s_cmds, &request, 0) != pdTRUE) {

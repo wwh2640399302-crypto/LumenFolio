@@ -67,7 +67,7 @@ test("组件列表与移除使用独立接口", async () => {
 
 test("组件保存成功但登记失败时复用同一 ID 重试登记", async () => {
   let uploads = 0
-  const { session, requests } = makeSession(async (method, requestPath) => {
+  const { session, requests } = makeSession(async (method, requestPath, options) => {
     if (method === "POST" && requestPath === "/clock") {
       return { status: 200, headers: {}, body: bufferOf("{}") }
     }
@@ -77,18 +77,22 @@ test("组件保存成功但登记失败时复用同一 ID 重试登记", async (
         status: 500,
         headers: {},
         body: bufferOf(JSON.stringify({
-          saved: true, registered: false, id: "LF-memo-123.bin",
+          saved: true, registered: false, id: "LF-memo-123.bin", revision: "newRev",
           message: "组件已保存，但轮播登记失败，请重试",
         })),
       }
     }
     if (method === "POST" && requestPath === "/widget/register") {
-      return { status: 200, headers: {}, body: bufferOf(JSON.stringify({ registered: true })) }
+      assert.equal(options.headers["X-Lumen-Frame-Target"], "1/2/3/newRev")
+      return { status: 200, headers: {}, body: bufferOf(JSON.stringify({ registered: true, enabled: false, minutes: 15 })) }
     }
     return { status: 404, headers: {}, body: bufferOf("") }
   })
 
-  const result = await session.saveWidget(new ArrayBuffer(16), "LF-memo-123.bin", () => {})
+  const result = await session.saveWidget(new ArrayBuffer(16), "LF-memo-123.bin", () => {}, { guard: "1/2/3/4/oldRev" })
+  assert.equal(result.enabled, false)
+  assert.equal(result.minutes, 15)
+  assert.equal(result.revision, "newRev")
   assert.equal(uploads, 1)
   assert.equal(result.saved, true)
   assert.equal(result.registered, true)

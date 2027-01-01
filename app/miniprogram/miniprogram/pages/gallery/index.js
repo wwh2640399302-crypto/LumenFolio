@@ -1276,7 +1276,10 @@ Page({
     this.displaying = true
     this.setData({ busy: true, error: "" })
     try {
-      await session.display(this.data.source, this.data.selected)
+      const picture = this.data.pictures.find(item => item.id === this.data.selected)
+      const guard = frameTargetGuard(this.picturesVolume || this.loadedStorage, picture)
+      if (!guard) throw new Error("请刷新图库后重新选择照片")
+      await session.display(this.data.source, this.data.selected, guard)
       if (session !== workspace.current()) return
       wx.showToast({ title: "已安排刷新", icon: "none" })
     } catch (error) {

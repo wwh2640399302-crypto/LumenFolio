@@ -374,6 +374,8 @@ test("display() 双击防重入与 202 后立即置 busy 锁", async () => {
   page.prefetchThumbs = () => {}
   page.setData({ snapshot: false, busy: false, orderBusy: false, diskBusy: false, liveBusy: false, source: "sd", selected: "a.bin" })
 
+  page.picturesVolume = { card: 1, usb: 0, generation: 2 }
+  page.data.pictures = [{ id: "a.bin", revision: "v1" }]
   const d1 = page.display()
   const d2 = page.display()
   assert.equal(pageDisplayCalls, 1)

@@ -20,7 +20,7 @@ const { playlistChanged, clearPlaylist, syncPlaylist } = require("../../frame/pl
 const { readStorage, writeStorage, removeStorage } = require("../../frame/storage")
 const { subscribeSession, unsubscribePage } = require("../../frame/page-session")
 const { bumpWifiToken, submitWifiForm } = require("../../frame/wifi-form")
-const { isFreshStorage } = require("../../frame/widget-target")
+const { isFreshStorage, storageSnapshot, frameVolumeGuard } = require("../../frame/widget-target")
 const memoFont = require("../../frame/memo-font")
 
 function bluetoothMacFromIdentity(identity) {
@@ -861,6 +861,7 @@ Page({
       wx.showToast({ title: reason, icon: "none" })
       return
     }
+    const target = frameVolumeGuard(storageSnapshot(session.lastStatus))
     wx.showModal({
       title: "恢复出厂",
       content: `目标相框 ${session.identity || this.data.connectionLabel}。将恢复全部设备设置默认值，删除普通照片与小组件文件，保留和风天气凭据并清除天气位置确认。请先备份照片，完成后需重新配网。`,
@@ -872,13 +873,18 @@ Page({
           content: "警告：照片和组件内容将永久删除，配对和网络设置会清除。已备份并确认清除吗？",
           confirmText: "确认清除",
           confirmColor: "#D94F3D",
-          success: (second) => { if (second.confirm) this.factoryReset(session) },
+          success: (second) => { if (second.confirm) this.factoryReset(session, target) },
         })
       },
     })
   },
 
-  async factoryReset(session) {
+  async factoryReset(session, target) {
+    if (target !== undefined && (!target || !session.lastStatus?.mounted ||
+        target !== frameVolumeGuard(storageSnapshot(session.lastStatus)))) {
+      wx.showToast({ title: "请重新确认 SD 卡", icon: "none" })
+      return
+    }
     if (session !== workspace.current()) {
       wx.showToast({ title: "连接已变化，请重新确认", icon: "none" })
       return
@@ -893,7 +899,7 @@ Page({
     const targetIdentity = session.identity
     const previousEpoch = session.lastStatus?.factory_reset_epoch ?? 0
     try {
-      const receipt = await session.factoryReset()
+      const receipt = await session.factoryReset(target)
       // 预留代次以相框回执为准，回执未携带时只用请求前的快照推算。
       applyResetEpoch(targetIdentity, receipt?.factory_reset_epoch ?? previousEpoch + 1)
       if (session !== workspace.current() && workspace.current()) return

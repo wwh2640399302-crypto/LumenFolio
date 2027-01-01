@@ -654,7 +654,7 @@ esp_err_t write_screen_marker(uint8_t attempts)
     return err;
 }
 
-esp_err_t apply_factory_reset(bool preserve_power_screen, ResetApplyResult &result)
+esp_err_t apply_factory_reset(const char *target, bool preserve_power_screen, ResetApplyResult &result)
 {
     result = {};
     result.rolled_back = true;
@@ -663,6 +663,11 @@ esp_err_t apply_factory_reset(bool preserve_power_screen, ResetApplyResult &resu
     board_sd_card_id card = {};
     esp_err_t err = board_sd_reset_preflight(result.counts, card);
     if (err != ESP_OK) return err;
+
+    char current[48];
+    snprintf(current, sizeof(current), "%u/%u/%u", unsigned(card.serial),
+             unsigned(app_usb_revision()), unsigned(app_storage_generation()));
+    if (strcmp(current, target) != 0) return ESP_ERR_INVALID_RESPONSE;
 
     PlaylistFactoryResetPlan playlist_plan = {};
     err = playlist_prepare_factory_reset(playlist_plan);
@@ -819,6 +824,10 @@ esp_err_t handle_factory_reset(httpd_req_t *request)
         return send_json(request, "400 Bad Request", "invalid_request", "请求体必须是严格确认 JSON");
     }
 
+    char target[48] = {};
+    if (httpd_req_get_hdr_value_str(request, "X-Lumen-Frame-Target", target, sizeof(target)) != ESP_OK) {
+        return send_json(request, "409 Conflict", "storage_changed", "请更新小程序并重新确认 SD 卡");
+    }
     char body[kConfirmBytes] = {};
     size_t received = 0;
     while (received < kConfirmBytes) {
@@ -850,7 +859,7 @@ esp_err_t handle_factory_reset(httpd_req_t *request)
     }
 
     ResetApplyResult result = {};
-    const esp_err_t err = apply_factory_reset(preserve_power_screen, result);
+    const esp_err_t err = apply_factory_reset(target, preserve_power_screen, result);
     if (err != ESP_OK) {
         if (!result.rolled_back) {
             (void)send_json(request, "500 Internal Server Error", "reset_pending",
@@ -858,6 +867,9 @@ esp_err_t handle_factory_reset(httpd_req_t *request)
             reboot_after_response();
         }
         app_factory_reset_cancel();
+        if (err == ESP_ERR_INVALID_RESPONSE) {
+            return send_json(request, "409 Conflict", "storage_changed", "SD 卡已变化，请重新确认");
+        }
         if (err == ESP_ERR_INVALID_STATE) {
             return send_json(request, "503 Service Unavailable", "sd_unmounted",
                              "请插入并挂载 SD 卡后重试恢复出厂设置");

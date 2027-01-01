@@ -92,7 +92,7 @@ Page({
   },
 
   bindSession(session) {
-    if (this.owner && this.owner !== session) {
+    if (this.owner !== session && (this.owner || this.editStorage?.identity)) {
       this.buffer = null
       this.listSession = null
       this.listStorage = null
@@ -102,7 +102,10 @@ Page({
       this.cancelPending()
       removeFile(this.weatherThumbPath)
       this.weatherThumbPath = ""
-      this.setData(initialData())
+      // 同一台相框切换连接方式时保留编辑器，保存仍按打开时的卡和文件版本核对。
+      const keepDraft = this.data.kind === "memo" && this.editStorage?.identity &&
+        (!session || sameVolume(this.editStorage, session))
+      if (!keepDraft) this.setData(initialData())
     }
     this.owner = session
     if (this.pageHidden) return

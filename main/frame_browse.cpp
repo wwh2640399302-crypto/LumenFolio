@@ -789,11 +789,17 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
                      esp_err_to_name(register_err));
             char escaped[BOARD_SD_FRAME_NAME_BYTES * 6] = {};
             escape_json(escaped, sd_name);
-            char body[sizeof(escaped) + 160];
+            board_sd_card_id card{};
+            board_sd_frame_revision file{};
+            char revision[64] = {};
+            if (board_sd_frame_metadata(sd_name, card, file)) {
+                format_revision(revision, card.mfg_id, card.serial, file);
+            }
+            char body[sizeof(escaped) + 256];
             snprintf(body, sizeof(body),
                      "{\"saved\":true,\"registered\":false,\"id\":\"%s\","
-                     "\"message\":\"组件已保存，但轮播登记失败，请重试\"}",
-                     escaped);
+                     "\"revision\":\"%s\",\"message\":\"组件已保存，但轮播登记失败，请重试\"}",
+                     escaped, revision);
             httpd_resp_set_status(request, "500 Internal Server Error");
             httpd_resp_set_type(request, "application/json");
             return httpd_resp_sendstr(request, body);
@@ -1045,6 +1051,9 @@ esp_err_t handle_widget_register(httpd_req_t *request)
     if (app_storage_maintenance_active()) return send_maintenance_busy(request);
     if (app_storage_transfer_pending()) {
         return send_text(request, "409 Conflict", "SD 卡有上传画面正在等待送屏\n");
+    }
+    if (!httpd_req_get_hdr_value_len(request, "X-Lumen-Frame-Target") || !frame_target_matches(request, id)) {
+        return send_text(request, "409 Conflict", "组件或存储已变化，请重新打开\n");
     }
     const esp_err_t err = playlist_register_widget(id);
     if (err == ESP_OK) {
@@ -1657,6 +1666,9 @@ esp_err_t handle_frame_display(httpd_req_t *request)
     }
     const FrameTransfer transfer;
     if (app_storage_maintenance_active()) return send_maintenance_busy(request);
+    if (!frame_target_matches(request, id)) {
+        return send_text(request, "409 Conflict", "图片或存储已变化，请刷新图库\n");
+    }
     if (!playlist_frame_manageable(id)) {
         return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在或仍是空模板");
     }

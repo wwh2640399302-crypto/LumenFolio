@@ -239,3 +239,31 @@ test("刷新使后页失效，上传完成再次淘汰并行读，空模板免�
   assert.deepEqual(await sending, { queued: false })
   assert.deepEqual((await session.pictures("sd")).pictures, [3])
 })
+
+test("备忘录同设备重连保留草稿，切板清空", () => {
+  const page = loadPage("widgets")
+  page.pageHidden = true
+  page.owner = { identity: "A" }
+  page.editStorage = { identity: "A", card: 1 }
+  page.setData({ kind: "memo", body: "草稿" })
+  page.bindSession(null)
+  page.bindSession({ identity: "A", lastStatus: { card_id: 1 } })
+  assert.equal(page.data.body, "草稿")
+  page.bindSession({ identity: "B" })
+  assert.equal(page.data.body, "")
+})
+
+test("恢复出厂两次确认之间换卡会取消", () => {
+  let confirm
+  let writes = 0
+  global.wx = { showModal: options => { confirm = options.success }, showToast() {} }
+  const page = loadPage("firmware")
+  const lastStatus = { mounted: true, card_id: 1, usb_revision: 0, storage_generation: 1 }
+  const session = { link: { kind: "bluetooth" }, lastStatus, factoryReset() { writes++ } }
+  workspace.current = () => session
+  page.confirmFactoryReset()
+  confirm({ confirm: true })
+  lastStatus.card_id = 2
+  confirm({ confirm: true })
+  assert.equal(writes, 0)
+})

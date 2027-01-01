@@ -34,6 +34,19 @@ namespace fs = std::filesystem;
 
 namespace {
 
+std::string current_reset_target()
+{
+    return std::to_string(board_sd_serial()) + "/" +
+           std::to_string(app_usb_revision()) + "/" +
+           std::to_string(app_storage_generation());
+}
+
+esp_err_t reset_current_card(bool preserve, ResetApplyResult &result)
+{
+    const auto target = current_reset_target();
+    return apply_factory_reset(target.c_str(), preserve, result);
+}
+
 int failures = 0;
 fs::path root_path;
 int checks = 0;
@@ -1067,7 +1080,7 @@ void test_factory_reset_user_widgets()
         ResetApplyResult result = {};
         esp_err_t err = ESP_FAIL;
         try {
-            err = apply_factory_reset(false, result);
+            err = reset_current_card(false, result);
             check(scenario != "interrupted", "power loss injected during user frame staging");
         } catch (const HostPowerLoss &loss) {
             check(scenario == "interrupted" && loss.point == "factory.stage_after_move", "expected power loss");
@@ -1109,7 +1122,9 @@ void test_factory_reset_full_and_card_binding()
     seed_reset_settings_and_files();
     load_playlist(true);
     ResetApplyResult result = {};
-    check(apply_factory_reset(false, result) == ESP_OK, "factory reset apply succeeds");
+    check(apply_factory_reset("wrong-card", false, result) == ESP_ERR_INVALID_RESPONSE &&
+          result.rolled_back && !factory_reset_pending(), "reject stale reset target before staging");
+    check(reset_current_card(false, result) == ESP_OK, "factory reset apply succeeds");
     check(!result.rolled_back, "factory reset not rolled back");
     check(result.counts.photos == 2, "two ordinary photos staged");
     check(result.counts.components == 5, "components counted and staged");
@@ -1192,7 +1207,7 @@ void test_factory_reset_full_and_card_binding()
     load_playlist(true);
     hostNvsPutU8("power", "shut_scr", 3);
     result = {};
-    check(apply_factory_reset(true, result) == ESP_OK, "reset with low-power screen marker succeeds");
+    check(reset_current_card(true, result) == ESP_OK, "reset with low-power screen marker succeeds");
     verify_reset_nvs(true);
     check(factory_reset_resume_sd(true), "reset resume preserves low-power marker");
     check(hostNvsGetU8("power", "shut_scr") == 3, "low-power screen marker remains 3");
@@ -1213,7 +1228,7 @@ void test_factory_reset_full_and_card_binding()
 
     Fixture full_empty;
     result = {};
-    check(apply_factory_reset(false, result) == ESP_OK, "empty card full reset succeeds");
+    check(reset_current_card(false, result) == ESP_OK, "empty card full reset succeeds");
     check(!result.rolled_back && result.counts.photos == 0, "empty card reset reports no photos");
     check(factory_reset_pending(), "empty card reset retains resume marker");
     verify_reset_playlist_defaults(false);
@@ -1231,7 +1246,7 @@ void test_factory_reset_rollback_and_resume_interruptions()
         const std::string original_playlist = read_text(test_path("LumenFolio/playlist.json"));
         hostArmFailure("factory.stage_move", 2);
         ResetApplyResult result = {};
-        check(apply_factory_reset(false, result) == ESP_FAIL, "second photo staging failure returns error");
+        check(reset_current_card(false, result) == ESP_FAIL, "second photo staging failure returns error");
         check(result.rolled_back, "mid-stage failure rolls back cleanly");
         verify_factory_rollback_state(original_playlist);
     }
@@ -1243,7 +1258,7 @@ void test_factory_reset_rollback_and_resume_interruptions()
         const std::string original_playlist = read_text(test_path("LumenFolio/playlist.json"));
         hostArmFailure(point);
         ResetApplyResult result = {};
-        check(apply_factory_reset(false, result) == ESP_FAIL,
+        check(reset_current_card(false, result) == ESP_FAIL,
               "playlist write failure returns error " + point);
         check(result.rolled_back, "playlist write failure rolls back " + point);
         verify_factory_rollback_state(original_playlist);
@@ -1255,7 +1270,7 @@ void test_factory_reset_rollback_and_resume_interruptions()
         const std::string original_playlist = read_text(test_path("LumenFolio/playlist.json"));
         hostNvsFailCommitsInNamespace(namespace_name, 1);
         ResetApplyResult result = {};
-        check(apply_factory_reset(false, result) == ESP_FAIL,
+        check(reset_current_card(false, result) == ESP_FAIL,
               std::string("NVS erase commit failure returns error: ") + namespace_name);
         check(result.rolled_back,
               std::string("NVS erase commit failure rolls back: ") + namespace_name);
@@ -1268,7 +1283,7 @@ void test_factory_reset_rollback_and_resume_interruptions()
         const std::string original_playlist = read_text(test_path("LumenFolio/playlist.json"));
         hostNvsFailCommitsInNamespace("lf_factory", 1);
         ResetApplyResult result = {};
-        check(apply_factory_reset(false, result) == ESP_FAIL, "pending marker write failure returns error");
+        check(reset_current_card(false, result) == ESP_FAIL, "pending marker write failure returns error");
         check(result.rolled_back, "pending marker write failure cleans marker");
         verify_factory_rollback_state(original_playlist);
     }
@@ -1279,7 +1294,7 @@ void test_factory_reset_rollback_and_resume_interruptions()
         hostNvsFailCommitsInNamespace("lf_factory", 1);
         hostNvsFailEraseKey("lf_factory", "pending_v2", 1);
         ResetApplyResult result = {};
-        check(apply_factory_reset(false, result) == ESP_FAIL,
+        check(reset_current_card(false, result) == ESP_FAIL,
               "unconfirmed marker write failure returns error");
         check(!result.rolled_back, "unconfirmed marker keeps reset pending");
         check(factory_reset_pending(), "unconfirmed marker remains bound to original card");
@@ -1298,7 +1313,7 @@ void test_factory_reset_rollback_and_resume_interruptions()
         seed_reset_settings_and_files();
         load_playlist(true);
         ResetApplyResult result = {};
-        check(apply_factory_reset(false, result) == ESP_OK, "reset succeeds before resume crash " + point);
+        check(reset_current_card(false, result) == ESP_OK, "reset succeeds before resume crash " + point);
         hostArmPowerLoss({point});
         bool crashed = false;
         try {
@@ -1321,7 +1336,7 @@ void test_factory_reset_rollback_and_resume_interruptions()
               "confirmed components removed and unknown files survive interrupted resume " + point);
         verify_reset_nvs(false);
         verify_reset_playlist_defaults();
-        check(apply_factory_reset(false, result) == ESP_OK && result.target_epoch == 2 &&
+        check(reset_current_card(false, result) == ESP_OK && result.target_epoch == 2 &&
                   factory_reset_resume_sd(false) && factory_reset_epoch() == 2, "second transaction advances once");
     }
 }
@@ -1340,7 +1355,7 @@ void test_factory_reset_power_loss_resume()
         ResetApplyResult result = {};
         bool crashed = false;
         try {
-            apply_factory_reset(false, result);
+            reset_current_card(false, result);
         } catch (const HostPowerLoss &loss) {
             crashed = loss.point == point;
         }
@@ -1368,7 +1383,7 @@ void test_factory_reset_marker_fail_closed()
         write_bytes(test_path("image/test.bin"), photo_frame());
         hostArmFailure("factory.scan_directory");
         ResetApplyResult result = {};
-        check(apply_factory_reset(false, result) == ESP_FAIL && !factory_reset_pending() &&
+        check(reset_current_card(false, result) == ESP_FAIL && !factory_reset_pending() &&
                   has_frame_anywhere("test.bin"), "unreadable directory aborts preflight");
     }
     {
@@ -1428,7 +1443,7 @@ void test_factory_reset_marker_fail_closed()
         load_playlist(true);
         check(write_pending_marker(kCards.first) == ESP_OK, "existing-marker test seeds bound marker");
         ResetApplyResult result = {};
-        check(apply_factory_reset(false, result) == ESP_ERR_NOT_ALLOWED,
+        check(reset_current_card(false, result) == ESP_ERR_NOT_ALLOWED,
               "apply refuses to start while a marker is pending");
         check(factory_reset_pending(), "pending marker blocks a second reset");
         check(has_exact_name(root_path, "photo one.bin") && has_exact_name(root_path, "照片.bin"),
@@ -1450,6 +1465,8 @@ void test_http_reset_response_and_ble_cleanup()
     request.host_body = body.data();
     request.host_body_size = body.size();
     request.host_trusted_ble = 1;
+    const std::string target = current_reset_target();
+    request.host_frame_target = target.c_str();
     bool rebooted = false;
     try {
         handle_factory_reset(&request);
@@ -1517,9 +1534,42 @@ void test_http_reset_response_and_ble_cleanup()
     request.host_body = body.data();
     request.host_body_size = body.size();
     request.host_trusted_ble = 0;
+    request.host_frame_target = target.c_str();
     check(handle_factory_reset(&request) == ESP_OK, "untrusted reset returns HTTP error");
     check(hostResponseStatus() == "403 Forbidden", "untrusted reset forbidden");
     check(!hostFactoryResetCommitted() && hostCancelCount() == 0, "forbidden reset has no side effects");
+
+    Fixture missing_target;
+    seed_reset_settings_and_files();
+    load_playlist(true);
+    hostClearEvents();
+    request = {};
+    request.method = HTTP_POST;
+    request.content_len = body.size();
+    request.host_body = body.data();
+    request.host_body_size = body.size();
+    request.host_trusted_ble = 1;
+    check(handle_factory_reset(&request) == ESP_OK, "missing target returns HTTP error");
+    check(hostResponseStatus() == "409 Conflict", "missing target rejected");
+    check(!hostFactoryResetCommitted() && hostCancelCount() == 0,
+          "missing target has no side effects");
+
+    Fixture stale_target;
+    seed_reset_settings_and_files();
+    load_playlist(true);
+    hostClearEvents();
+    request = {};
+    request.method = HTTP_POST;
+    request.content_len = body.size();
+    request.host_body = body.data();
+    request.host_body_size = body.size();
+    request.host_trusted_ble = 1;
+    request.host_frame_target = "wrong-card";
+    check(handle_factory_reset(&request) == ESP_OK, "stale target returns HTTP error");
+    check(hostResponseStatus() == "409 Conflict", "stale target rejected");
+    check(!hostFactoryResetCommitted() && !factory_reset_pending() &&
+              has_exact_name(root_path, "photo one.bin"),
+          "stale target leaves files and marker untouched");
 
     std::vector<std::string> invalid_bodies = {
         "",
@@ -1549,6 +1599,7 @@ void test_http_reset_response_and_ble_cleanup()
         request.host_body = bad.data();
         request.host_body_size = bad.size();
         request.host_trusted_ble = 1;
+        request.host_frame_target = target.c_str();
         check(handle_factory_reset(&request) == ESP_OK, "malformed confirm returns HTTP error");
         check(hostResponseStatus() == "400 Bad Request", "malformed confirm rejected: " + bad);
         check(!hostFactoryResetCommitted() && hostCancelCount() == 0,
@@ -1570,6 +1621,7 @@ void test_http_reset_response_and_ble_cleanup()
     request.host_body = body.data();
     request.host_body_size = body.size();
     request.host_trusted_ble = 1;
+    request.host_frame_target = target.c_str();
     rebooted = false;
     try {
         handle_factory_reset(&request);
@@ -1616,7 +1668,7 @@ void test_factory_reset_screen_marker_and_power_boundary()
         seed_reset_settings_and_files();
         load_playlist(true);
         ResetApplyResult result = {};
-        check(apply_factory_reset(false, result) == ESP_OK, "screen marker reset apply succeeds");
+        check(reset_current_card(false, result) == ESP_OK, "screen marker reset apply succeeds");
         check(!hostNvsHas("lf_factory", "screen_v1"),
               "screen marker waits until reboot resume completes");
         check(factory_reset_resume_pending(false), "early pending cleanup runs before SD");
@@ -1648,7 +1700,7 @@ void test_factory_reset_screen_marker_and_power_boundary()
         seed_reset_settings_and_files();
         load_playlist(true);
         ResetApplyResult result = {};
-        check(apply_factory_reset(false, result) == ESP_OK, "attempt-bound reset succeeds");
+        check(reset_current_card(false, result) == ESP_OK, "attempt-bound reset succeeds");
         check(factory_reset_resume_sd(false), "attempt-bound resume succeeds");
         for (int attempt = 1; attempt <= 3; ++attempt) {
             check(factory_reset_claim_screen(true),
@@ -1684,7 +1736,7 @@ void test_factory_reset_screen_marker_and_power_boundary()
         load_playlist(true);
         hostArmFailure("factory.stage_move", 2);
         ResetApplyResult result = {};
-        check(apply_factory_reset(false, result) == ESP_FAIL, "failed reset returns error");
+        check(reset_current_card(false, result) == ESP_FAIL, "failed reset returns error");
         check(result.rolled_back, "failed reset rolls back");
         check(!hostNvsHas("lf_factory", "screen_v1"), "failed reset creates no screen marker");
         check(!factory_reset_resume_sd(false), "failed reset has nothing to resume");
@@ -1695,7 +1747,7 @@ void test_factory_reset_screen_marker_and_power_boundary()
         seed_reset_settings_and_files();
         load_playlist(true);
         ResetApplyResult result = {};
-        check(apply_factory_reset(false, result) == ESP_OK, "marker failure reset succeeds");
+        check(reset_current_card(false, result) == ESP_OK, "marker failure reset succeeds");
         hostNvsFailCommitsInNamespace("lf_factory", 1);
         check(!factory_reset_resume_sd(false), "screen marker write failure keeps reset pending");
         check(factory_reset_pending(), "reset pending survives screen marker write failure");
@@ -1708,7 +1760,7 @@ void test_factory_reset_screen_marker_and_power_boundary()
         seed_reset_settings_and_files();
         load_playlist(true);
         ResetApplyResult result = {};
-        check(apply_factory_reset(false, result) == ESP_OK, "resume fault reset succeeds");
+        check(reset_current_card(false, result) == ESP_OK, "resume fault reset succeeds");
         hostArmPowerLoss({"factory.resume_after_screen_marker"});
         bool crashed = false;
         try {
@@ -1729,7 +1781,7 @@ void test_factory_reset_screen_marker_and_power_boundary()
         load_playlist(true);
         hostNvsPutU8("power", "shut_scr", 3);
         ResetApplyResult result = {};
-        check(apply_factory_reset(true, result) == ESP_OK, "low-power reset succeeds");
+        check(reset_current_card(true, result) == ESP_OK, "low-power reset succeeds");
         check(factory_reset_resume_sd(true), "low-power resume succeeds");
         check(hostNvsGetU8("power", "shut_scr") == 3, "low-power screen state preserved");
         check(factory_reset_screen_pending(), "low-power reset records deferred screen");
@@ -1741,7 +1793,7 @@ void test_factory_reset_screen_marker_and_power_boundary()
         seed_reset_settings_and_files();
         load_playlist(true);
         ResetApplyResult result = {};
-        check(apply_factory_reset(false, result) == ESP_OK, "finish failure reset succeeds");
+        check(reset_current_card(false, result) == ESP_OK, "finish failure reset succeeds");
         check(factory_reset_resume_sd(false), "finish failure resume succeeds");
         check(factory_reset_claim_screen(true), "finish failure claim succeeds");
         hostNvsFailEraseKey("lf_factory", "screen_v1", 1);

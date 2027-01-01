@@ -775,14 +775,14 @@ class FrameSession {
     }
   }
 
-  async display(source, id) {
+  async display(source, id, guard) {
     this.requireStorage()
     if (this.displayPending || this.lastStatus?.display_state === "busy") {
       throw new Error("相框正在刷新画面，请稍候")
     }
     this.displayPending = true
     try {
-      const response = await this.requestWithOutcome("POST", "/frame/display", { query: { source, id } })
+      const response = await this.requestWithOutcome("POST", "/frame/display", { query: { source, id }, headers: frameTargetHeaders(guard) })
       if (response.status !== 202) throw fail(response.status, response.body, "相框没有安排这张图片")
       if (!this.closed) {
         this.lastStatus = {
@@ -838,11 +838,11 @@ class FrameSession {
   }
 
   /** 通过蓝牙恢复出厂：删除普通照片并恢复设置默认，保留组件、校准与身份。 */
-  async factoryReset() {
+  async factoryReset(guard) {
     this.requireStorage()
     if (this.link.kind !== "bluetooth") throw new Error("恢复出厂只能通过蓝牙执行")
     const response = await this.link.request("POST", "/factory-reset", {
-      headers: { "Content-Type": "application/json", "X-Lumen-BLE": "1" },
+      headers: { "Content-Type": "application/json", "X-Lumen-BLE": "1", ...frameTargetHeaders(guard) },
       body: textBytes(JSON.stringify({ confirm: true })),
     })
     if (response.status === 403) throw new Error("只能通过蓝牙恢复出厂")
@@ -939,8 +939,10 @@ class FrameSession {
         if (error && error.saved === true && error.registered === false &&
             typeof channel.registerWidget === "function") {
           try {
-            await channel.registerWidget(id)
-            return { queued: false, saved: true, registered: true, id }
+            if (signal?.aborted || !signal?.guard || !error.revision || error.id !== id) throw error
+            const volume = signal.guard.split("/").slice(0, 3).join("/")
+            const rule = await channel.registerWidget(id, volume + "/" + error.revision)
+            return { ...rule, revision: error.revision, queued: false, saved: true, id }
           } catch (registerError) {
             const wrapped = new Error(error.message || "组件已保存，但轮播登记失败，请重试")
             wrapped.saved = true
@@ -974,10 +976,10 @@ class FrameSession {
     return result && Array.isArray(result.widgets) ? result : { available: false, widgets: [] }
   }
 
-  async registerWidget(id) {
+  async registerWidget(id, guard) {
     this.invalidateReads()
     try {
-      const response = await this.requestWithOutcome("POST", "/widget/register", { query: { source: "sd", id } })
+      const response = await this.requestWithOutcome("POST", "/widget/register", { query: { source: "sd", id }, headers: frameTargetHeaders(guard) })
       if (response.status !== 200) throw fail(response.status, response.body, "组件登记失败")
       return json(response.body)
     } finally {
@@ -1065,6 +1067,7 @@ class FrameSession {
           error.status = 500
           error.saved = true
           error.registered = false
+          error.revision = receipt.revision
           error.id = receipt.id || name
           throw error
         }

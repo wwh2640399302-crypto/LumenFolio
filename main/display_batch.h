@@ -12,6 +12,8 @@ struct DisplayRequest {
     char sd_name[BOARD_SD_FRAME_NAME_BYTES]{};
     uint32_t transfer_id = 0;
     int64_t submitted_us = 0;
+    uint32_t generation = 0;
+    bool bound_to_card = false;
 
     /** @brief 点选已排队的上传目标时沿用其送屏记录，新上传仍有自己的 ID。 */
     bool preserves_upload(const DisplayRequest &picked) const
