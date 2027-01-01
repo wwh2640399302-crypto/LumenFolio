@@ -1,5 +1,6 @@
 const live = require("../../frame/live")
 const workspace = require("../../frame/workspace")
+const { storageSnapshot, frameVolumeGuard } = require("../../frame/widget-target")
 const connector = require("../../frame/connector")
 const dither = require("../../frame/dither")
 const { TONE_PRESETS, DEFAULT_CUSTOM_TONE, normalizeCustomTone, applyTone } = require("../../frame/tone")
@@ -458,6 +459,11 @@ Page({
     const session = workspace.current()
     if (!session || this.data.diskBusy || this.data.liveBusy || !this.data.sdMounted ||
         !this.data.picture || this.data.busy) return
+    const guard = frameVolumeGuard(storageSnapshot(session.lastStatus))
+    if (!guard) {
+      this.setData({ error: "未能确认 SD 卡，请刷新相框状态后重试" })
+      return
+    }
     const customName = this.data.photoName.trim()
     const exactName = customName ? normalizeFrameName(customName) : ""
     const nameError = frameNameError(customName)
@@ -467,7 +473,7 @@ Page({
     }
     const token = this.token
     const signal = {
-      aborted: false, cancel: null, sent: false,
+      guard, aborted: false, cancel: null, sent: false,
       accepted: () => this.setData({ canCancel: false, progress: "相框已接收，正在准备刷新…" }),
     }
     this.uploadSignal = signal

@@ -1,5 +1,6 @@
 const { createUploadProgress } = require("./progress")
 const { diskBusy } = require("./live")
+const { storageSnapshot, frameVolumeGuard } = require("./widget-target")
 /** 相框会话上的取景、图库和固件操作。页面不拼 HTTP。 */
 
 const { formatStatus, formatUsage, frameFileName, identityFromBluetooth, inspectFirmware, isProtectedFrameName, nextFilmName, normalizeFrameName, parseMac } = require("./protocol")
@@ -900,6 +901,7 @@ class FrameSession {
    * @param {{signal?: object, film?: boolean, exactName?: boolean}} [options]
    */
   async uploadFrame(frame, source, name, progress, options = {}) {
+    const guard = options.signal?.guard || frameVolumeGuard(storageSnapshot(this.lastStatus))
     return this.withTransferChannel(async (channel) => {
       if (options.signal && options.signal.aborted) {
         const err = new Error("已取消上传")
@@ -925,7 +927,10 @@ class FrameSession {
           exactName = false
         }
       }
-      return channel.sendFrame(frame, source, targetName, progress, false, { ...options, exactName })
+      if (guard && (this.lastStatus?.mounted === false || guard !== frameVolumeGuard(storageSnapshot(this.lastStatus)))) {
+        throw new Error("SD 卡已变化，请重新确认后上传")
+      }
+      return channel.sendFrame(frame, source, targetName, progress, false, { ...options, exactName, guard })
     })
   }
 
@@ -1022,7 +1027,7 @@ class FrameSession {
       if (signal.aborted) throw Object.assign(new Error("已取消上传"), { cancelled: true })
       signal.sent = true
     }
-    const headers = widgetHeaders(widget && signal?.guard)
+    const headers = widget ? widgetHeaders(signal?.guard) : frameTargetHeaders(options.guard)
     const endpoint = widget ? "/widget" : "/frame/transfer"
     const query = { source }
     if (source === "sd") query.id = (widget || options.exactName) ? name : frameFileName(name)

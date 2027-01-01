@@ -267,3 +267,19 @@ test("恢复出厂两次确认之间换卡会取消", () => {
   confirm({ confirm: true })
   assert.equal(writes, 0)
 })
+
+test("照片锁定上传前的卡，切换通道期间换卡取消发送", async () => {
+  const session = new FrameSession({ kind: "bluetooth" })
+  session.lastStatus = { card_id: 7, usb_revision: 1, storage_generation: 2 }
+  session.transport = async () => session
+  session.syncClock = async () => { session.lastStatus.card_id = 8 }
+  session.sendFrame = async () => assert.fail("旧请求不应写入新卡")
+  await assert.rejects(session.uploadFrame(new ArrayBuffer(16), "sd", "a.bin"), /SD 卡已变化/)
+  session.link.request = async (method, path, options) => {
+    assert.equal(path, "/frame/transfer")
+    assert.equal(options.headers["X-Lumen-Frame-Target"], "8/1/2")
+    return { status: 409, body: Buffer.from("changed") }
+  }
+  delete session.sendFrame
+  await assert.rejects(session.uploadFrame(new ArrayBuffer(16), "sd", "a.bin"), /changed/)
+})
