@@ -1,4 +1,5 @@
 #include "board_power.h"
+#include "battery_curve.h"
 
 #include "board_pins.h"
 #include "driver/gpio.h"
@@ -15,7 +16,7 @@ namespace {
 constexpr const char *kTag = "power";
 
 // 实测板端焊盘 3.592–4.180 V 区间与 ADC1_CH0 分压还原值存在约 -108 mV 系统偏置，
-// 补偿后全段残差收敛到 -8～+14 mV，避免低电保护与 5% 关机阈值提前触发。
+// 补偿后全段残差收敛到 -8～+14 mV，避免低电保护与 3500 mV 关机阈值提前触发。
 constexpr int kAdcOffsetMv = 108;
 // 分压接通时 C58 看到的等效源阻抗为 220k ∥ 110k，配 10 nF 时间常数约 0.73 ms。
 constexpr uint32_t kSettleMs = 10;
@@ -27,42 +28,6 @@ constexpr int kKeepCount = kSampleCount - 2 * kTrimEachSide;
 adc_oneshot_unit_handle_t s_adc;
 adc_cali_handle_t s_cali;
 bool s_ready;
-
-// 单节锂电的开路电压-电量对照，单位 mV。中间值线性插值。
-struct curve_point {
-    int millivolts;
-    uint8_t percent;
-};
-
-// 25 °C 静置开路电压-电量对照（每档 5%），中间值线性插值。低电关机独立按 3500 mV 判定。
-constexpr curve_point kCurve[] = {
-    {4200, 100}, {4150, 95}, {4110, 90}, {4080, 85}, {4020, 80},
-    {3980, 75},  {3950, 70}, {3910, 65}, {3870, 60}, {3850, 55},
-    {3840, 50},  {3820, 45}, {3800, 40}, {3790, 35}, {3770, 30},
-    {3750, 25},  {3730, 20}, {3710, 15}, {3690, 10}, {3610, 5},
-    {3270, 0},
-};
-
-uint8_t voltage_to_percent(int millivolts)
-{
-    constexpr size_t kCount = sizeof(kCurve) / sizeof(kCurve[0]);
-    if (millivolts >= kCurve[0].millivolts) {
-        return kCurve[0].percent;
-    }
-    if (millivolts <= kCurve[kCount - 1].millivolts) {
-        return kCurve[kCount - 1].percent;
-    }
-    for (size_t i = 1; i < kCount; ++i) {
-        if (millivolts >= kCurve[i].millivolts) {
-            const int hi_mv = kCurve[i - 1].millivolts;
-            const int lo_mv = kCurve[i].millivolts;
-            const int hi_pc = kCurve[i - 1].percent;
-            const int lo_pc = kCurve[i].percent;
-            return static_cast<uint8_t>(lo_pc + (millivolts - lo_mv) * (hi_pc - lo_pc) / (hi_mv - lo_mv));
-        }
-    }
-    return 0;
-}
 
 void sort_ints(int *values, int count)
 {
@@ -81,7 +46,7 @@ void sort_ints(int *values, int count)
 
 uint8_t board_power_percent(int millivolts)
 {
-    return voltage_to_percent(millivolts);
+    return lumenfolio::power::ocv_tenths(millivolts) / 10;
 }
 
 esp_err_t board_power_init()
@@ -177,7 +142,7 @@ esp_err_t board_power_read(board_power_sample_t *out)
         raw_mv = static_cast<int>((int64_t(sum) * 3100 * div_num + den / 2) / den);
     }
     out->millivolts = raw_mv > 0 ? raw_mv + kAdcOffsetMv : 0;
-    out->percent = voltage_to_percent(out->millivolts);
+    out->percent = lumenfolio::power::ocv_tenths(out->millivolts) / 10;
 
     out->charge_pins = board_power_charge_pins();
     out->charge = (out->charge_pins & 2U) == 0 ? BOARD_CHARGE_CHARGING

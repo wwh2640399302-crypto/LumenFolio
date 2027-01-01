@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include "power_policy.h"
+#include "battery_curve.h"
 
 namespace lumenfolio::power {
 
@@ -271,6 +272,47 @@ struct BatteryHistory {
     unsigned count;
     BatteryPoint baseline;
     bool discharging;
+    // 从首次有效放电读数开始预热，候选样本跨定时深睡保留。
+    uint32_t middle_s;
+    uint32_t candidate_s;
+    uint16_t candidates[3];
+    uint8_t candidate_count;
+    bool warming;
+    uint16_t trend_mv;
+
+    void reset_trend()
+    {
+        discharging = false;
+        warming = false;
+        candidate_count = 0;
+        trend_mv = 0;
+    }
+
+    /** 首分钟仅作显示。随后取三份间隔至少一分钟的空载样本，以中间时刻及电压中位数为基线。 */
+    void observe_voltage(BatteryPoint point, int filtered_mv)
+    {
+        trend_mv = filtered_mv;
+        if (discharging) return;
+        if (!warming) {
+            warming = true;
+            candidate_s = point.second;
+            return;
+        }
+        if (point.second - candidate_s < 60) return;
+        if (point.second - candidate_s > 1200) candidate_count = 0;
+        if (candidate_count == 1) middle_s = point.second;
+        candidates[candidate_count++] = point.mv;
+        candidate_s = point.second;
+        if (candidate_count < 3) return;
+        std::sort(candidates, candidates + 3);
+        if (candidates[2] - candidates[0] > 20) {
+            candidate_count = 0;
+            return;
+        }
+        const auto mv = candidates[1];
+        baseline = {middle_s, mv, static_cast<uint8_t>(ocv_tenths(mv) / 10), false};
+        discharging = true;
+    }
     BatteryPoint last_shutdown;
     bool has_shutdown;
 
@@ -282,14 +324,13 @@ struct BatteryHistory {
         has_shutdown = true;
     }
 
-    void record(BatteryPoint point)
+    void record(BatteryPoint point, int filtered_mv = 0)
     {
         if (count && point.second < latest.second) *this = {};
         if (point.plugged || !point.has_percent()) {
-            discharging = false;
-        } else if (!discharging) {
-            baseline = point;
-            discharging = true;
+            reset_trend();
+        } else {
+            observe_voltage(point, filtered_mv ? filtered_mv : point.mv);
         }
         const bool new_hour = !count || latest.second / 3600 != point.second / 3600;
         latest = point;
@@ -307,9 +348,10 @@ struct BatteryHistory {
     int estimated_tenths_ma() const
     {
         const unsigned elapsed = latest.second - baseline.second;
-        const int drop = baseline.percent - latest.percent;
-        if (!discharging || elapsed < 7200 || drop < 5) return -1;
-        return (uint64_t(kCapacityMah) * drop * 360 + elapsed / 2) / elapsed;
+        if (!discharging || elapsed < 7200 || baseline.mv < trend_mv + 15) return -1;
+        const int drop = ocv_tenths(baseline.mv) - ocv_tenths(trend_mv);
+        if (drop < 50) return -1;
+        return (uint64_t(kCapacityMah) * drop * 36 + elapsed / 2) / elapsed;
     }
 };
 

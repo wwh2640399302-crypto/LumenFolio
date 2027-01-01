@@ -242,6 +242,7 @@ uint8_t record_battery(const board_power_sample_t &sample, bool valid)
     const bool plugged = sample.charge != BOARD_CHARGE_IDLE;
     const uint64_t now = esp_rtc_get_time_us();
     uint8_t shown = sample.percent;
+    int trend_mv = sample.millivolts;
     if (plugged) {
         s_discharge = {};
     } else if (!valid) {
@@ -249,12 +250,15 @@ uint8_t record_battery(const board_power_sample_t &sample, bool valid)
     } else {
         const int filtered = s_discharge.update(sample.millivolts, now);
         if (shown <= 20) s_discharge = {};
-        else shown = std::max<uint8_t>(21, board_power_percent(filtered));
+        else {
+            trend_mv = filtered;
+            shown = std::max<uint8_t>(21, board_power_percent(filtered));
+        }
     }
     std::lock_guard lock(s_history_mutex);
     const uint8_t percent = sample.percent_unknown ? power::kUnknownPercent : shown;
     s_battery_history.record({static_cast<uint32_t>(now / 1000000),
-                              static_cast<uint16_t>(sample.millivolts), percent, plugged});
+                              static_cast<uint16_t>(sample.millivolts), percent, plugged}, trend_mv);
     return shown;
 }
 
@@ -2647,6 +2651,12 @@ static esp_err_t send_battery_history(httpd_req_t *request)
         append(json, kJsonCap, &used, ",\"last_shutdown\":[%u,%u,%u]",
                unsigned(now - shutdown.second), unsigned(shutdown.mv), unsigned(shutdown.percent));
     }
+    if (history.trend_mv) {
+        append(json, kJsonCap, &used, ",\"filtered_mv\":%u", unsigned(history.trend_mv));
+    }
+    if (history.discharging) {
+        append(json, kJsonCap, &used, ",\"baseline_mv\":%u", unsigned(history.baseline.mv));
+    }
     const int ma10 = history.estimated_tenths_ma();
     if (ma10 >= 0) {
         append(json, kJsonCap, &used, ",\"estimated_ma10\":%d,\"discharge_s\":%u",
@@ -2832,6 +2842,10 @@ extern "C" void app_main(void)
 #endif
 
     s_wake = lumenfolio::board_sleep::wakeup();
+    if (esp_reset_reason() != ESP_RST_DEEPSLEEP) {
+        s_discharge = {};
+        s_battery_history.reset_trend();
+    }
     const bool aux_wake = s_wake.key && s_wake.which == BOARD_KEY_AUX;
     const bool aux_released = aux_wake && gpio_get_level(lumenfolio::board::kKey3);
     s_interactive_wake.store(!s_wake.timer);

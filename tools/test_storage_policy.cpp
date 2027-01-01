@@ -216,7 +216,7 @@ void test_battery_history()
     startup.record({240, 3555, 15, false});
     check(startup.points[0].mv == 4164 && startup.points[0].plugged && !startup.points[0].has_percent(),
           "unanchored charge retains voltage without inventing a percentage");
-    check(startup.baseline.percent == 15 && startup.estimated_tenths_ma() < 0,
+    check(!startup.discharging && startup.estimated_tenths_ma() < 0,
           "unknown charge is never a discharge baseline");
 
     BatteryHistory shutdown_skip{};
@@ -229,16 +229,34 @@ void test_battery_history()
     shutdown.record({120, 4125, 3, true});
     check(shutdown.has_shutdown && shutdown.last_shutdown.mv == 3490 && shutdown.last_shutdown.percent == 3,
           "charge in the same hour preserves shutdown confirmation");
+    BatteryHistory replay{};
+    replay.record({1, 4066, 83, false});
+    replay.record({28, 4050, 83, false});
+    replay.record({92, 4057, 83, false});
+    replay.record({195, 4057, 83, false});
+    replay.record({253, 4051, 83, false});
+    check(!replay.discharging, "rapid samples cannot fill the baseline");
+    replay.record({501, 4052, 83, false});
+    check(replay.discharging && replay.baseline.mv == 4057 && replay.baseline.second == 195,
+          "median rejects boot rebound");
+    replay.record({7395, 3980, 75, false}, 3990);
+    check(replay.estimated_tenths_ma() == 408, "fractional OCV uses filtered endpoint");
+    replay.reset_trend();
+    check(!replay.discharging && replay.count && replay.estimated_tenths_ma() < 0, "reset invalidates trend only");
+
     BatteryHistory history{};
-    history.record({1, 4200, 100, false});
+    history.record({0, 4210, 100, false});
+    history.record({61, 4200, 100, false});
+    history.record({121, 4200, 100, false});
+    history.record({181, 4200, 100, false});
     history.record({3601, 4040, 90, false});
     check(history.estimated_tenths_ma() < 0, "short sample window excluded");
-    history.record({7201, 4160, 97, false});
+    history.record({7321, 4160, 97, false});
     check(history.estimated_tenths_ma() < 0, "small percentage changes excluded");
-    history.record({48 * 3600 + 1, 3670, 34, false});
-    check(history.estimated_tenths_ma() == int(kCapacityMah * 66 / 480), "48 hour equivalent current");
-    history.record({48 * 3600 + 2, 4000, 35, true});
-    history.record({48 * 3600 + 3, 3880, 34, false});
+    history.record({48 * 3600 + 121, 3670, 8, false});
+    check(history.estimated_tenths_ma() == 228, "48 hour equivalent current");
+    history.record({48 * 3600 + 122, 4000, 35, true});
+    history.record({48 * 3600 + 123, 3880, 34, false});
     check(history.estimated_tenths_ma() < 0, "charge interrupts discharge even within one hour");
     for (unsigned hour = 49; hour <= 150; ++hour) {
         history.record({hour * 3600, 3700, 40, false});
