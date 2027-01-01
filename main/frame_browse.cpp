@@ -13,6 +13,7 @@
 
 #include "board_sd.h"
 #include "playlist.h"
+#include "frame_target.h"
 #include "cJSON.h"
 #include "epd_frame.h"
 #include "esp_heap_caps.h"
@@ -708,6 +709,11 @@ esp_err_t upload_frame(httpd_req_t *request, const char *sd_name, bool widget = 
     const TransferLight transfer_light(request);
     const FrameTransfer transfer;
     if (app_storage_maintenance_active()) return send_maintenance_busy(request);
+    if (!widget && !frame_volume_matches(request)) {
+        httpd_resp_set_hdr(request, "Connection", "close");
+        send_text(request, "409 Conflict", "存储已变化，请重新选择照片\n");
+        return ESP_FAIL;
+    }
     if (widget && !widget_target_matches(request, sd_name, false)) {
         httpd_resp_set_hdr(request, "Connection", "close");
         send_text(request, "409 Conflict", "组件或存储已变化，请返回列表重新打开\n");

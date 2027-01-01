@@ -62,6 +62,8 @@ esp_err_t playlist_browse_frames(board_sd_frame_names &names, int &count);
 esp_err_t playlist_browse_page(const char *after, int limit, board_sd_frame_page &page);
 /** @brief 文件是否允许进入 /frames、缩略图、显示任务与恢复游标。 */
 bool playlist_frame_visible(const char *name);
+/** 手动点选允许未参加轮播的非空组件。 */
+bool playlist_can_display(const char *name, bool manual);
 /** @brief 文件是否允许在图库中管理；停用或未登记但含用户内容的组件仍返回 true（空模板除外）。 */
 bool playlist_frame_manageable(const char *name);
 /** @brief 读取组件存在、用户内容、登记、启用与轮播状态。 */

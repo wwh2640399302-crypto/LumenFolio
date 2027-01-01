@@ -988,6 +988,8 @@ void test_blank_widget_visibility()
     frame.insert(frame.end(), source.begin() + photo_frame().size(), source.end());
     check(board_sd_save_frame(name, frame.data(), frame.size(), true) == ESP_OK, "overwrite blank template");
     check(!playlist_frame_visible(name), "unregistered memo hidden from carousel");
+    check(playlist_can_display(name, true) && !playlist_can_display(name, false),
+          "manual memo display does not require carousel registration");
     check(playlist_frame_manageable(name), "unregistered non-empty memo manageable in gallery");
     FrameState memo_state = {};
     check(playlist_frame_state(name, memo_state) && memo_state.exists && memo_state.has_user_content &&

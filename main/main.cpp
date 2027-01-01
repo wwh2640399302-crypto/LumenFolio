@@ -1084,10 +1084,10 @@ bool present_back(const char *what, uint32_t transfer_id = 0)
 /** @brief 统一从 SD 根目录加载并刷新画面；目标为 weather.bin 时释放存储锁完成联网与重绘。 */
 esp_err_t show_sd_file(const char *sd_name, uint32_t transfer_id, bool local_only = false,
                        bool *sent = nullptr, std::unique_lock<std::mutex> *storage_lock = nullptr,
-                       bool force_weather = true)
+                       bool force_weather = true, bool manual = false)
 {
     if (sd_name == nullptr || sd_name[0] == '\0') return ESP_ERR_INVALID_ARG;
-    if (!playlist_frame_visible(sd_name)) {
+    if (!playlist_can_display(sd_name, manual)) {
         playlist_shown(sd_name, false);
         return ESP_ERR_NOT_FOUND;
     }
@@ -1172,7 +1172,8 @@ esp_err_t show_picked_frame(const display_request &request, std::unique_lock<std
                             bool force_weather = true)
 {
     if (request.bound_to_card && request.generation != app_storage_generation()) return ESP_ERR_INVALID_STATE;
-    return show_sd_file(request.sd_name, request.transfer_id, false, nullptr, storage_lock, force_weather);
+    const bool manual = request.bound_to_card && !request.transfer_id;
+    return show_sd_file(request.sd_name, request.transfer_id, false, nullptr, storage_lock, force_weather, manual);
 }
 
 struct embedded_frame_source {

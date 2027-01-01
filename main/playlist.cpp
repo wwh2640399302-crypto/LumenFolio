@@ -1,4 +1,5 @@
 #include "playlist.h"
+#include "frame_target.h"
 #include "widget.h"
 #include <ctime>
 
@@ -778,21 +779,6 @@ struct Activity {
     Activity() { app_frame_transfer_begin(); }
     ~Activity() { app_frame_transfer_end(); }
 };
-
-/** @brief 校验可选的 X-Lumen-Frame-Target 卷级前缀（卡号/USB 代次/挂载代次），防换卡误改排序或规则。 */
-bool frame_volume_matches(httpd_req_t *request)
-{
-    constexpr char header[] = "X-Lumen-Frame-Target";
-    if (!httpd_req_get_hdr_value_len(request, header)) return true;
-    char target[128] = {};
-    if (httpd_req_get_hdr_value_str(request, header, target, sizeof(target)) != ESP_OK) return false;
-    char prefix[64];
-    snprintf(prefix, sizeof(prefix), "%" PRIu32 "/%" PRIu32 "/%" PRIu32,
-             board_sd_serial(), app_usb_revision(), app_storage_generation());
-    const size_t len = strlen(prefix);
-    return strcmp(target, prefix) == 0 ||
-           (strncmp(target, prefix, len) == 0 && target[len] == '/');
-}
 
 esp_err_t handle_playlist(httpd_req_t *request)
 {
@@ -1906,6 +1892,16 @@ esp_err_t playlist_browse_page(const char *after, int limit, board_sd_frame_page
         cached_revs.reset();
     }
     return ESP_OK;
+}
+
+bool playlist_can_display(const char *name, bool manual)
+{
+    if (manual && name && widget_filename_kind(name) != WidgetKind::none &&
+        !lumenfolio::storage::same_name(name, kWeatherFile)) {
+        std::lock_guard lock(config_lock);
+        return component_manageable_locked(name) && widget_has_user_data_locked(name);
+    }
+    return playlist_frame_visible(name);
 }
 
 bool playlist_frame_visible(const char *name)
