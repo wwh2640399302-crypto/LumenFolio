@@ -433,6 +433,108 @@ test("确认落盘后显示失败或回执断开仍保留组件修订号", async
   }
 })
 
+test("断开与忘记设备确认后切板不触碰新会话或历史", () => {
+  const calls = []
+  let reply
+  const connector = require("../miniprogram/frame/connector")
+  const original = connector.setManualOffline
+  connector.setManualOffline = () => calls.push("disconnect")
+  global.wx = {
+    showModal: o => { reply = o.success }, getStorageSync: () => ({ identity: "A" }),
+    removeStorageSync: key => calls.push(key), showToast() {},
+  }
+  try {
+    for (const method of ["forgetDevice", "disconnectCurrent"]) {
+      let session = { identity: "A" }
+      workspace.current = () => session
+      const page = loadPage("firmware")
+      page[method]()
+      session = { identity: "B" }
+      reply({ confirm: true })
+    }
+    assert.deepEqual(calls, [])
+  } finally {
+    connector.setManualOffline = original
+  }
+})
+
+test("系统选图和固件文件逆序回调只采用最后一次选择", () => {
+  const session = { identity: "A" }
+  workspace.current = () => session
+  const media = [], files = []
+  global.wx = {
+    chooseMedia: o => o.success({ tempFiles: [{ tempFilePath: String(media.length) }] }),
+    getImageInfo: o => media.push(o),
+    chooseMessageFile: o => o.success({ tempFiles: [{ path: "file", name: String(files.length), size: 512 }] }),
+    getFileSystemManager: () => ({ readFile: o => files.push(o) }),
+  }
+  const compose = loadPage("compose")
+  compose.choosePicture()
+  compose.choosePicture()
+  media[1].success({ width: 300, height: 400 })
+  media[0].fail()
+  assert.equal(compose.data.picture, "1")
+  assert.equal(compose.data.error, "")
+  const settings = loadPage("firmware")
+  settings.data.upgradeBlocked = false
+  settings.useImage = (_, name) => { settings.image = name }
+  settings.chooseLocal()
+  settings.chooseLocal()
+  files[1].success({ data: {} })
+  files[0].success({ data: {} })
+  assert.equal(settings.image, "1")
+})
+
+test("图库时长菜单过期时不打开二级弹窗，确认后换卡不提交", () => {
+  const session = { identity: "A", lastStatus: { identity: "A", mounted: true, card_id: 1 } }
+  workspace.current = () => session
+  let choose, confirm
+  global.wx = { showActionSheet: o => { choose = o.success }, showModal: o => { confirm = o.success } }
+  const page = loadPage("gallery")
+  page.setData({ selected: "a.bin", rule: { id: "a.bin" } })
+  page.picturesVolume = { identity: "A", card: 1 }
+  page.savePhotoRule = () => assert.fail("expired rule")
+  page.choosePhotoDuration()
+  page.pageHidden = true
+  choose({ tapIndex: 5 })
+  assert.equal(confirm, undefined)
+  page.pageHidden = false
+  page.choosePhotoDuration()
+  choose({ tapIndex: 5 })
+  session.lastStatus.card_id = 2
+  confirm({ confirm: true, content: "15" })
+})
+
+test("首页旧网络状态迟到时不能覆盖新查询或手动输入", async () => {
+  const pending = []
+  const session = { link: { kind: "bluetooth" }, wifiStatus: () => new Promise(resolve => pending.push(resolve)) }
+  workspace.current = () => session
+  const page = loadPage("connect")
+  const first = page.loadDeviceWifi()
+  const second = page.openDeviceWifi()
+  page.editWifiSsid({ detail: { value: "typed" } })
+  pending[1]({ ssid: "current" })
+  await second
+  pending[0]({ ssid: "old" })
+  await first
+  assert.equal(page.data.wifiSsid, "typed")
+  assert.equal(page.data.wifi.ssid, "current")
+})
+
+test("恢复出厂确认途中切到后台，回到原会话也不能继续", () => {
+  let reply
+  global.wx = { showModal: options => { reply = options.success } }
+  const page = loadPage("firmware")
+  const session = { link: { kind: "bluetooth" }, lastStatus: { mounted: true, card_id: 4, usb_revision: 0, storage_generation: 1 } }
+  workspace.current = () => session
+  page.factoryReset = () => assert.fail("expired reset")
+  page.confirmFactoryReset()
+  reply({ confirm: true })
+  page.onHide()
+  page.pageHidden = false
+  reply({ confirm: true })
+})
+
 test("写卡回执到达即绑定文件，等待刷新时隐藏页面也沿用原 ID", async () => {
   const widget = require("../miniprogram/frame/widget")
   const original = widget.encode

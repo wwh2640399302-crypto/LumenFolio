@@ -480,6 +480,8 @@ Page({
   onHide() {
     live.detach(this)
     this.hidden = true
+    this.wifiRead = null
+    this.setData({ wifiLoading: false })
     clearTimeout(this.busyWatchdog)
     this.busyWatchdog = null
     clearTimeout(this.reconnectTimer)
@@ -501,10 +503,12 @@ Page({
   async loadDeviceWifi(reportError = false) {
     const session = workspace.current()
     if (!session || session.link.kind !== "bluetooth") return null
+    const read = this.wifiRead = {}
+    const current = () => !this.hidden && this.wifiRead === read && session === workspace.current()
     this.setData({ wifiLoading: true })
     try {
       const wifi = await withTimeout(session.wifiStatus(8000), 9000, "读取 Wi-Fi 超时")
-      if (session !== workspace.current()) return null
+      if (!current()) return null
       this.setData({
         wifi,
         wifiSummary: wifiSummary(wifi),
@@ -514,7 +518,7 @@ Page({
       this.wifiLoadedFor = session
       return wifi
     } catch (error) {
-      if (session !== workspace.current()) return null
+      if (!current()) return null
       console.log("[wifi] status failed", error.message || error)
       const message = userMessage(error, "读取相框 Wi-Fi 失败，请检查连接后重试。")
       const brief = message.includes("暂不支持") ? "固件暂不支持" : "读取失败"
@@ -542,9 +546,10 @@ Page({
       homeWifiMessage: "",
       keyboardBottom: 0,
     })
+    const ssid = this.data.wifiSsid
     const wifi = await this.loadDeviceWifi(true)
     if (token !== this.wifiToken || session !== workspace.current() || this.data.step !== "deviceWifi") return
-    if (wifi) this.setData({ wifiSsid: wifi.ssid || "" })
+    if (wifi && this.data.wifiSsid === ssid) this.setData({ wifiSsid: wifi.ssid || "" })
   },
 
   editWifiSsid(event) {
@@ -574,6 +579,8 @@ Page({
   },
 
   async saveDeviceWifi() {
+    this.wifiRead = null
+    this.setData({ wifiLoading: false })
     await submitWifiForm(this, {
       workspace,
       wifiApi,

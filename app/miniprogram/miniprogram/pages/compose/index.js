@@ -143,6 +143,8 @@ Page({
     } else if (changed || wasLocked) {
       this.detectStorage()
     }
+    if (this.waitingDisplay && (this.displayOwner !== session ||
+        this.displayGuard !== frameVolumeGuard(storageSnapshot(status)))) this.clearResult()
     if (this.waitingDisplay && status?.display_state === "busy") this.seenBusy = true
     if (this.waitingDisplay && this.seenBusy && status?.display_state === "idle") {
       this.waitingDisplay = false
@@ -160,6 +162,10 @@ Page({
     }
   },
   onUnload() {
+    this.mediaPick = null
+    if (this.uploadSignal) this.uploadSignal.aborted = true
+    this.uploadSignal?.cancel?.()
+    this.uploadSignal = null
     live.detach(this)
     this.token = (this.token || 0) + 1
     this.paintToken = (this.paintToken || 0) + 1
@@ -191,6 +197,7 @@ Page({
   clearResult() {
     this.retryFrame = null
     this.waitingDisplay = false
+    this.displayOwner = null
     if (this.data.progress || this.data.error || this.data.checkGallery) {
       this.setData({ progress: "", percent: -1, error: "", checkGallery: false })
     }
@@ -203,17 +210,21 @@ Page({
 
   choosePicture() {
     if (this.data.busy) return
+    const pick = this.mediaPick = {}
+    const owner = workspace.current()
+    const active = () => this.mediaPick === pick && !this.data.busy && owner === workspace.current()
     wx.chooseMedia({
       count: 1,
       mediaType: ["image"],
       sizeType: ["original"],
       success: (result) => {
+        if (!active()) return
         const file = result.tempFiles && result.tempFiles[0]
         if (!file) return
         wx.getImageInfo({
           src: file.tempFilePath,
           success: (info) => {
-            if (this.data.busy) return
+            if (!active()) return
             this.clearResult()
             this.token += 1
             this.crop = {
@@ -233,7 +244,7 @@ Page({
               () => this.paint()
             )
           },
-          fail: () => this.setData({ error: "这张图片无法读取" }),
+          fail: () => { if (active()) this.setData({ error: "这张图片无法读取" }) },
         })
       },
     })
@@ -472,9 +483,12 @@ Page({
       return
     }
     const token = this.token
+    this.mediaPick = null
+    const current = () => this.uploadSignal === signal && session === workspace.current() &&
+      session.lastStatus?.mounted !== false && guard === frameVolumeGuard(storageSnapshot(session.lastStatus))
     const signal = {
       guard, aborted: false, cancel: null, sent: false,
-      accepted: () => this.setData({ canCancel: false, progress: "相框已接收，正在准备刷新…" }),
+      accepted: () => current() && this.setData({ canCancel: false, progress: "相框已接收，正在准备刷新…" }),
     }
     this.uploadSignal = signal
     this.setData({ busy: true, error: "", canCancel: true, checkGallery: false, progress: "正在采样 1200×1600…", percent: 0 })
@@ -483,12 +497,14 @@ Page({
       let frame = this.retryFrame?.key === key ? this.retryFrame.frame : null
       if (!frame) {
         const pixels = await this.sampleFor(PANEL_WIDTH, PANEL_HEIGHT, token)
+        if (!current()) return
         if (signal.aborted || token !== this.token || !pixels) {
           this.setData({ error: "", progress: "已取消上传", percent: -1 })
           return
         }
         this.setData({ percent: 5, progress: "正在生成六色帧…" })
         await yieldToPage()
+        if (!current()) return
         const indices = dither.renderSync(applyTone(pixels, this.data.tone, this.data.customTone), PANEL_WIDTH, PANEL_HEIGHT, this.data.algorithm)
         if (signal.aborted || token !== this.token) {
           this.setData({ error: "", progress: "已取消上传", percent: -1 })
@@ -505,28 +521,36 @@ Page({
       const track = createUploadProgress("正在上传")
       this.setData({ percent: 70, progress: "正在上传 0% · 正在估算剩余时间" })
       await yieldToPage()
+      if (!current()) return
       const uploadName = exactName || "Film 1.bin"
       const uploadOptions = exactName
         ? { signal, exactName: true }
         : { signal, film: true, exactName: true }
       const message = await session.uploadFrame(frame, "sd", uploadName, (sent, total) => {
-        if (signal.aborted) return
+        if (!current() || signal.aborted) return
         const step = track(sent, total, "等待相框确认")
         this.setData({
           percent: 70 + Math.floor(step.fraction * 29),
           progress: step.text,
         })
       }, uploadOptions)
+      if (!current()) return
       const progress = !message || message === "画面已送达面板"
         ? "照片已保存，屏幕刷新约需 35 秒。期间闪烁属于正常现象。"
         : message
       this.retryFrame = null
+      this.displayOwner = session
+      this.displayGuard = guard
       this.waitingDisplay = true
       this.seenBusy = this.data.liveBusy
       if (session.onStatusHint) session.onStatusHint()
       this.setData({ percent: 100, progress, checkGallery: true, photoName: "", photoNameError: "" })
     } catch (error) {
-      if ((error && error.cancelled) || signal.aborted) {
+      if (!current()) return
+      if (error?.saved) {
+        this.retryFrame = null
+        this.setData({ error: "", percent: 100, progress: "照片已保存，请到图库核对显示结果。", checkGallery: true })
+      } else if ((error && error.cancelled) || signal.aborted) {
         this.setData({
           error: "", percent: -1, checkGallery: signal.sent,
           progress: signal.sent ? "已停止等待，照片可能已保存。请先查看图库再决定是否重传。" : "已取消上传",
@@ -540,8 +564,15 @@ Page({
         })
       }
     } finally {
-      if (this.uploadSignal === signal) this.uploadSignal = null
-      this.setData({ busy: false, canCancel: false })
+      if (this.uploadSignal === signal) {
+        const stale = !current()
+        this.uploadSignal = null
+        if (stale) {
+          this.clearResult()
+          this.setData({ error: signal.sent ? "连接或存储已变化，请核对原相框图库。" : "连接或存储已变化，请重新确认后上传。" })
+        }
+        this.setData({ busy: false, canCancel: false })
+      }
     }
   },
 

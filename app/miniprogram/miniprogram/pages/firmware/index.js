@@ -132,6 +132,8 @@ Page({
       resetBusy: Boolean(session?.resetting),
     })
     if (this.owner !== session) {
+      this.filePick = null
+      this.dialog = null
       this.owner = session
       clearPlaylist(this)
       this.wifiSession = null
@@ -215,6 +217,9 @@ Page({
   },
 
   onUnload() {
+    this.filePick = null
+    this.dialog = null
+    this.pageHidden = true
     live.detach(this)
     clearTimeout(this.usbTimer)
     bumpWifiToken(this)
@@ -222,6 +227,7 @@ Page({
   },
 
   onHide() {
+    this.dialog = null
     live.detach(this)
     this.pageHidden = true
     this.confirmedOta = ""
@@ -272,6 +278,13 @@ Page({
     this.setData({ factoryExpanded: !this.data.factoryExpanded })
   },
 
+  // 只接收当前页面最近一次确认。原生文件选择器单独跟踪，允许正常返回。
+  beginDialog(session) {
+    const ticket = this.dialog = {}
+    return () => this.dialog === ticket && !this.pageHidden && session === workspace.current() &&
+      !this.data.busy && !this.data.resetBusy && !session?.resetting && !session?.upgrading
+  },
+
   forgetDevice() {
     if (this.data.busy || this.data.resetBusy) {
       wx.showToast({ title: "正在处理任务，请完成后再操作", icon: "none" })
@@ -281,12 +294,15 @@ Page({
     const saved = readStorage("lastFrame", {}) || {}
     const identity = (session && session.identity) || saved.identity || ""
     const label = (session && session.label && session.label()) || saved.name || "这台相框"
+    const currentDialog = this.beginDialog(session)
     wx.showModal({
       title: "忘记设备",
       content: `确定清除本机保存的「${label}」配对记录与局域网地址吗？不会删除相框里的照片和设置，下次需重新查找配对。`,
       confirmText: "忘记设备",
       success: ({ confirm }) => {
-        if (!confirm) return
+        if (!confirm || !currentDialog()) return
+        const last = readStorage("lastFrame", {}) || {}
+        if (last.identity !== saved.identity || last.deviceId !== saved.deviceId) return
         if (identity) forgetAddress(identity)
         removeStorage("lastFrame")
         writeStorage("lf-forget-guide", true)
@@ -302,12 +318,13 @@ Page({
       wx.showToast({ title: "正在处理任务，请完成后再断开", icon: "none" })
       return
     }
+    const currentDialog = this.beginDialog(workspace.current())
     wx.showModal({
       title: "断开连接",
       content: "断开后将进入离线模式，不再自动重连。需要时可随时点按顶部状态栏重新连接。",
       confirmText: "断开",
       success: ({ confirm }) => {
-        if (!confirm) return
+        if (!confirm || !currentDialog()) return
         connector.setManualOffline(true)
         wx.showToast({ title: "已断开连接", icon: "none" })
       },
@@ -528,6 +545,7 @@ Page({
         this.copyingHistory = false
       }
     }
+    if (this.pageHidden || session !== workspace.current()) return
     wx.setClipboardData({ data: ["LumenFolio", ...lines].join("\n") })
   },
 
@@ -602,13 +620,11 @@ Page({
     const ticket = this.playlistTicket
     const session = workspace.current()
     if (!session || !this.data.playlist || this.data.diskBusy || this.data.playlistBusy || this.data.busy) return
-    const save = (minutes) => {
-      if (session !== workspace.current() || ticket !== this.playlistTicket ||
-          !this.data.playlist || this.data.playlistBusy || this.data.busy) return
-      this.syncPlaylist({ enabled: this.data.playlist.enabled, minutes })
-    }
-    if (custom === true) promptCustomDuration(save)
-    else chooseDuration(false, save)
+    const active = () => !this.pageHidden && session === workspace.current() && ticket === this.playlistTicket &&
+      this.data.playlist && !this.data.playlistBusy && !this.data.busy && !this.data.diskBusy
+    const save = minutes => this.syncPlaylist({ enabled: this.data.playlist.enabled, minutes })
+    if (custom === true) promptCustomDuration(save, active)
+    else chooseDuration(false, save, active)
   },
 
   selectPresetDuration(event) {
@@ -626,14 +642,17 @@ Page({
     const wifi = this.data.wifi
     if (!session || session.link.kind !== "bluetooth" || !wifi || (!wifi.configured && !wifi.connected)) return
     if (this.data.wifiBusy || this.data.usbBusy || this.data.diskBusy || this.data.busy || this.data.resetBusy) return
+    const wifiToken = this.wifiToken
     const name = wifi.ssid || "当前网络"
+    const currentDialog = this.beginDialog(session)
     wx.showModal({
       title: "断开网络",
       content: `确定让相框断开并清除「${name}」吗？清除后可通过蓝牙重新配网。`,
       confirmText: "断开网络",
       confirmColor: "#DE5240",
       success: async ({ confirm }) => {
-        if (!confirm || session !== workspace.current()) return
+        if (!confirm || !currentDialog() || wifiToken !== this.wifiToken || this.data.wifiBusy ||
+            this.data.usbBusy || this.data.diskBusy || this.data.wifi?.ssid !== wifi.ssid) return
         const token = this.wifiToken = (this.wifiToken || 0) + 1
         this.setData({ wifiBusy: true, wifiError: "", wifiMessage: "正在断开网络…" })
         this.refreshUpgradeLock()
@@ -790,10 +809,14 @@ Page({
     if (this.data.upgradeBlocked || this.data.diskBusy || this.data.liveBusy) return
     const owner = workspace.current()
     const capacity = Number(owner?.lastStatus?.capacity) || 4 * 1024 * 1024
+    const ticket = this.filePick = {}
+    const active = () => this.filePick === ticket && owner && owner === workspace.current() &&
+      !this.data.busy && !this.data.resetBusy
     wx.chooseMessageFile({
       count: 1,
       type: "file",
       success: (result) => {
+        if (!active()) return
         const file = result.tempFiles && result.tempFiles[0]
         if (!file) return
         if (!file.size || file.size < 288) {
@@ -809,9 +832,9 @@ Page({
         wx.getFileSystemManager().readFile({
           filePath: file.path,
           success: (read) => {
-            if (owner && owner === workspace.current() && !this.data.busy) this.useImage(read.data, file.name)
+            if (active()) this.useImage(read.data, file.name)
           },
-          fail: () => this.setData({ error: "这个固件文件无法读取，请重新发送后重试。" }),
+          fail: () => { if (active()) this.setData({ error: "这个固件文件无法读取，请重新发送后重试。" }) },
         })
       },
     })
@@ -841,11 +864,12 @@ Page({
     if (!session || this.data.upgradeBlocked || this.data.diskBusy || this.data.liveBusy) return
     if (bundled ? !updateInfo(session.lastStatus).available : !image) return
     const version = bundled ? shortReleaseName(release.name, release.version) : this.data.version
+    const currentDialog = this.beginDialog(session)
     wx.showModal({
       title: "确认升级",
       content: `升级到 ${version}。升级期间保持相框供电和小程序打开。`,
       confirmText: "开始升级",
-      success: (result) => { if (result.confirm && session === workspace.current() && image === this.image) this.upgrade(bundled) },
+      success: (result) => { if (result.confirm && currentDialog() && image === this.image) this.upgrade(bundled) },
     })
   },
 
@@ -862,18 +886,19 @@ Page({
       return
     }
     const target = frameVolumeGuard(storageSnapshot(session.lastStatus))
+    const currentDialog = this.beginDialog(session)
     wx.showModal({
       title: "恢复出厂",
       content: `目标相框 ${session.identity || this.data.connectionLabel}。将恢复全部设备设置默认值，删除普通照片与小组件文件，保留和风天气凭据并清除天气位置确认。请先备份照片，完成后需重新配网。`,
       confirmText: "继续",
       success: (first) => {
-        if (!first.confirm) return
+        if (!first.confirm || !currentDialog()) return
         wx.showModal({
           title: "再次确认恢复出厂",
           content: "警告：照片和组件内容将永久删除，配对和网络设置会清除。已备份并确认清除吗？",
           confirmText: "确认清除",
           confirmColor: "#D94F3D",
-          success: (second) => { if (second.confirm) this.factoryReset(session, target) },
+          success: (second) => { if (second.confirm && currentDialog()) this.factoryReset(session, target) },
         })
       },
     })
@@ -939,6 +964,7 @@ Page({
     if (this.data.upgradeBlocked || this.data.diskBusy || this.data.liveBusy) return
     const session = workspace.current()
     if (!session) return
+    this.filePick = null
     this.confirmedOta = ""
     this.setData({ busy: true, error: "", progress: bundled ? "正在加载并校验固件…" : "正在检查相框…", otaPercent: -1 })
     this.refreshUpgradeLock()

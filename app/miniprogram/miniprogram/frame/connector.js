@@ -134,6 +134,7 @@ function createConnector(deps = {}) {
   let retryTimer = null
   let btTimer = null
   let adapterListener = null
+  let adapterRead = null
   let lastAttemptAt = 0
   let lastFailAt = 0
   let failures = 0
@@ -570,7 +571,18 @@ function createConnector(deps = {}) {
     return task
   }
 
+  function readAdapterState() {
+    const read = adapterRead = {}
+    wx.getBluetoothAdapterState({
+      success: res => {
+        if (adapterRead === read && typeof res?.available === "boolean") handleAdapterState(res.available)
+      },
+      fail() {},
+    })
+  }
+
   function handleAdapterState(available) {
+    adapterRead = null
     const next = Boolean(available)
     if (next === btAvailable) return
     btAvailable = next
@@ -633,12 +645,7 @@ function createConnector(deps = {}) {
       emit()
     }
     if (!btAvailable && typeof wx !== "undefined" && !isDev() && typeof wx.getBluetoothAdapterState === "function") {
-      wx.getBluetoothAdapterState({
-        success: (res) => {
-          if (res && typeof res.available === "boolean") handleAdapterState(res.available)
-        },
-        fail: () => {},
-      })
+      readAdapterState()
       return
     }
     if (manualOffline || !btAvailable || !getSaved()) return
@@ -665,18 +672,14 @@ function createConnector(deps = {}) {
         wx.onBluetoothAdapterStateChange(adapterListener)
       }
       if (typeof wx.getBluetoothAdapterState === "function") {
-        wx.getBluetoothAdapterState({
-          success: (res) => {
-            if (res && typeof res.available === "boolean") handleAdapterState(res.available)
-          },
-          fail: () => {},
-        })
+        readAdapterState()
       }
     }
     emit()
   }
 
   function stop() {
+    adapterRead = null
     started = false
     clearRetryTimer()
     clearBtTimer()

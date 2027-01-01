@@ -1113,9 +1113,11 @@ Page({
     }
     const session = workspace.current()
     if (!session || !rule || this.data.orderBusy) return
-    chooseDuration(true, (minutes) => {
-      if (session === workspace.current()) this.savePhotoRule({ ...rule, minutes })
-    })
+    const request = this.previewRequest
+    const volume = this.picturesVolume || this.loadedStorage
+    const active = () => !this.pageHidden && request === this.previewRequest && session === workspace.current() &&
+      this.data.rule === rule && this.data.selected === rule.id && sameVolume(volume, session)
+    chooseDuration(true, minutes => this.savePhotoRule({ ...rule, minutes }), active)
   },
 
   editRename(event) {
@@ -1242,21 +1244,28 @@ Page({
     const session = workspace.current()
     if (!session || this.data.snapshot || this.data.busy || this.data.orderBusy ||
         this.data.diskBusy || this.data.liveBusy || this.data.selected !== rule.id) return
+    const volume = this.picturesVolume || this.loadedStorage
+    if (!frameVolumeGuard(volume) || !sameVolume(volume, session)) {
+      this.setData({ scheduleError: "请刷新图库后重新选择照片" })
+      return
+    }
+    const current = () => session === workspace.current() && !this.pageHidden &&
+      this.data.selected === rule.id && !this.data.snapshot && sameVolume(volume, session)
     this.setData({ busy: true, error: "" })
     try {
       this.savingRule = true
       const { id, enabled, minutes } = rule
       const update = { id, enabled, minutes }
       if (rule.canSchedule) update.daily_minute = rule.daily_minute
-      await session.playlist(update, frameVolumeGuard(this.picturesVolume || this.loadedStorage))
-      if (session !== workspace.current()) return
+      await session.playlist(update, frameVolumeGuard(volume))
+      if (!current()) return
       const pictures = grouped(this.data.pictures.map(item => item.id === id ? present({ ...item, ...update }, "sd") : item))
       const selected = pictures.find((item) => item.id === this.data.selected)
       this.setData({ pictures, rule: selected ? selected.rule : null, scheduleError: "" })
       this.loadedStorage = null
       saveGallery(session, this.data)
     } catch (error) {
-      if (session !== workspace.current()) return
+      if (!current()) return
       this.setData({
         scheduleError: userMessage(error, "保存播放规则失败，请检查相框连接后重试。"),
         rule: this.data.rule,
@@ -1301,12 +1310,17 @@ Page({
         this.data.orderBusy || this.data.diskBusy || this.data.liveBusy) return
     const volume = this.picturesVolume || this.loadedStorage
     const guard = frameTargetGuard(volume, picture)
+    if (!guard) {
+      this.setData({ error: "请刷新图库后重新选择照片" })
+      return
+    }
+    const request = this.previewRequest
     wx.showModal({
       title: "删除图片",
       content: `删除 SD 卡中的「${picture.name}」？`,
       confirmText: "确认删除",
       success: (result) => {
-        if (result.confirm && session && session === workspace.current() &&
+        if (result.confirm && !this.pageHidden && request === this.previewRequest && sameVolume(volume, session) && session === workspace.current() &&
             this.data.selected === picture.id && this.data.pictures.includes(picture)) {
           this.confirmRemove({ id: picture.id, guard, volume })
         }
@@ -1328,6 +1342,11 @@ Page({
     try {
       await session.remove(this.data.source, removedId, guard)
       if (session !== workspace.current()) return
+      if (this.pageHidden || (activeVolume && !sameVolume(activeVolume, session))) {
+        this.loadedStorage = null
+        this.setData({ busy: false })
+        return
+      }
       if (this.thumbCache && session) {
         const prefix = `${sessionScope(session)}::${removedId}::`
         removeCachedThumbs((key) => key.startsWith(prefix), this.thumbCache)
