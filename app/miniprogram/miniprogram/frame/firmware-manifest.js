@@ -1,15 +1,15 @@
 module.exports = {
   "name": "0.6.3-release",
   "version": "0.6.3",
-  "build": 6025,
+  "build": 6026,
   "hardware": "Board1",
   "notes": [
-    "电池 ADC 改用固定 16 码网格插值，修正采样均值升高时电压读数偶尔回落的问题",
-    "挂载 SD 卡和恢复出厂时不再生成空白组件模板，组件按需创建",
-    "图库可查看手动拷入且含用户内容的未登记组件，默认不加入轮播"
+    "蓝牙空闲 15 秒后按需请求 200 ms 连接间隔，恢复传输时请求原速",
+    "放电趋势跳过开机和拔线瞬态，用三次空载采样建立基线",
+    "诊断增加蓝牙实际连接参数、分状态浅睡统计及滤波电压"
   ],
   "project": "LumenFolio",
-  "imageId": "01548bb1fa21b3bdcf2e8459c56d900833b3ed9503de9802ec3bcc01b0df627a",
+  "imageId": "f00e3f975931532720090d4c1fff1b036e08d0f3ede87b0217a992cc053bc631",
   "size": 2297856,
-  "sha256": "6a8d992a3e35cd2f9b35c4c4fad1bd2d476067a2b1a99cb234d07a33afb01557"
+  "sha256": "5a50de9642e1750bd83614781ddbb57b68d75bbfc46d15dcc9c5618493bda511"
 }
