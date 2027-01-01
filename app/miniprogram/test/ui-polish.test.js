@@ -312,6 +312,8 @@ test("设备信息按相框额定容量换算余量，复制诊断才读取历�
       calls++
       return {
         estimated_ma10: 165,
+        filtered_mv: 3672, baseline_mv: 3990, ble_interval_us: 61250, ble_latency: 0,
+        slp_state_s: [500, 60, 0], slp_state_cyc: [510, 960, 0],
         discharge_s: 172800,
         last_shutdown: [180, 3380, 4],
         charge_pins: 1,
@@ -336,6 +338,12 @@ test("设备信息按相框额定容量换算余量，复制诊断才读取历�
   assert.equal(calls, 1)
   assert.match(copied, /charge_pins=1/)
   assert.match(copied, /estimated_avg_ma=16.5/)
+  assert.match(copied, /filtered_mv=3672/)
+  assert.match(copied, /baseline_mv=3990/)
+  assert.match(copied, /ble_interval_us=61250/)
+  assert.match(copied, /ble_latency=0/)
+  assert.match(copied, /slp_state_s=500\/60\/0/)
+  assert.match(copied, /slp_state_cyc=510\/960\/0/)
   assert.match(copied, /120,4164,,1/)
   assert.match(copied, /0,3670,34,0/)
   assert.match(copied, /last_shutdown_mv=3380/)

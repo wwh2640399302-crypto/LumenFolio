@@ -13,6 +13,7 @@
 #include "esp_random.h"
 #include "console.h"
 #include "board_ble.h"
+#include "ble_power_policy.h"
 #ifdef LUMEN_BLE_POWER_TEST
 #include "ble_power_test.h"
 #endif
@@ -262,7 +263,11 @@ uint8_t record_battery(const board_power_sample_t &sample, bool valid)
     return shown;
 }
 
+std::atomic<bool> s_panel_powered{false};
 #if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+// 下标依次为非连接待机、BLE 连接和面板供电，面板优先。
+std::atomic<uint32_t> s_state_seconds[3]{};
+std::atomic<uint32_t> s_state_cycles[3]{};
 // PM 回调在双核空闲临界区执行，只累计整秒，读取端使用无锁 32 位快照。
 std::atomic<uint32_t> s_light_sleep_s{0};
 std::atomic<uint32_t> s_light_sleep_cycles{0};
@@ -283,7 +288,8 @@ constexpr uint32_t kChargeIntrHighMask =
 
 esp_err_t IRAM_ATTR record_light_sleep(int64_t duration_us, void *)
 {
-    static uint32_t remainder_us = 0;
+    static power::SleepFraction total{};
+    static power::SleepFraction states[3]{};
     static uint32_t short_rem_us = 0;
     // ESP32-S3 浅睡恢复数字 GPIO 焊盘时会在非 RTC 充电脚产生假边沿，在开中断前清掉挂起位。
     if (duration_us > 0) {
@@ -299,9 +305,14 @@ esp_err_t IRAM_ATTR record_light_sleep(int64_t duration_us, void *)
     }
     if (duration_us >= 1000) {
         // 守护任务最长每 30 秒复查一次，保留不足 1 秒的尾数。
-        const auto us = static_cast<uint32_t>(duration_us) + remainder_us;
-        remainder_us = us % 1000000;
-        if (us >= 1000000) s_light_sleep_s.fetch_add(us / 1000000, std::memory_order_relaxed);
+        const auto us = static_cast<uint32_t>(duration_us);
+        const unsigned state = s_panel_powered.load(std::memory_order_relaxed) ? 2 :
+                               board_ble_link_active() ? 1 : 0;
+        const auto seconds = total.consume(us);
+        const auto state_seconds = states[state].consume(us);
+        if (seconds) s_light_sleep_s.fetch_add(seconds, std::memory_order_relaxed);
+        if (state_seconds) s_state_seconds[state].fetch_add(state_seconds, std::memory_order_relaxed);
+        s_state_cycles[state].fetch_add(1, std::memory_order_relaxed);
         s_light_sleep_cycles.fetch_add(1, std::memory_order_relaxed);
         const size_t bucket = duration_us < 20000 ? 0
                             : duration_us < 100000 ? 1
@@ -989,7 +1000,6 @@ public:
     }
 };
 
-std::atomic<bool> s_panel_powered{false};
 std::atomic<int64_t> s_panel_on_us{0};
 std::atomic<uint64_t> s_panel_power_ms{0};
 
@@ -2646,6 +2656,20 @@ static esp_err_t send_battery_history(httpd_req_t *request)
     if (raw_pins <= 3) {
         append(json, kJsonCap, &used, ",\"charge_pins\":%u", unsigned(raw_pins));
     }
+    const auto ble = board_ble_power_stats();
+    append(json, kJsonCap, &used,
+           ",\"ble_interval_us\":%u,\"ble_latency\":%u,\"ble_conn_s\":%u,\"ble_conn_count\":%u,\"ble_updates\":%u",
+           unsigned(ble.interval) * 1250U, unsigned(ble.latency), unsigned(ble.connected_seconds),
+           unsigned(ble.connections), unsigned(ble.updates));
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+    if (s_measure_sleep) {
+        append(json, kJsonCap, &used,
+               ",\"slp_state_s\":[%u,%u,%u],\"slp_state_cyc\":[%u,%u,%u]",
+               unsigned(s_state_seconds[0].load()), unsigned(s_state_seconds[1].load()),
+               unsigned(s_state_seconds[2].load()), unsigned(s_state_cycles[0].load()),
+               unsigned(s_state_cycles[1].load()), unsigned(s_state_cycles[2].load()));
+    }
+#endif
     const auto &shutdown = history.last_shutdown;
     if (history.has_shutdown && now - shutdown.second <= 48 * 3600) {
         append(json, kJsonCap, &used, ",\"last_shutdown\":[%u,%u,%u]",

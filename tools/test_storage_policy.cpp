@@ -13,6 +13,7 @@
 #include "weather_policy.h"
 #include "power_policy.h"
 #include "battery_history.h"
+#include "ble_power_policy.h"
 #include "key_hold.h"
 #include "startup_check.h"
 #include "environment_filter.h"
@@ -118,6 +119,27 @@ void test_charge_edges()
           restore_charge_hint(kChargeHint | (4190 << 8) | 100, 4190) == -1 &&
           restore_charge_hint(charge_hint(4000, 67), 4000) == 67,
           "software restart accepts a verified full hint only within its voltage window");
+}
+
+void test_link_power()
+{
+    using namespace lumenfolio::power;
+    LinkPolicy link{};
+    constexpr auto idle = LinkPolicy::idle_us;
+    check(!link.target(idle - 1, 48, 0, false), "wait before requesting parameters");
+    check(link.target(idle, 48, 0, false) == 160, "Windows 60 ms to idle 200 ms");
+    check(!link.target(idle, 160, 0, false) && !link.target(idle, 240, 0, false), "never speed up idle link");
+    check(!link.target(idle, 48, 3, false) && !link.target(idle, 48, 0, true), "respect latency and traffic");
+    link.pending = true;
+    check(!link.target(idle, 48, 0, false), "avoid overlapping GAP updates");
+    link.pending = false;
+    link.original = 48;
+    check(link.target(idle, 160, 0, true) == 48, "restore speed for transfer");
+    link.declined = true;
+    check(!link.target(idle, 160, 0, true), "no renegotiation loop");
+    SleepFraction standby{}, ble{};
+    check(standby.consume(950000) == 0 && ble.consume(50000) == 0 &&
+          standby.consume(50000) == 1 && ble.consume(950000) == 1, "independent sleep fractions");
 }
 
 void test_battery_history()
@@ -733,6 +755,7 @@ int main()
     test_startup_check();
     test_key_hold();
     test_charge_edges();
+    test_link_power();
     test_battery_history();
     test_environment_filter();
     test_frame_names();

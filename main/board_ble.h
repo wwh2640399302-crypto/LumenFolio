@@ -1,4 +1,18 @@
 #pragma once
+#include <cstdint>
+
+/** 供浅睡回调读取的物理连接标志，不触发超时检查。 */
+bool board_ble_link_active();
+
+/** 只在读取诊断时快照，interval 为 1.25 ms 单位。 */
+struct BlePowerStats {
+    uint16_t interval;
+    uint16_t latency;
+    uint32_t connections;
+    uint32_t connected_seconds;
+    uint32_t updates;
+};
+BlePowerStats board_ble_power_stats();
 
 /**
  * @brief 按键开启 60 秒 BLE 可连接窗口。允许新设备配对。

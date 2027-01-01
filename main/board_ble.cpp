@@ -1,4 +1,5 @@
 #include "board_ble.h"
+#include "ble_power_policy.h"
 #include "power_policy.h"
 #include "board_wifi.h"
 #include "app.h"
@@ -77,6 +78,11 @@ ble_npl_event s_refresh_event;
 ble_npl_event s_disconnect_idle_event;
 ble_npl_callout s_window_timer;
 ble_npl_callout s_adv_timer;
+ble_npl_callout s_link_timer;
+lumenfolio::power::LinkPolicy s_policy;
+std::atomic<uint16_t> s_interval{0}, s_latency{0};
+std::atomic<uint32_t> s_connections{0}, s_updates{0};
+std::atomic<int64_t> s_connected_since{0}, s_connected_us{0};
 unsigned s_adv_failures = 0;
 int64_t s_window_until_us;
 bool s_synced;
@@ -109,6 +115,72 @@ uint8_t *ensure_burst_buf()
         s_burst_buf = static_cast<uint8_t *>(heap_caps_malloc(kBurstCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     }
     return s_burst_buf;
+}
+
+/** 仅在宿主任务内操作 GAP。业务包连续到达时保留已有定时器，到期再复核。 */
+void link_activity()
+{
+    s_policy.last_activity = esp_timer_get_time();
+    if (s_policy.declined || s_policy.pending || !s_encrypted) return;
+    if (s_policy.original || !ble_npl_callout_is_active(&s_link_timer)) {
+        const uint32_t delay = s_policy.original ? 1 : s_policy.idle_us / 1000;
+        ble_npl_callout_reset(&s_link_timer, ble_npl_time_ms_to_ticks32(delay) + 1);
+    }
+}
+
+void refresh_link_stats()
+{
+    ble_gap_conn_desc desc{};
+    if (ble_gap_conn_find(s_conn, &desc) == 0) {
+        s_interval.store(desc.conn_itvl);
+        s_latency.store(desc.conn_latency);
+    }
+}
+
+void end_link()
+{
+    ble_npl_callout_stop(&s_link_timer);
+    s_policy = {};
+    const auto start = s_connected_since.exchange(0);
+    if (start) s_connected_us.fetch_add(esp_timer_get_time() - start);
+    s_interval.store(0);
+    s_latency.store(0);
+    s_connected.store(false);
+}
+
+/** 等待加密及初始参数协商安静后再调整；拒绝后本连接停止主动协商。 */
+void tune_link(ble_npl_event *)
+{
+    if (s_stopping || !s_encrypted || s_conn == BLE_HS_CONN_HANDLE_NONE ||
+        s_policy.pending || s_policy.declined) return;
+    const auto now = esp_timer_get_time();
+    const auto remaining = s_policy.idle_us - (now - s_policy.last_activity);
+    if (!s_policy.original && remaining > 0) {
+        ble_npl_callout_reset(&s_link_timer, ble_npl_time_ms_to_ticks32(remaining / 1000) + 1);
+        return;
+    }
+    const bool busy = remaining > 0 || s_socket >= 0 || now < s_verify_adv_until_us.load();
+    if (busy && !s_policy.original) {
+        link_activity();
+        return;
+    }
+    ble_gap_conn_desc desc{};
+    if (ble_gap_conn_find(s_conn, &desc) != 0) return;
+    const auto target = s_policy.target(now, desc.conn_itvl, desc.conn_latency, busy);
+    if (!target) return;
+    ble_gap_upd_params params{};
+    params.itvl_min = params.itvl_max = target;
+    params.supervision_timeout = std::max<uint16_t>(600, desc.supervision_timeout);
+    const int result = ble_gap_update_params(s_conn, &params);
+    if (!result) {
+        s_policy.original = busy ? 0 : desc.conn_itvl;
+        s_policy.pending = true;
+    } else if (result == BLE_HS_EALREADY) {
+        s_policy.pending = true;
+    } else {
+        s_policy.declined = true;
+        ESP_LOGW(kTag, "BLE 参数协商未启动 %d", result);
+    }
 }
 
 void keep_awake()
@@ -229,6 +301,7 @@ int write_request(uint16_t conn, uint16_t, ble_gatt_access_ctxt *context, void *
         return size == 1 ? 0 : BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     case kOpen:
         if (size != 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        link_activity();
         return open_socket() ? 0 : BLE_ATT_ERR_UNLIKELY;
     case kData:
         if (size == 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
@@ -239,6 +312,7 @@ int write_request(uint16_t conn, uint16_t, ble_gatt_access_ctxt *context, void *
     case kClose:
         if (size != 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
         close_socket();
+        link_activity();
         return 0;
     case kBurstData: {
         if (size <= 2 || s_socket < 0) return 0;
@@ -446,6 +520,10 @@ int on_gap_event(ble_gap_event *event, void *)
             s_announced = false;
             s_encrypted.store(false);
             s_conn = event->connect.conn_handle;
+            s_policy = {};
+            refresh_link_stats();
+            s_connected_since.store(esp_timer_get_time());
+            s_connections.fetch_add(1);
             s_connected.store(true);
             keep_awake();
             app_sample_power_now();
@@ -470,10 +548,35 @@ int on_gap_event(ble_gap_event *event, void *)
         if (event->enc_change.status == 0) {
             ESP_LOGI(kTag, "BLE 加密完成");
             s_encrypted.store(true);
+            link_activity();
             keep_awake();
         } else {
             ESP_LOGW(kTag, "BLE 加密失败（%d），断开异常链路", event->enc_change.status);
             ble_gap_terminate(event->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        }
+        break;
+    case BLE_GAP_EVENT_CONN_UPDATE_REQ:
+    case BLE_GAP_EVENT_L2CAP_UPDATE_REQ:
+        if (event->conn_update_req.conn_handle == s_conn) s_policy.pending = true;
+        break;
+    case BLE_GAP_EVENT_CONN_UPDATE:
+        if (event->conn_update.conn_handle == s_conn) {
+            s_policy.pending = false;
+            if (event->conn_update.status) {
+                s_policy.declined = true;
+            } else {
+                s_updates.fetch_add(1);
+                refresh_link_stats();
+                if (s_policy.original && s_interval.load() <= s_policy.original) {
+                    s_policy.original = 0;
+                    s_policy.declined = true;
+                } else if (s_policy.original) {
+                    // 协商期间若有请求到达，及时恢复速度。
+                    if (esp_timer_get_time() - s_policy.last_activity < s_policy.idle_us) link_activity();
+                } else {
+                    link_activity();
+                }
+            }
         }
         break;
     case BLE_GAP_EVENT_REPEAT_PAIRING: {
@@ -490,7 +593,7 @@ int on_gap_event(ble_gap_event *event, void *)
     case BLE_GAP_EVENT_DISCONNECT: {
         ESP_LOGI(kTag, "BLE 断开，reason=%d", event->disconnect.reason);
         close_socket();
-        s_connected.store(false);
+        end_link();
         s_encrypted.store(false);
         s_conn = BLE_HS_CONN_HANDLE_NONE;
         s_adv_failures = 0;
@@ -511,7 +614,7 @@ void on_reset(int reason)
     s_subscribed = false;
     s_announced = false;
     s_adv_failures = 0;
-    s_connected.store(false);
+    end_link();
     s_encrypted.store(false);
     s_conn = BLE_HS_CONN_HANDLE_NONE;
     close_socket();
@@ -633,6 +736,7 @@ bool start_host()
     ble_npl_event_init(&s_status_event, notify_status, nullptr);
     ble_npl_event_init(&s_refresh_event, refresh_advertising, nullptr);
     ble_npl_event_init(&s_disconnect_idle_event, disconnect_idle, nullptr);
+    ble_npl_callout_init(&s_link_timer, nimble_port_get_dflt_eventq(), tune_link, nullptr);
     ble_npl_callout_init(&s_adv_timer, nimble_port_get_dflt_eventq(), refresh_advertising, nullptr);
     ble_npl_callout_init(&s_window_timer, nimble_port_get_dflt_eventq(), expire_window, nullptr);
     nimble_port_freertos_init(run_host);
@@ -674,6 +778,19 @@ bool board_ble_encrypted()
     return s_encrypted.load();
 }
 
+bool IRAM_ATTR board_ble_link_active()
+{
+    return s_connected.load(std::memory_order_relaxed);
+}
+
+BlePowerStats board_ble_power_stats()
+{
+    const auto start = s_connected_since.load();
+    const auto total = s_connected_us.load() + (start ? esp_timer_get_time() - start : 0);
+    return {s_interval.load(), s_latency.load(), s_connections.load(),
+            static_cast<uint32_t>(total / 1000000), s_updates.load()};
+}
+
 bool board_ble_connected()
 {
     if (!s_connected.load()) return false;
@@ -704,6 +821,7 @@ void board_ble_suspend()
 
     if (nimble_port_stop() == 0) {
         // 停止宿主后回调不再操作套接字或灯语，才可以释放这些资源。
+        ble_npl_callout_deinit(&s_link_timer);
         ble_npl_callout_deinit(&s_adv_timer);
         ble_npl_callout_deinit(&s_window_timer);
         close_socket();

@@ -464,9 +464,9 @@ Page({
     const status = session?.lastStatus
     if (!status || this.copyingHistory) return
     // 复制白名单诊断信息（含用户要求的蓝牙 MAC 与 IP），不带出照片名和凭据。
-    const keys = ["version", "reset_reason", "display_state", "display_result", "power_mode",
+    const keys = ["version", "build", "reset_reason", "display_state", "display_result", "power_mode",
       "battery_mv", "battery_percent", "charge", "battery_capacity_mah", "standby_mode",
-      "uptime_s", "light_sleep_s", "mounted", "storage_generation", "usb_state", "usb_error", "last_error"]
+      "uptime_s", "light_sleep_s", "sleep_cyc", "panel_s", "mounted", "storage_generation", "usb_state", "usb_error", "last_error"]
     const lines = keys.filter(key => status[key] != null).map(key => key + "=" + status[key])
     const bleMac = bluetoothMacFromIdentity(session?.identity || status.id)
     const lanIp = currentLanIp(session, this.data.wifi)
@@ -477,6 +477,16 @@ Page({
       try {
         const history = await session.batteryHistory().catch(() => null)
         if (this.pageHidden || workspace.current() !== session) return
+        for (const key of ["filtered_mv", "baseline_mv", "ble_interval_us", "ble_latency",
+          "ble_conn_s", "ble_conn_count", "ble_updates"]) {
+          if (Number.isSafeInteger(history?.[key])) lines.push(key + "=" + history[key])
+        }
+        for (const key of ["slp_state_s", "slp_state_cyc"]) {
+          const values = history?.[key]
+          if (Array.isArray(values) && values.length === 3 && values.every(Number.isSafeInteger)) {
+            lines.push(key + "=" + values.join("/"))
+          }
+        }
         if (Number.isInteger(history?.charge_pins) && history.charge_pins >= 0 && history.charge_pins <= 3) {
           lines.push("charge_pins=" + history.charge_pins)
         }
