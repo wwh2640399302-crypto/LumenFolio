@@ -1,9 +1,12 @@
 module.exports = {
   "name": "0.6.4-release",
   "version": "0.6.4",
-  "build": 6029,
+  "build": 6030,
   "hardware": "Board1",
   "notes": [
+    "状态接口直接上报 release_channel，避免正式版固件被误标为 Dev",
+    "无外供低电或复测窗内阻止启动刷屏与新 OTA 写入并返回明确提示",
+    "冷启动充电电压回退基准仅接受正常充电 01 或高压 10",
     "已配置的天气画报关闭轮播后仍可从图库手动显示",
     "照片上传前核对 SD 卡，允许单独显示未加入轮播的非空组件",
     "恢复出厂核对确认时的 SD 卡，显示照片与补登记组件时校验文件版本",
@@ -12,7 +15,7 @@ module.exports = {
     "诊断增加蓝牙实际连接参数、分状态浅睡统计及滤波电压"
   ],
   "project": "LumenFolio",
-  "imageId": "0e102955fdc9878c6e62c15c13030f3c9d951ddcd962aa55a2bd86a629a008f0",
+  "imageId": "a3bbb87b572572491f62d10a800585ce73d0e32184dd4723a97110dc23671710",
   "size": 2297856,
-  "sha256": "3e96fa9aea3cf4305e8dde092b3fe0e368cb91fc1469346e2fb7b3167b919904"
+  "sha256": "828d1b4f20e7595ed266013b69616b6925fe34ca0a4e87f780ff25ae6594c411"
 }
