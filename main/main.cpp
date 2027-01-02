@@ -338,6 +338,9 @@ TaskHandle_t s_serial_task = nullptr;
 SemaphoreHandle_t s_serial_console_stopped = nullptr;
 std::atomic<bool> s_serial_console_stop_requested{false};
 std::atomic<bool> s_serial_console_resume_pending{false};
+std::atomic<bool> s_low_confirm_pending{false};
+
+bool external_power();
 
 extern "C" bool otaConfirmBlocked(void)
 {
@@ -349,7 +352,9 @@ extern "C" bool storage_write_locked_for_ota()
     // OTA 在状态锁内复核；显示任务持存储锁读取 OTA 状态，反向只能尝试加锁。
     std::unique_lock lock(s_storage_mutex, std::try_to_lock);
     return !lock || s_going_to_sleep || s_display_state == display_state::busy ||
-           app_storage_maintenance_active() || app_factory_reset_in_progress();
+           app_storage_maintenance_active() || app_factory_reset_in_progress() ||
+           (!external_power() && (power::current() != power::Level::normal ||
+                                  s_low_confirm_pending.load()));
 }
 
 bool ota_writing()
@@ -802,6 +807,7 @@ void publish_power(const board_power_sample_t &sample, bool valid, power_effects
     const bool unplugged = !plugged && s_last_charge != BOARD_CHARGE_IDLE;
     const bool settling = !plugged && !valid && (unplugged || s_recheck_power.load());
     const bool pending = s_low_battery.strikes == 1 || settling;
+    s_low_confirm_pending.store(!ext && s_low_battery.strikes == 1);
     const bool was_pending = s_recheck_power.exchange(pending);
     if (!was_pending && pending) {
         ESP_LOGI(kTag, "等待独立空载复测");
@@ -1892,11 +1898,17 @@ void display_task(void *)
         if (!external_power()) (void)sample_power_sync();
         // 手动指令和上传优先，只有空闲的显示任务可以启动自动刷新。
         bool automatic = false;
-        if (power::current() == power::Level::shutdown || s_going_to_sleep) {
-            update_transfer(picked.transfer_id, transfer_stage::failed, "低电关机");
+        if (power::current() == power::Level::shutdown || s_going_to_sleep ||
+            (s_low_confirm_pending.load() && !external_power())) {
+            if (!woke && !s_going_to_sleep && power::current() != power::Level::shutdown) {
+                s_display_activating.store(false);
+                continue;
+            }
+            const char *reason = power::current() == power::Level::shutdown ? "低电关机" : "低电复测中";
+            update_transfer(picked.transfer_id, transfer_stage::failed, reason);
             if (picked.cmd == display_cmd::pick_sd &&
                 lumenfolio::storage::same_name(picked.sd_name, kWeatherFile)) {
-                weather_finish("低电关机");
+                weather_finish(reason);
             }
             if (woke && !s_going_to_sleep) {
                 led_event_post(LED_EV_TIMEOUT, 0);
@@ -3033,7 +3045,9 @@ extern "C" void app_main(void)
                 baseline = power::restore_charge_hint(power_nvs_read("charge_hint", 0), initial.millivolts);
                 s_full_confirmation.confirmed = baseline == 100;
             }
-            if (baseline < 0 && initial.millivolts > 0) {
+            if (baseline < 0 && initial.millivolts > 0 &&
+                (initial.charge_pins == power::kPinsCharging ||
+                 (initial.charge_pins == power::kPinsFull && initial.millivolts >= 4150))) {
                 const int comp_mv = compensated_charge_mv(initial.millivolts);
                 baseline = std::min<int>(board_power_percent(comp_mv), 99);
                 ESP_LOGI(kTag, "无历史充电基准，按开机补偿电压 %d mV（%d%%）开始积分", comp_mv, baseline);
