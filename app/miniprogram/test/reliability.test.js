@@ -388,6 +388,74 @@ test("草稿确认时换卡，恢复与丢弃都不能修改新卡或清除原�
   assert.equal(cache.get(page.draftKey).content.body, "card A")
 })
 
+function offlineMemoFixture() {
+  const cache = new Map()
+  global.wx = {
+    getStorageSync: key => cache.get(key), setStorageSync: (key, value) => cache.set(key, value),
+    removeStorageSync: key => cache.delete(key), showModal: options => options.success({ confirm: true }),
+  }
+  function open(identity) {
+    const session = identity ? { identity, lastStatus: { identity, mounted: true, card_id: 1 } } : null
+    workspace.current = () => session
+    const page = loadPage("widgets")
+    page.preview = () => {}
+    page.loadItems = () => {}
+    page.pageSession = session
+    page.open("memo")
+    return page
+  }
+  return { open, cache }
+}
+
+test("已连接时恢复离线稿，后续编辑只在确认的相框恢复", () => {
+  const { open, cache } = offlineMemoFixture()
+  const offline = open()
+  offline.updateMemo({ body: "offline" })
+  offline.back()
+  const a = open("A")
+  assert.equal(a.data.body, "offline")
+  assert.equal(cache.has("lf-draft:offline"), false)
+  a.updateMemo({ body: "A only" })
+  a.back()
+  assert.equal(open("B").data.body, "")
+  assert.equal(open("A").data.body, "A only")
+})
+
+test("自动重连时保留同一张卡原有的新建稿和恢复稿", () => {
+  const { open } = offlineMemoFixture()
+  const a = open("A")
+  a.updateMemo({ body: "first" })
+  a.back()
+  const offline = open()
+  offline.updateMemo({ body: "second" })
+  offline.bindSession(a.pageSession)
+  offline.back()
+  assert.equal(open("B").data.body, "")
+  const latest = open("A")
+  assert.equal(latest.data.body, "second")
+  latest.clearDraft()
+  assert.equal(open("A").data.body, "first")
+})
+
+test("迁移写入失败时保留原离线稿，恢复空间后重试只写相框稿", () => {
+  const { open, cache } = offlineMemoFixture()
+  const offline = open()
+  offline.updateMemo({ body: "original" })
+  offline.flushDraft()
+  const write = wx.setStorageSync
+  wx.setStorageSync = () => { throw new Error("quota") }
+  const a = open("A")
+  assert.equal(a.data.kind, "")
+  assert.match(a.data.error, /空间/)
+  offline.bindSession(a.pageSession)
+  offline.updateMemo({ body: "private" })
+  wx.setStorageSync = write
+  offline.back()
+  assert.equal(cache.has("lf-draft:offline"), false)
+  assert.equal(open("B").data.body, "")
+  assert.equal(open("A").data.body, "private")
+})
+
 test("离线草稿连接后迁移，存储满时返回保留编辑器和原稿", () => {
   const cache = new Map()
   global.wx = {

@@ -47,6 +47,18 @@ function memoDraftKey(volume, id) {
   return "lf-draft:" + [volume.identity, volume.resetEpoch ?? 0, volume.card, id || "new"].join("/")
 }
 
+// 已有新建稿时，自动重连带来的离线稿独立存放，按后进先出恢复。
+function newDraftSlot(key, pending) {
+  let slot = key
+  let latest = null
+  let index = 0
+  while (pending?.key === slot || readStorage(slot)) {
+    latest = slot
+    slot = key + "/" + (++index)
+  }
+  return { latest, free: slot }
+}
+
 function initialData() {
   return {
     previewError: "", previewReady: false,
@@ -85,15 +97,14 @@ Page({
     const volume = storageSnapshot(status)
     if (this.editStorage?.identity && !sameStorage(this.editStorage, status)) return
     this.editStorage = volume
-    const key = memoDraftKey(volume)
-    // 已有相框草稿时保留两个独立副本，直至用户主动保存。
-    if (readStorage(key)) return
     const oldKey = this.draftKey
-    this.draftKey = key
-    if (!this.draftDirty && !readStorage(oldKey)) return
+    this.draftKey = newDraftSlot(memoDraftKey(volume), this.unsavedMemo).free
+    const original = readStorage(oldKey)
+    if (!this.draftDirty && !original) return
+    // 写失败时仍保留设备归属，后续输入只重试该设备的草稿。
     this.draftDirty = true
-    if (this.flushDraft()) removeStorage(oldKey)
-    else this.draftKey = oldKey
+    this.offlineSource = original && JSON.stringify(original)
+    this.flushDraft()
   },
 
   onFrameStatus(session, status, wasLocked) {
@@ -342,12 +353,22 @@ Page({
       this.setData({ error: "本地草稿保存失败，请先保存到相框或释放存储空间" })
       return false
     }
+    if (this.offlineSource) {
+      // 空间不足后的重试也要清理原稿，但不能误删后来新建的离线稿。
+      if (this.offlineSource === JSON.stringify(readStorage("lf-draft:offline")) &&
+          !removeStorage("lf-draft:offline")) {
+        this.setData({ error: "相框草稿已保存，原离线副本清理失败，请重试" })
+        return false
+      }
+      this.offlineSource = null
+    }
     if (this.unsavedMemo?.key === this.draftKey) this.unsavedMemo = null
     this.draftDirty = false
     return true
   },
 
   clearDraft() {
+    this.offlineSource = null
     clearTimeout(this.draftTimer)
     if (this.unsavedMemo?.key === this.draftKey) this.unsavedMemo = null
     if (this.draftKey) removeStorage(this.draftKey)
@@ -411,11 +432,15 @@ Page({
     this.editStorage = restored?.volume || ((item || kind === "calendar")
       ? this.listStorage : storageSnapshot(status?.mounted === false ? null : status))
     this.editRevision = item?.revision
+    this.offlineSource = null
     this.draftDirty = false
     this.draftKey = null
     const volume = this.editStorage
     if (kind === "memo") {
-      const key = memoDraftKey(volume, item?.id)
+      let key = memoDraftKey(volume, item?.id)
+      if (!restored && !item && key !== "lf-draft:offline") {
+        key = newDraftSlot(key, this.unsavedMemo).latest || key
+      }
       const local = !restored && key && (this.unsavedMemo?.key === key ? this.unsavedMemo.draft : readStorage(key))
       const offline = !restored && !item && !local && key !== "lf-draft:offline" && readStorage("lf-draft:offline")
       this.draftKey = restored?.key || (offline ? "lf-draft:offline" : key)
@@ -442,8 +467,20 @@ Page({
               return
             }
             if (cancel && this.unsavedMemo?.key === draftKey) this.unsavedMemo = null
+            if (confirm && offline) {
+              if (JSON.stringify(readStorage(draftKey)) !== JSON.stringify(draft) ||
+                  readStorage(key) || !writeStorage(key, draft)) {
+                this.setData({ error: "无法绑定草稿，请检查本地存储空间后重试" })
+                return
+              }
+              if (!removeStorage(draftKey)) {
+                removeStorage(key)
+                this.setData({ error: "离线草稿未能迁移，请重试" })
+                return
+              }
+            }
             if (confirm || cancel) this.open(kind, item, {
-              volume, key: confirm ? draftKey : key, content: confirm && draft.content, asNew: confirm && conflict,
+              volume, key, content: confirm && draft.content, asNew: confirm && conflict,
             })
           },
         })
