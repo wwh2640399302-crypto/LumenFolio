@@ -251,13 +251,14 @@ Page({
 
   cancelPending() {
     this.editorRead = null
+    this.closeReq = null
     this.listTicket = (this.listTicket || 0) + 1
     this.fontTicket = (this.fontTicket || 0) + 1
     this.playlistTicket = (this.playlistTicket || 0) + 1
     if (this.data.playlistBusy) this.playlistStorage = null
     this.cancelWeatherTasks()
     this.cancelSave()
-    this.setData({ itemsLoading: false, playlistBusy: false, fontLoading: false })
+    this.setData({ itemsLoading: false, playlistBusy: false, fontLoading: false, busy: false })
     this.pageSession = null
     clearTimeout(this.paintTimer)
   },
@@ -437,14 +438,16 @@ Page({
     this.draftKey = null
     const volume = this.editStorage
     if (kind === "memo") {
-      let key = memoDraftKey(volume, item?.id)
-      if (!restored && !item && key !== "lf-draft:offline") {
-        key = newDraftSlot(key, this.unsavedMemo).latest || key
-      }
-      const local = !restored && key && (this.unsavedMemo?.key === key ? this.unsavedMemo.draft : readStorage(key))
-      const offline = !restored && !item && !local && key !== "lf-draft:offline" && readStorage("lf-draft:offline")
+      const baseKey = memoDraftKey(volume, item?.id)
+      const slots = !restored && !item && baseKey !== "lf-draft:offline"
+        ? newDraftSlot(baseKey, this.unsavedMemo) : null
+      const key = slots ? (slots.latest || baseKey) : baseKey
+      const rawOffline = !restored && !item && baseKey !== "lf-draft:offline" && readStorage("lf-draft:offline")
+      const offline = typeof rawOffline?.content?.body === "string" ? rawOffline : null
+      const local = !restored && !offline && key && (this.unsavedMemo?.key === key ? this.unsavedMemo.draft : readStorage(key))
+      const targetKey = offline && slots ? slots.free : key
       this.draftKey = restored?.key || (offline ? "lf-draft:offline" : key)
-      const draft = local || offline
+      const draft = offline || local
       if (typeof draft?.content?.body === "string" && typeof wx.showModal === "function") {
         const session = this.pageSession
         const ticket = this.fontTicket
@@ -469,18 +472,18 @@ Page({
             if (cancel && this.unsavedMemo?.key === draftKey) this.unsavedMemo = null
             if (confirm && offline) {
               if (JSON.stringify(readStorage(draftKey)) !== JSON.stringify(draft) ||
-                  readStorage(key) || !writeStorage(key, draft)) {
+                  readStorage(targetKey) || !writeStorage(targetKey, draft)) {
                 this.setData({ error: "无法绑定草稿，请检查本地存储空间后重试" })
                 return
               }
               if (!removeStorage(draftKey)) {
-                removeStorage(key)
+                removeStorage(targetKey)
                 this.setData({ error: "离线草稿未能迁移，请重试" })
                 return
               }
             }
             if (confirm || cancel) this.open(kind, item, {
-              volume, key, content: confirm && draft.content, asNew: confirm && conflict,
+              volume, key: targetKey, content: confirm && draft.content, asNew: confirm && conflict,
             })
           },
         })
@@ -720,7 +723,8 @@ Page({
       const draft = widget.openMemo({ ...this.model(), layout: "grid", style })
       if (draft.body !== this.data.body) {
         Object.assign(patch, this.memoFields(draft), { title: "备忘录" })
-        if (this.editor) this.editor.setContents({ delta: widget.toDelta({ ...draft, layout: "grid" }) })
+        this.editorRead = null
+        if (this.editor) this.editor.setContents({ delta: widget.toDelta({ ...draft, layout: "grid" }, { dark: isDarkTheme() }) })
       }
     }
     this.updateMemo(patch)
@@ -1065,7 +1069,8 @@ Page({
   },
 
   updateWeather(change) {
-    if (this.data.playlistBusy || this.data.diskBusy || !this.data.playlist || !this.data.playlist.weather ||
+    if (this.data.playlistBusy || this.data.diskBusy || this.data.cardMissing || this.data.busy ||
+        this.data.locating || this.data.searchingCity || !this.data.playlist || !this.data.playlist.weather ||
         this.pageSession !== workspace.current()) {
       return Promise.resolve()
     }
@@ -1276,8 +1281,11 @@ Page({
   savePlace() {
     const session = this.pageSession
     const place = this.data.selectedPlace
-    if (!session || session !== workspace.current() || !place ||
-        !location.isValidCoordinate(place.latitude, place.longitude)) {
+    if (!session || session !== workspace.current() || this.data.playlistBusy || this.data.diskBusy ||
+        this.data.cardMissing || this.data.busy || this.data.locating || this.data.searchingCity) {
+      return Promise.resolve()
+    }
+    if (!place || !location.isValidCoordinate(place.latitude, place.longitude)) {
       this.setData({ weatherError: "请先查询并选择一个城市。" })
       return Promise.resolve()
     }
@@ -1425,6 +1433,7 @@ Page({
     const session = workspace.current()
     const id = this.data.editing
     const ticket = this.fontTicket
+    const volume = this.editStorage
     if (!id || this.data.busy || this.data.playlistBusy || this.data.diskBusy || this.data.cardMissing || this.data.liveBusy) return
     let label = this.data.title || this.data.heading
     try {
@@ -1434,18 +1443,25 @@ Page({
       title: "移除组件",
       content: `从相框移除「${label}」？已保存的内容将被删除。`,
       confirmText: "确认移除",
-      success: (res) => { if (res.confirm && ticket === this.fontTicket && session === workspace.current() && id === this.data.editing) this.confirmCloseWidget(id) },
+      success: (res) => {
+        if (!res.confirm || this.pageHidden || ticket !== this.fontTicket || session !== workspace.current() ||
+            id !== this.data.editing || this.editStorage !== volume) return
+        if (volume?.identity && !sameVolume(volume, session)) return
+        this.confirmCloseWidget(id)
+      },
     })
   },
 
   async confirmCloseWidget(id) {
     const session = workspace.current()
     if (!session || this.data.busy || this.data.playlistBusy || this.data.diskBusy || this.data.cardMissing || this.data.liveBusy) return
+    const req = this.closeReq = {}
     this.setData({ busy: true, error: "", progress: "" })
     try {
       const ticket = this.fontTicket
       const guard = await checkWidgetTarget(session, this.editStorage, id, this.editRevision, true)
-      if (this.pageHidden || ticket !== this.fontTicket || session !== this.pageSession || id !== this.data.editing) return
+      if (this.closeReq !== req || this.pageHidden || ticket !== this.fontTicket ||
+          session !== this.pageSession || id !== this.data.editing) return
       if (typeof session.removeWidget === "function") {
         try {
           await session.removeWidget(id, guard)
@@ -1457,14 +1473,20 @@ Page({
         await session.remove("sd", id)
       }
       this.invalidateList(session, id)
-      if (session !== workspace.current() || ticket !== this.fontTicket || id !== this.data.editing) return
+      if (this.closeReq !== req || session !== workspace.current() || ticket !== this.fontTicket ||
+          id !== this.data.editing) return
       this.clearDraft()
       wx.showToast({ title: "已从相框移除", icon: "none" })
       this.back()
     } catch (error) {
-      if (session === workspace.current()) this.setData({ error: userMessage(error, "移除组件失败，请检查相框连接。") })
+      if (this.closeReq === req && session === workspace.current()) {
+        this.setData({ error: userMessage(error, "移除组件失败，请检查相框连接。") })
+      }
     } finally {
-      if (session === this.owner) this.setData({ busy: false })
+      if (this.closeReq === req) {
+        this.closeReq = null
+        if (session === this.owner) this.setData({ busy: false })
+      }
     }
   },
 

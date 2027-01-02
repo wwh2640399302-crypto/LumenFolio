@@ -1268,7 +1268,8 @@ Page({
           if (!this.pageHidden && session === workspace.current() && !this.unmounted) this.queueRefresh(session)
         } else if (reloadId && this.data.selected === reloadId) {
           this.retryOpenById(reloadId)
-        } else {
+        } else if (!this.pageHidden && !this.unmounted && !this.data.diskBusy &&
+            session === workspace.current()) {
           this.prefetchThumbs()
         }
       }

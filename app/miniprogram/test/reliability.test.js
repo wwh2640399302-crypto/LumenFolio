@@ -777,3 +777,112 @@ test("设置切页后保留同一相框已确认的移动磁盘模式", () => {
   page.bindSession(null)
   assert.equal(page.data.usbDiskMode, null)
 })
+
+test("深色模式切方格备忘录保留浅色文字并作废旧格式读取", () => {
+  global.wx = {
+    getSystemInfoSync: () => ({ theme: "dark" }),
+    getAppBaseInfo: () => ({ theme: "dark" }),
+    getStorageSync: () => undefined,
+    setStorageSync: () => {},
+    removeStorageSync: () => {},
+  }
+  const page = loadPage("widgets")
+  page.preview = () => {}
+  page.open("memo")
+  page.setData({ title: "待办", body: "内容" })
+  let injected = null
+  page.editor = { setContents: ({ delta }) => { injected = delta } }
+  page.editorRead = {}
+  page.chooseMemoStyle({ currentTarget: { dataset: { layout: "grid" } } })
+  assert.equal(page.editorRead, null)
+  assert.ok(injected && injected.ops.some(op => op.attributes?.color === "#f4eee2"))
+})
+
+test("退出组件编辑器后迟到的删除失败不污染新状态", async () => {
+  const { session } = previewFixture()
+  const page = loadPage("widgets")
+  page.owner = page.pageSession = session
+  page.editStorage = { identity: session.identity, card: 10, usb: 0, generation: 1, version: 1, resetEpoch: 0 }
+  page.editRevision = "rev1"
+  page.setData({ kind: "memo", editing: "LF-memo-1.bin", busy: false })
+  let rejectRemove
+  let removeCalled
+  const removeStarted = new Promise(resolve => { removeCalled = resolve })
+  session.status = async () => ({
+    identity: session.identity, mounted: true, card_id: 10, usb_revision: 0,
+    storage_generation: 1, gallery_version: 1, factory_reset_epoch: 0,
+  })
+  session.widgets = async () => ({
+    widgets: [{ id: "LF-memo-1.bin", exists: true, revision: "rev1" }],
+  })
+  session.removeWidget = () => new Promise((_, reject) => {
+    rejectRemove = reject
+    removeCalled()
+  })
+  const pending = page.confirmCloseWidget("LF-memo-1.bin")
+  assert.equal(page.data.busy, true)
+  await removeStarted
+  page.cancelPending()
+  assert.equal(page.data.busy, false)
+  page.setData({ kind: "memo", editing: "LF-memo-2.bin", busy: true, error: "" })
+  rejectRemove(new Error("network fail"))
+  await pending
+  assert.equal(page.data.busy, true)
+  assert.equal(page.data.error, "")
+})
+
+test("A 板已有新建草稿时仍优先提示离线草稿并保留原有草稿", () => {
+  const { open, cache } = offlineMemoFixture()
+  const a = open("A")
+  a.updateMemo({ body: "first" })
+  a.back()
+  const offline = open()
+  offline.updateMemo({ body: "offline-new" })
+  offline.back()
+  assert.equal(cache.has("lf-draft:offline"), true)
+  const aAgain = open("A")
+  assert.equal(aAgain.data.body, "offline-new")
+  assert.equal(cache.has("lf-draft:offline"), false)
+  assert.equal(open("B").data.body, "")
+  aAgain.clearDraft()
+  assert.equal(open("A").data.body, "first")
+})
+
+test("天气定位、查询、忙碌或拔卡期间忽略保存地点", async () => {
+  const { session } = previewFixture()
+  const page = loadPage("widgets")
+  page.pageSession = session
+  let calls = 0
+  page.syncPlaylist = () => { calls += 1; return Promise.resolve() }
+  page.setData({
+    kind: "weather",
+    playlist: { weather: { enabled: false, hours: 12, minutes: 30 } },
+    selectedPlace: { city: "苏州", name: "姑苏区", latitude: 31.3, longitude: 120.6 },
+  })
+  for (const flag of [{ cardMissing: true }, { busy: true }, { locating: true }, { searchingCity: true }]) {
+    page.setData({ cardMissing: false, busy: false, locating: false, searchingCity: false, weatherError: "keep", ...flag })
+    await page.savePlace()
+    await page.updateWeather({ enabled: true })
+    assert.equal(calls, 0)
+    assert.equal(page.data.weatherError, "keep")
+  }
+})
+
+test("图库重命名结束时若已离页或拔卡不再预取缩略图", async () => {
+  const { session } = previewFixture()
+  const page = loadPage("gallery")
+  let prefetched = 0
+  page.prefetchThumbs = () => { prefetched += 1 }
+  page.loadedStorage = page.picturesVolume = { identity: session.identity, card: 10, usb: 0, generation: 1, version: 1, resetEpoch: 0 }
+  page.setData({
+    source: "sd",
+    selected: "a.bin",
+    pictures: [{ id: "a.bin", name: "a", revision: "r1", isWidget: false }],
+  })
+  session.renameFrame = async () => {
+    page.unmounted = true
+    throw new Error("boom")
+  }
+  await page.saveRename("b")
+  assert.equal(prefetched, 0)
+})
