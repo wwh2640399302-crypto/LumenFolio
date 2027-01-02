@@ -135,8 +135,8 @@
         <view class="error-banner">{{storageError}}</view>
         <button class="quiet" bindtap="detectStorage">重新读取 SD 卡</button>
       </view>
-      <view class="lock-reason" wx:elif="{{!busy && !photoNameError && (diskBusy || liveBusy || !picture || !sdMounted)}}">
-        {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : liveBusy ? '相框正在刷新画面或更新天气，请稍候' : checkingStorage ? '正在检查 SD 卡…' : !sdMounted ? '未检测到 SD 卡，请检查卡是否插好' : '请先选择一张照片'}}
+      <view class="lock-reason" wx:elif="{{!busy && !photoNameError && !diskBusy && !liveBusy && (!picture || !sdMounted)}}">
+        {{checkingStorage ? '正在检查 SD 卡…' : !sdMounted ? '未检测到 SD 卡，请检查卡是否插好' : '请先选择一张照片'}}
       </view>
       <view class="loading-bar-shell" wx:if="{{checkingStorage && !sdMounted && !diskBusy}}"><view class="loading-bar-track"><view class="loading-bar-fill"></view></view></view>
 

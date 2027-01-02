@@ -240,6 +240,8 @@ Page({
     this.pageSession = null
     this.playlistTicket = (this.playlistTicket || 0) + 1
     bumpWifiToken(this)
+    // 在途设置写入的回执可能在后台到达，返回时重新读取；普通切页保留已确认的模式。
+    if (this.data.usbBusy || this.data.wifiBusy) this.wifiSession = null
     const isResetting = Boolean(this.owner?.resetting || this.data.resetBusy)
     if (!isResetting) this.resetToken = (this.resetToken || 0) + 1
     if ((!isResetting && (this.data.resetMessage || this.data.resetError)) ||
@@ -254,11 +256,6 @@ Page({
         wifiError: "",
         wifiMessage: "",
         deviceInfo: [],
-        usbDiskMode: null,
-        usbDiskShort: "",
-        usbDiskDesc: "",
-        usbDiskState: "",
-        usbDiskStateLabel: "",
         usbDiskMessage: "",
         usbDiskError: "",
         usbBusy: false,

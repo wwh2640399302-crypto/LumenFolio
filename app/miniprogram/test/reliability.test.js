@@ -634,3 +634,146 @@ test("写卡回执到达即绑定文件，等待刷新时隐藏页面也沿用�
     widget.encode = original
   }
 })
+
+function previewFixture() {
+  const storage = new Map()
+  global.wx = {
+    getStorageSync: key => storage.get(key),
+    setStorageSync: (key, value) => storage.set(key, value),
+    showToast() {},
+  }
+  const session = {
+    identity: "A", link: { kind: "bluetooth" }, label: () => "A",
+    lastStatus: { identity: "A", mounted: true, card_id: 10, usb_revision: 1, storage_generation: 2 },
+    renameFrame: async () => ({ id: "new.bin", name: "new" }),
+  }
+  workspace.current = () => session
+  const page = loadPage("gallery")
+  page.previewRequest = 0
+  page.cachedSession = session
+  page.picturesVolume = { identity: "A", card: 10, usb: 1, generation: 2 }
+  page.data.pictures = [{ id: "old.bin", name: "old", revision: "v1", removable: true }]
+  const open = () => page.openPicture({ currentTarget: { dataset: { id: "old.bin" } } })
+  return { page, session, open, storage }
+}
+
+test("重命名失败后原预览仍能结束加载", async () => {
+  const { page, session, open } = previewFixture()
+  let finish
+  page.loadThumb = () => new Promise(resolve => { finish = resolve })
+  const pending = open()
+  session.renameFrame = async () => { throw new Error("名称重复") }
+  await page.saveRename("new.bin")
+  finish("old.bmp")
+  await pending
+  assert.equal(page.data.preview, "old.bmp")
+  assert.equal(page.data.previewLoading, false)
+  assert.ok(page.data.error)
+})
+
+test("改名复用已加载的图片并按新文件名保存缓存", async () => {
+  const { page, open, storage } = previewFixture()
+  page.loadThumb = async () => "old.bmp"
+  await open()
+  await page.saveRename("new.bin")
+  assert.equal(page.data.selected, "new.bin")
+  assert.equal(page.data.preview, "old.bmp")
+  assert.match(storage.get("lumenfolio-thumb-cache-v1")[0].key, /new\.bin/)
+  page.holdPreview("")
+})
+
+test("预览尚未完成时改名，旧请求回包不会覆盖新图", async () => {
+  const { page, open } = previewFixture()
+  let finish
+  page.loadThumb = (_, picture) => picture.id === "old.bin"
+    ? new Promise(resolve => { finish = resolve }) : Promise.resolve("new.bmp")
+  const pending = open()
+  await page.saveRename("new.bin")
+  finish("old.bmp")
+  await pending
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(page.data.preview, "new.bmp")
+  assert.equal(page.data.previewLoading, false)
+  page.holdPreview("")
+})
+
+test("离线缓存失效后移除坏图并提示重连", async () => {
+  const { page, session } = previewFixture()
+  const { thumbCacheKey } = require("../miniprogram/frame/gallery-cache")
+  workspace.current = () => null
+  page.cacheOwner = session
+  page.thumbCache = new Map([[thumbCacheKey(session, page.data.pictures[0]), "broken.bmp"]])
+  page.setData({ selected: "old.bin", snapshot: true, preview: "broken.bmp" })
+  await page.onPreviewError({ currentTarget: { dataset: { path: "broken.bmp" } } })
+  assert.equal(page.data.preview, "")
+  assert.equal(page.thumbCache.size, 0)
+  assert.match(page.data.previewError, /连接相框/)
+})
+
+test("拔卡中断预览后立即停止加载，忽略迟到结果", async () => {
+  const { page, session, open } = previewFixture()
+  let finish
+  page.loadThumb = () => new Promise(resolve => { finish = resolve })
+  const pending = open()
+  page.onFrameStatus(session, { mounted: false })
+  finish("old.bmp")
+  await pending
+  assert.equal(page.data.previewLoading, false)
+  assert.equal(page.data.preview, "")
+  assert.ok(page.data.previewError)
+})
+
+test("已完成的上传和待核对的回执仅在原相框原卡显示", async () => {
+  for (const next of ["device", "card", "disconnect"]) {
+    const { session } = previewFixture()
+    wx.createOffscreenCanvas = () => ({})
+    const page = loadPage("compose")
+    page.onLoad()
+    page.onFrameStatus(session, session.lastStatus)
+    page.data.picture = "one.jpg"
+    page.retryFrame = { key: ["A", "bluetooth", page.previewKey(), page.data.algorithm].join("|"), frame: new Uint8Array(2) }
+    session.uploadFrame = async () => {
+      if (next === "card") throw Object.assign(new Error("回执中断"), { saved: true })
+      return "画面已送达面板"
+    }
+    await page.upload()
+    page.onFrameStatus(session, { ...session.lastStatus, display_state: "busy" })
+    page.onFrameStatus(session, { ...session.lastStatus, display_state: "idle", display_result: "ok" })
+    assert.equal(page.data.percent, 100)
+    assert.equal(page.data.checkGallery, true)
+    const owner = next === "device" ? { ...session, identity: "B" } : next === "card" ? session : null
+    page.onFrameStatus(owner, owner && { ...owner.lastStatus, card_id: next === "card" ? 11 : 10 })
+    assert.equal(page.data.checkGallery, false)
+    assert.equal(page.data.progress, "")
+    assert.equal(page.data.percent, -1)
+    assert.equal(page.data.picture, "one.jpg")
+  }
+})
+
+test("换图成功后清除旧名称和校验提示，取消选择保留原输入", () => {
+  previewFixture()
+  const page = loadPage("compose")
+  page.editPhotoName({ detail: { value: "bad/name" } })
+  wx.chooseMedia = () => {}
+  page.choosePicture()
+  assert.ok(page.data.photoNameError)
+  wx.chooseMedia = options => options.success({ tempFiles: [{ tempFilePath: "new.jpg" }] })
+  wx.getImageInfo = options => options.success({ width: 1200, height: 1600 })
+  page.choosePicture()
+  assert.equal(page.data.photoName, "")
+  assert.equal(page.data.photoNameError, "")
+})
+
+test("设置切页后保留同一相框已确认的移动磁盘模式", () => {
+  const { session } = previewFixture()
+  const page = loadPage("firmware")
+  page.owner = page.pageSession = page.wifiSession = session
+  page.syncPlaylist = () => {}
+  page.applyWifi({ usb_disk: 1, usb_state: "idle" })
+  page.onHide()
+  page.bindSession(session)
+  assert.equal(page.data.usbDiskMode, 1)
+  assert.equal(page.data.usbDiskShort, "移动磁盘")
+  page.bindSession(null)
+  assert.equal(page.data.usbDiskMode, null)
+})

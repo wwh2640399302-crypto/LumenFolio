@@ -101,7 +101,7 @@
           <view wx:elif="{{previewError}}" class="preview-placeholder">
             <view class="line-icon icon-close"></view>
             <view class="preview-placeholder-text">{{previewError}}</view>
-            <button wx:if="{{previewCanRetry}}" class="pill-action mint" catchtap="retrySelectedPreview" disabled="{{connBusy}}">{{connBusy ? '正在重连…' : '重连并加载'}}</button>
+            <button wx:if="{{previewCanRetry}}" class="pill-action mint" catchtap="retrySelectedPreview" disabled="{{connBusy}}">{{connBusy ? '正在重连…' : connected ? '重新加载' : '重连并加载'}}</button>
           </view>
           <view wx:else class="preview-placeholder">
             <view class="line-icon icon-crop"></view>

@@ -125,6 +125,9 @@ Page({
     if (this.data.connected !== Boolean(session) || this.data.label !== label) {
       this.setData({ connected: Boolean(session), label })
     }
+    // 上传结束后结果仍属于原会话和存储卡，包括回执不确定时的图库入口。
+    if (this.displayOwner && (this.displayOwner !== session || status?.mounted === false ||
+        this.displayGuard !== frameVolumeGuard(storageSnapshot(status)))) this.clearResult()
     if (!session) {
       this.storageSession = null
       this.storageRead = null
@@ -143,8 +146,6 @@ Page({
     } else if (changed || wasLocked) {
       this.detectStorage()
     }
-    if (this.waitingDisplay && (this.displayOwner !== session ||
-        this.displayGuard !== frameVolumeGuard(storageSnapshot(status)))) this.clearResult()
     if (this.waitingDisplay && status?.display_state === "busy") this.seenBusy = true
     if (this.waitingDisplay && this.seenBusy && status?.display_state === "idle") {
       this.waitingDisplay = false
@@ -198,6 +199,7 @@ Page({
     this.retryFrame = null
     this.waitingDisplay = false
     this.displayOwner = null
+    this.displayGuard = ""
     if (this.data.progress || this.data.error || this.data.checkGallery) {
       this.setData({ progress: "", percent: -1, error: "", checkGallery: false })
     }
@@ -240,7 +242,7 @@ Page({
             this.previewCache = null
             this.preview = null
             this.setData(
-              { picture: file.tempFilePath, previewMode: false, previewing: false, error: "", progress: "", percent: -1 },
+              { picture: file.tempFilePath, photoName: "", photoNameError: "", previewMode: false, previewing: false, error: "", progress: "", percent: -1 },
               () => this.paint()
             )
           },
@@ -490,6 +492,8 @@ Page({
       guard, aborted: false, cancel: null, sent: false,
       accepted: () => current() && this.setData({ canCancel: false, progress: "相框已接收，正在准备刷新…" }),
     }
+    this.waitingDisplay = false
+    this.displayOwner = null
     this.uploadSignal = signal
     this.setData({ busy: true, error: "", canCancel: true, checkGallery: false, progress: "正在采样 1200×1600…", percent: 0 })
     try {
@@ -539,8 +543,6 @@ Page({
         ? "照片已保存，屏幕刷新约需 35 秒。期间闪烁属于正常现象。"
         : message
       this.retryFrame = null
-      this.displayOwner = session
-      this.displayGuard = guard
       this.waitingDisplay = true
       this.seenBusy = this.data.liveBusy
       if (session.onStatusHint) session.onStatusHint()
@@ -567,7 +569,10 @@ Page({
       if (this.uploadSignal === signal) {
         const stale = !current()
         this.uploadSignal = null
-        if (stale) {
+        if (!stale) {
+          this.displayOwner = session
+          this.displayGuard = guard
+        } else {
           this.clearResult()
           this.setData({ error: signal.sent ? "连接或存储已变化，请核对原相框图库。" : "连接或存储已变化，请重新确认后上传。" })
         }

@@ -127,6 +127,11 @@ Page({
       this.cancelPrefetch()
       this.cancelThumb()
       this.cancelDrag()
+      if (this.renameRequest) this.renameRequest.stale = true
+      if (this.data.previewLoading) {
+        this.previewRequest += 1
+        this.setData({ previewLoading: false, previewError: "存储暂不可用，请恢复后重新查看", previewCanRetry: false })
+      }
       this.setData({
         snapshot: true, renameOpen: false, sd: "", sdMounted: false,
         orderBusy: false, dragPressedIndex: -1, draggingIndex: -1,
@@ -134,6 +139,7 @@ Page({
       return
     }
     if (volumeChanged) {
+      if (this.renameRequest) this.renameRequest.stale = true
       this.loadedStorage = null
       this.loadedSession = null
       this.picturesVolume = null
@@ -443,6 +449,8 @@ Page({
           }
           if (this.data.previewLoading) break
         }
+        // 当前展开项由前台请求负责，后台预取不能再次触发相同的失败重试。
+        if (item.id === this.data.selected) continue
         const key = thumbCacheKey(session, item)
         if (this.thumbCache && this.thumbCache.has(key)) continue
         if (this.prefetchFull || this.thumbCache?.size >= MAX_THUMB_CACHE) continue
@@ -546,6 +554,7 @@ Page({
   },
 
   onHide() {
+    if (this.renameRequest) this.renameRequest.stale = true
     this.cancelDrag()
     const keepPreview = Boolean(this.previewingImage && this.data.selected && this.data.preview)
     this.previewingImage = false
@@ -584,7 +593,7 @@ Page({
     if (!this.thumbCache) this.thumbCache = loadThumbIndex()
     const prefix = `${sessionScope(workspace.current())}::${id}::`
     removeCachedThumbs((key) => key.startsWith(prefix), this.thumbCache)
-    this.holdPreview("")
+    this.thumbCacheVersion = getCacheVersion()
   },
 
   clearThumbCache() {
@@ -970,7 +979,8 @@ Page({
     const id = event.currentTarget.dataset.id
     const picture = this.data.pictures.find((item) => item.id === id)
     if (!picture) return
-    const request = ++this.previewRequest
+    this.previewRequest = (this.previewRequest || 0) + 1
+    const request = this.previewRequest
     if (this.data.selected === id) {
       this.holdPreview("")
       this.setData({ selected: "", preview: "", previewLoading: false, previewError: "", rule: null, error: "" })
@@ -1015,7 +1025,11 @@ Page({
       if (!current()) return
       const signal = { id, aborted: false }
       const path = cached() || await this.fetchThumb(session, picture, signal)
-      if (!current() || !path) return
+      if (!current()) return
+      if (!path) {
+        this.setData({ previewLoading: false, previewError: "预览加载中断，请重试", previewCanRetry: true })
+        return
+      }
       this.holdPreview(path)
       this.setData({ preview: path, previewLoading: false, previewCanRetry: false })
     } catch (error) {
@@ -1060,13 +1074,24 @@ Page({
     const session = workspace.current()
     const id = this.data.selected
     const picture = this.data.pictures.find((item) => item.id === id)
-    if (!session || !picture) return
-    const key = thumbCacheKey(session, picture)
-    if (this.thumbCache && this.thumbCache.has(key)) {
-      const broken = this.thumbCache.get(key)
-      if (broken === failedPath) {
-        removeCachedThumbs((k) => k === key, this.thumbCache, failedPath)
-      }
+    if (!picture || !failedPath) return
+    const owner = session || this.cacheOwner
+    const key = owner && thumbCacheKey(owner, picture)
+    const cached = key && this.thumbCache?.get(key)
+    this.holdPreview("")
+    if (cached === failedPath) {
+      removeCachedThumbs(k => k === key, this.thumbCache, failedPath)
+      if (this.thumbCache.get(key) === failedPath) this.thumbCache.delete(key)
+    }
+    if (!session || this.data.snapshot || this.data.diskBusy || this.data.cardMissing) {
+      const canReconnect = !session && connector.getState?.().hasHistory
+      this.setData({
+        preview: "", previewLoading: false, previewCanRetry: Boolean(canReconnect),
+        previewError: session ? "本地预览已失效，请恢复存储后刷新图库" : "本地预览已失效，请连接相框后重新加载",
+      })
+      return
+    }
+    if (cached) {
       if (this.previewRetried) {
         this.setData({ preview: "", previewLoading: false, previewError: "预览图片渲染失败" })
         return
@@ -1083,7 +1108,11 @@ Page({
         if (this.previewRequest !== request || this.pageHidden || session !== workspace.current()) return
         const signal = { id, aborted: false }
         const path = this.thumbCache.get(key) || await this.fetchThumb(session, picture, signal)
-        if (this.previewRequest === request && !this.pageHidden && session === workspace.current() && path) {
+        if (this.previewRequest === request && !this.pageHidden && session === workspace.current()) {
+          if (!path) {
+            this.setData({ previewLoading: false, previewError: "预览加载中断，请重试", previewCanRetry: true })
+            return
+          }
           this.holdPreview(path)
           this.setData({ preview: path, previewLoading: false })
         }
@@ -1182,16 +1211,20 @@ Page({
     const picture = this.data.pictures.find((item) => item.id === this.data.selected)
     if (!session || !picture || picture.isWidget || this.data.busy || this.data.orderBusy || this.data.renameBusy) return
     // 预览在切页时失效，写卡请求仍须独立释放操作锁。
-    const request = ++this.previewRequest
+    const request = { stale: false }
     this.renameRequest = request
+    const current = () => this.renameRequest === request && !request.stale &&
+      !this.pageHidden && session === workspace.current()
+    let reloadId = ""
     this.setData({ busy: true, orderBusy: true, error: "", renameBusy: true })
     const guard = frameTargetGuard(this.picturesVolume || this.loadedStorage, picture)
     try {
       const result = await session.renameFrame(this.data.source, picture.id, name, guard)
-      if (this.previewRequest !== request || session !== workspace.current()) return
-      this.clearPictureCache(picture.id)
-      this.hydrateThumbCache()
-      this.cancelPrefetch(result.id)
+      if (!current()) return
+      // 改名失败时原预览仍可完成；成功后才作废旧文件的在途读取。
+      this.previewRequest += 1
+      this.cancelThumb()
+      this.cancelPrefetch()
       const pictures = this.data.pictures.map((item) => {
         if (item.id !== picture.id) return item
         return present({
@@ -1202,13 +1235,19 @@ Page({
           minutes: item.minutes,
         }, this.data.source)
       })
+      const renamed = pictures.find(item => item.id === result.id)
       const stillSelected = this.data.selected === picture.id
+      if (stillSelected && this.data.preview) {
+        this.saveThumbCache(thumbCacheKey(session, renamed), this.data.preview)
+      } else if (stillSelected) {
+        reloadId = result.id
+      }
+      if (result.id !== picture.id) this.clearPictureCache(picture.id)
       this.setData({
         pictures,
         selected: stillSelected ? result.id : this.data.selected,
-        rule: stillSelected ? realRule(pictures.find((item) => item.id === result.id)) : this.data.rule,
-        preview: stillSelected ? "" : this.data.preview,
-        previewLoading: false,
+        rule: stillSelected ? realRule(renamed) : this.data.rule,
+        previewLoading: Boolean(reloadId),
         previewError: "",
         renameOpen: false,
         renameValue: "",
@@ -1217,17 +1256,20 @@ Page({
       this.loadedStorage = null
       saveGallery(session, this.data)
       wx.showToast({ title: "已重命名", icon: "none" })
-      this.prefetchThumbs()
     } catch (error) {
-      if (this.previewRequest === request) {
+      if (current()) {
         this.setData({ error: userMessage(error, "重命名失败，请检查名称和相框连接后重试。") })
       }
     } finally {
       if (this.renameRequest === request) {
         this.renameRequest = null
         this.setData({ busy: !!this.refreshPending, orderBusy: false, renameBusy: false })
-        if (this.previewRequest !== request && !this.pageHidden && session === workspace.current()) {
-          this.queueRefresh(session)
+        if (request.stale) {
+          if (!this.pageHidden && session === workspace.current() && !this.unmounted) this.queueRefresh(session)
+        } else if (reloadId && this.data.selected === reloadId) {
+          this.retryOpenById(reloadId)
+        } else {
+          this.prefetchThumbs()
         }
       }
     }
