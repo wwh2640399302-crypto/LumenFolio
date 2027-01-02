@@ -94,7 +94,7 @@
 
 ### 随小程序发布固件
 
-1. 在 [release.json](../../main/release.json) 中填写三段数字版本、递增的构建号、硬件型号和更新说明，`name` 以 `-release` 或 `-dev` 结尾。小程序使用 `-Rel` / `-Dev` 显示。仅在项目和硬件匹配、镜像不同、目标 `build` 大于当前整数构建号且分区足够时推送。相同版本号也按构建号比较。
+1. 在 [release.json](../../main/release.json) 中填写三段数字版本、递增的构建号、硬件型号和更新说明，`name` 正式打包必须以 `-release` 结尾（自测可用 `-dev`）。小程序界面显示为「稳定版」/「开发版」（不再使用 `-Rel` / `-Dev`）。发布进度与升级推送统一按硬件型号、镜像不同、目标 `build` 大于当前整数构建号且分区足够判定；相同版本号也按构建号比较。
 2. 在 ESP-IDF 环境的仓库根目录运行 `python app/miniprogram/scripts/package-firmware.py --build`。脚本构建 Release，用 scripts/ota-public.pem 验证发布签名并校验应用镜像、芯片型号和摘要，生成主包清单与 `ota-a`、`ota-b` 两个数据分包。常规开发构建与发布分开，避免调试镜像替换内置固件。
 3. 运行 `python app/miniprogram/scripts/package-firmware.py --check` 复核本机构建产物，再运行 `node --test app/miniprogram/test/*.test.js`。一起提交清单和两个分包。微信开发者工具导入后检查分包大小，发布小程序即可分发更新。
 4. 主包按需异步加载两个 JS 模块，拼接 Base64 并解压 zlib，校验完整 SHA-256 和镜像标识。上传前记录相框身份和备用分区。重启后核对原机的运行槽、启动槽、硬件型号、项目、版本、镜像标识和内置包构建号，仅在 `pending_verify` 阶段且启动和显示自检通过时确认。蓝牙主控借用 Wi-Fi 升级后若两次查询无响应，可改由原蓝牙连接核对与确认。确认回执丢失时继续查询，读到 `idle` 且 `pending_verify=false` 才报告成功。60 秒未确认由相框执行回退。

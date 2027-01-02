@@ -504,30 +504,30 @@
   pointer-events: none;
 }
 .rear-light.led-white-slow {
-  background: #ffffff;
-  animation: ledBreath 2.2s ease-in-out infinite;
+  background: #191d23;
+  animation: ledWhiteSlow 1.2s ease-in-out infinite;
 }
-.rear-light.led-white-slow .rear-light-halo { background: rgba(255, 255, 255, 0.85); animation: ledHaloBreath 2.2s ease-in-out infinite; }
+.rear-light.led-white-slow .rear-light-halo { background: rgba(255, 255, 255, 0.85); animation: ledHaloBreath 1.2s ease-in-out infinite; }
 .rear-light.led-white-double {
-  background: #ffffff;
-  animation: ledDouble 2s ease-in-out infinite;
+  background: #191d23;
+  animation: ledWhiteDouble 1.8s ease-in-out infinite;
 }
-.rear-light.led-white-double .rear-light-halo { background: rgba(255, 255, 255, 0.85); animation: ledDouble 2s ease-in-out infinite; }
+.rear-light.led-white-double .rear-light-halo { background: rgba(255, 255, 255, 0.85); animation: ledDoubleHalo 1.8s ease-in-out infinite; }
 .rear-light.led-yellow {
-  background: #ffcb33;
-  animation: ledBreath 1.8s ease-in-out infinite;
+  background: #191d23;
+  animation: ledYellowSlow 1.2s ease-in-out infinite;
 }
-.rear-light.led-yellow .rear-light-halo { background: rgba(255, 203, 51, 0.7); animation: ledHaloBreath 1.8s ease-in-out infinite; }
+.rear-light.led-yellow .rear-light-halo { background: rgba(255, 203, 51, 0.8); animation: ledHaloBreath 1.2s ease-in-out infinite; }
 .rear-light.led-blue {
-  background: #5394ec;
-  animation: ledFast 0.72s ease-in-out infinite;
+  background: #191d23;
+  animation: ledBlueFast 0.32s ease-in-out infinite;
 }
-.rear-light.led-blue .rear-light-halo { background: rgba(83, 148, 236, 0.75); animation: ledFast 0.72s ease-in-out infinite; }
+.rear-light.led-blue .rear-light-halo { background: rgba(83, 148, 236, 0.8); animation: ledHaloFast 0.32s ease-in-out infinite; }
 .rear-light.led-cyan {
-  background: #44dbde;
-  animation: ledFast 0.72s ease-in-out infinite;
+  background: #191d23;
+  animation: ledCyanFast 0.32s ease-in-out infinite;
 }
-.rear-light.led-cyan .rear-light-halo { background: rgba(68, 219, 222, 0.75); animation: ledFast 0.72s ease-in-out infinite; }
+.rear-light.led-cyan .rear-light-halo { background: rgba(68, 219, 222, 0.8); animation: ledHaloFast 0.32s ease-in-out infinite; }
 .rear-light.led-violet {
   background: #b88bee;
   box-shadow: 0 0 10rpx 3rpx rgba(184, 139, 238, 0.8);
@@ -539,15 +539,19 @@
 }
 .rear-light.led-battery .rear-light-halo { background: linear-gradient(135deg, rgba(232, 93, 86, 0.5), rgba(255, 203, 51, 0.45), rgba(82, 196, 130, 0.5)); opacity: 0.85; }
 .rear-light.led-red {
-  background: #e85d56;
-  animation: ledAlarm 0.42s ease-in-out infinite;
+  background: #191d23;
+  animation: ledRedFast 0.32s ease-in-out infinite;
 }
-.rear-light.led-red .rear-light-halo { background: rgba(232, 93, 86, 0.8); animation: ledAlarm 0.42s ease-in-out infinite; }
-@keyframes ledBreath { 0%, 100% { filter: brightness(0.65); } 50% { filter: brightness(1.15); box-shadow: 0 0 12rpx 4rpx rgba(255, 255, 255, 0.75); } }
-@keyframes ledHaloBreath { 0%, 100% { opacity: 0.1; transform: scale(0.9); } 50% { opacity: 0.85; transform: scale(1.45); } }
-@keyframes ledDouble { 0%, 100% { opacity: 0.35; } 12% { opacity: 1; } 24% { opacity: 0.35; } 38% { opacity: 1; } 52% { opacity: 0.35; } }
-@keyframes ledFast { 0%, 100% { opacity: 0.3; transform: scale(0.95); } 50% { opacity: 1; transform: scale(1.08); } }
-@keyframes ledAlarm { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
+.rear-light.led-red .rear-light-halo { background: rgba(232, 93, 86, 0.85); animation: ledHaloFast 0.32s ease-in-out infinite; }
+@keyframes ledWhiteSlow { 0%, 100% { background: #191d23; box-shadow: none; } 50% { background: #ffffff; box-shadow: 0 0 12rpx 4rpx rgba(255, 255, 255, 0.8); } }
+@keyframes ledYellowSlow { 0%, 100% { background: #191d23; box-shadow: none; } 50% { background: #ffcb33; box-shadow: 0 0 12rpx 4rpx rgba(255, 203, 51, 0.8); } }
+@keyframes ledBlueFast { 0%, 100% { background: #191d23; box-shadow: none; } 50% { background: #5394ec; box-shadow: 0 0 10rpx 3rpx rgba(83, 148, 236, 0.8); } }
+@keyframes ledCyanFast { 0%, 100% { background: #191d23; box-shadow: none; } 50% { background: #44dbde; box-shadow: 0 0 10rpx 3rpx rgba(68, 219, 222, 0.8); } }
+@keyframes ledRedFast { 0%, 100% { background: #191d23; box-shadow: none; } 50% { background: #e85d56; box-shadow: 0 0 10rpx 3rpx rgba(232, 93, 86, 0.85); } }
+@keyframes ledWhiteDouble { 0%, 13.3%, 26.7%, 100% { background: #191d23; box-shadow: none; } 5.6%, 7.8%, 18.9%, 21.1% { background: #ffffff; box-shadow: 0 0 12rpx 4rpx rgba(255, 255, 255, 0.8); } }
+@keyframes ledHaloBreath { 0%, 100% { opacity: 0; transform: scale(0.9); } 50% { opacity: 0.85; transform: scale(1.4); } }
+@keyframes ledHaloFast { 0%, 100% { opacity: 0; transform: scale(0.9); } 50% { opacity: 0.85; transform: scale(1.15); } }
+@keyframes ledDoubleHalo { 0%, 13.3%, 26.7%, 100% { opacity: 0; transform: scale(0.9); } 5.6%, 7.8%, 18.9%, 21.1% { opacity: 0.85; transform: scale(1.25); } }
 .stage-overlay {
   position: absolute;
   top: 0;

@@ -7,7 +7,7 @@
 - [ ] `README.md` 当前版本号已同步。
 - [ ] `miniprogram/pages/firmware/index.js` 设置页页脚 `footerText`（`Rev 0.x.x`）已同步。
 - [ ] `project.config.json`、`app.json` 无临时调试配置。
-- [ ] 固件 `main/release.json` 的 `name` 使用 `-release` / `-dev` 后缀（界面由 `shortReleaseName()` 显示为 `-Rel` / `-Dev`），`build` 单调递增。
+- [ ] 固件 `main/release.json` 的 `name` 正式打包必须使用 `-release` 后缀（界面由 `shortReleaseName()` 显示为「稳定版」，开发自测用 `-dev` 显示为「开发版」）；发布进度与升级判定统一以 `build` 单调递增为准。
 - [ ] 本次未改固件时，确认内置固件清单与 `ota-a` / `ota-b` 仍来自同一构建。
 - [ ] 本次改固件或 `main/release.json` 时，先运行 `python app/miniprogram/scripts/package-firmware.py --build`（或重编签名 `build/release` 后直接运行该脚本），再运行 `--check`。
 

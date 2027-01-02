@@ -6,7 +6,10 @@ const { sha256 } = require("./sha256")
 function shortReleaseName(name, version = "") {
   const raw = String(name || version || "").trim()
   if (!raw) return ""
-  return raw.replace(/-release$/i, "-Rel").replace(/-rel$/i, "-Rel").replace(/-dev$/i, "-Dev")
+  return raw
+    .replace(/-release$/i, " 稳定版")
+    .replace(/-rel$/i, " 稳定版")
+    .replace(/-dev$/i, " 开发版")
 }
 
 function currentVersionLabel(status, target = release) {
@@ -14,12 +17,12 @@ function currentVersionLabel(status, target = release) {
   if (!version) return ""
   if (/-rel(?:ease)?$/i.test(version) || /-dev$/i.test(version)) return shortReleaseName(version)
   const channel = String(status?.release_channel || status?.channel || "").toLowerCase()
-  if (channel === "release" || channel === "rel") return `${version}-Rel`
-  if (channel === "dev") return `${version}-Dev`
+  if (channel === "release" || channel === "rel") return `${version} 稳定版`
+  if (channel === "dev") return `${version} 开发版`
   if (status?.image_id && target?.imageId && status.image_id === target.imageId) {
     return shortReleaseName(target.name, version)
   }
-  return `${version}-Dev`
+  return `${version} 开发版`
 }
 
 /** 只按硬件型号和 build 号判断是否推送内置固件。 */

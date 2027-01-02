@@ -23,12 +23,12 @@ test("升级提示按硬件型号和 build 号比较；同构建、新构建和�
   ]) assert.equal(available(patch), false)
   assert.equal(updateInfo({ ...older, build: 3010 }, target).label, "已是最新版本")
   assert.equal(updateInfo({ ...older, build: 3011 }, target).label, "相框版本高于内置版本")
-  assert.equal(shortReleaseName("0.6.1-release"), "0.6.1-Rel")
-  assert.equal(shortReleaseName("0.6.2-dev"), "0.6.2-Dev")
-  assert.equal(currentVersionLabel({ version: "0.6.1", image_id: "new" }, { name: "0.6.1-release", imageId: "new" }), "0.6.1-Rel")
-  assert.equal(currentVersionLabel({ version: "0.6.8", image_id: "old" }, { name: "0.6.1-release", imageId: "new" }), "0.6.8-Dev")
-  assert.equal(currentVersionLabel({ version: "0.6.2", channel: "release", image_id: "x" }, target), "0.6.2-Rel")
-  assert.equal(updateInfo(older, { ...target, name: "0.3.10-release" }).label, "发现新版本 0.3.10-Rel")
+  assert.equal(shortReleaseName("0.6.1-release"), "0.6.1 稳定版")
+  assert.equal(shortReleaseName("0.6.2-dev"), "0.6.2 开发版")
+  assert.equal(currentVersionLabel({ version: "0.6.1", image_id: "new" }, { name: "0.6.1-release", imageId: "new" }), "0.6.1 稳定版")
+  assert.equal(currentVersionLabel({ version: "0.6.8", image_id: "old" }, { name: "0.6.1-release", imageId: "new" }), "0.6.8 开发版")
+  assert.equal(currentVersionLabel({ version: "0.6.2", channel: "release", image_id: "x" }, target), "0.6.2 稳定版")
+  assert.equal(updateInfo(older, { ...target, name: "0.3.10-release" }).label, "发现新版本 0.3.10 稳定版")
 })
 
 test("完整镜像 SHA-256 覆盖尾块边界", () => {
