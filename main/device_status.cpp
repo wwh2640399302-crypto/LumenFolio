@@ -131,7 +131,7 @@ int deviceStatusJson(char *buf, size_t size)
 
     // 先各自成段再拼：任何一段写不下就整段丢掉，绝不能让 JSON 断在半截。
     // 身份不依赖采样，读不到基 MAC 时整段省略，旧客户端当作没有这个字段。
-    char identity[104] = {};
+    char identity[140] = {};
     char device_name[256] = {};
     char battery[128] = {};
     char env[96] = {};
@@ -140,8 +140,11 @@ int deviceStatusJson(char *buf, size_t size)
     int identity_len = 0;
     int device_name_len = 0;
     if (s_identity[0] != '\0') {
-        identity_len = snprintf(identity, sizeof(identity), "\"id\":\"%s\",\"hardware\":\"" LUMEN_HARDWARE
-                                "\",\"build\":" LUMEN_BUILD_TEXT, s_identity);
+        identity_len = snprintf(identity, sizeof(identity),
+                                "\"id\":\"%s\",\"hardware\":\"" LUMEN_HARDWARE
+                                "\",\"build\":" LUMEN_BUILD_TEXT
+                                ",\"release_channel\":\"" LUMEN_RELEASE_CHANNEL "\"",
+                                s_identity);
         if (identity_len < 0 || static_cast<size_t>(identity_len) >= sizeof(identity)) {
             identity_len = 0;
         }

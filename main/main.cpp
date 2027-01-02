@@ -347,14 +347,19 @@ extern "C" bool otaConfirmBlocked(void)
     return s_going_to_sleep.load() || app_storage_maintenance_active() || app_factory_reset_in_progress();
 }
 
+extern "C" bool ota_low_power_blocked(void)
+{
+    return !external_power() && (power::current() != power::Level::normal ||
+                                 s_low_confirm_pending.load());
+}
+
 extern "C" bool storage_write_locked_for_ota()
 {
     // OTA 在状态锁内复核；显示任务持存储锁读取 OTA 状态，反向只能尝试加锁。
     std::unique_lock lock(s_storage_mutex, std::try_to_lock);
     return !lock || s_going_to_sleep || s_display_state == display_state::busy ||
            app_storage_maintenance_active() || app_factory_reset_in_progress() ||
-           (!external_power() && (power::current() != power::Level::normal ||
-                                  s_low_confirm_pending.load()));
+           ota_low_power_blocked();
 }
 
 bool ota_writing()
@@ -3105,6 +3110,7 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(esp_netif_init());
     board_wifi_suspend_lwip_timers();
     ESP_ERROR_CHECK(esp_event_loop_create_default());
+    otaServiceSetLowPowerCheck(ota_low_power_blocked);
     otaServiceSetMaintenanceCheck(storage_write_locked_for_ota);
     otaServiceSetAuthorize(app_authorize_request);
     ESP_ERROR_CHECK(otaServiceStart());

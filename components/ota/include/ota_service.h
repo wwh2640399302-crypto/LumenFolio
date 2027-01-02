@@ -108,6 +108,14 @@ void otaServiceSetTransferLight(otaTransferLight_t light);
 void otaServiceSetMaintenanceCheck(bool (*check)(void));
 
 /**
+ * @brief 注册 OTA 写入前的低电准入检查。
+ *
+ * 回调在 HTTP 任务同步执行。返回 true 时 POST /ota 返回明确的电量不足 409 提示，
+ * 不影响已重启待确认镜像的 /ota/confirm。
+ */
+void otaServiceSetLowPowerCheck(bool (*check)(void));
+
+/**
  * @brief 在 OTA 的 HTTP 服务上再挂一个路由。
  *
  * 设备只有这一个 HTTP 服务，屏幕控制之类的小接口挂在同一端口上，不必再开一个。

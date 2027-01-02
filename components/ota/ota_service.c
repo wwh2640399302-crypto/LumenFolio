@@ -29,6 +29,8 @@ static otaStatusExtra_t statusExtraProvider;
 static otaTransferLight_t transferLight;
 /** 存储维护互斥检查，未注册时为 NULL。 */
 static bool (*maintenanceCheck)(void);
+/** 低电准入检查，未注册时为 NULL。 */
+static bool (*lowPowerCheck)(void);
 
 /** @brief 确认接口专用的轻量互斥检查（默认不拦截，可由应用层覆盖）。 */
 __attribute__((weak)) bool otaConfirmBlocked(void)
@@ -152,6 +154,8 @@ static esp_err_t upload(httpd_req_t *request)
     if (httpd_req_get_hdr_value_str(request, "Content-Type", type, sizeof(type)) != ESP_OK ||
         strcmp(type, "application/octet-stream") != 0)
         return failRequest(request, "415 Unsupported Media Type", "Send a raw application .bin.");
+    if (lowPowerCheck != NULL && lowPowerCheck())
+        return failRequest(request, "409 Conflict", "Battery is too low for OTA; connect external power.");
     if (maintenanceCheck != NULL && maintenanceCheck())
         return failRequest(request, "409 Conflict", "Storage maintenance is in progress.");
     esp_err_t error = otaUpdateBegin(request->content_len);
@@ -338,6 +342,10 @@ void otaServiceSetMaintenanceCheck(bool (*check)(void))
 {
     maintenanceCheck = check;
     otaUpdateSetBlockedCheck(check);
+}
+void otaServiceSetLowPowerCheck(bool (*check)(void))
+{
+    lowPowerCheck = check;
 }
 esp_err_t otaServiceRegisterHandler(const httpd_uri_t *uri)
 {
