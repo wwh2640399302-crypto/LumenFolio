@@ -938,7 +938,7 @@ class FrameSession {
   /** 组件源数据和字形与 EPD1 一起提交，服务端按稳定 id 原位更新。 */
   async saveWidget(frame, id, progress, signal) {
     return this.withTransferChannel(async (channel) => {
-      await channel.syncClock()
+      await channel.syncClock().catch(() => {})
       try {
         return await channel.sendFrame(frame, "sd", id, progress, true, { signal })
       } catch (error) {

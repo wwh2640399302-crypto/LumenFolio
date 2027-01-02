@@ -886,3 +886,17 @@ test("图库重命名结束时若已离页或拔卡不再预取缩略图", async
   await page.saveRename("b")
   assert.equal(prefetched, 0)
 })
+
+test("saveWidget 校时瞬态失败不阻断保存组件", async () => {
+  const session = new FrameSession({ kind: "bluetooth", async request() {
+    return { status: 200, body: Buffer.from("{}") }
+  } })
+  let saved = false
+  session.withTransferChannel = async fn => fn({
+    syncClock: async () => { throw new Error("clock timeout") },
+    sendFrame: async () => { saved = true; return { queued: true, id: 1 } },
+  })
+  const result = await session.saveWidget(new ArrayBuffer(8), "LF-memo-1.bin")
+  assert.equal(saved, true)
+  assert.equal(result.id, 1)
+})
