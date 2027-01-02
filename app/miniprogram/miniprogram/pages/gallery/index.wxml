@@ -17,7 +17,7 @@
   </view>
 
   <block wx:if="{{connected || snapshot}}">
-  <view wx:if="{{snapshot && !diskBusy && !busy}}" class="row-between">
+  <view wx:if="{{snapshot && pictures.length && !diskBusy && !busy}}" class="row-between">
     <view class="muted">{{connected ? '正在显示上次同步的内容' : '上次同步 · ' + snapshotTime}}</view>
     <button wx:if="{{!connected}}" class="pill-action mint" bindtap="reconnectInPlace" disabled="{{connBusy}}">{{connBusy ? '重连中…' : (hasHistory ? '立即重连' : '连接相框')}}</button>
   </view>
@@ -25,14 +25,14 @@
     <view class="check-circle solid"><view class="line-icon sm icon-sd"></view></view>
     <view class="task-content">
       <view class="task-meta">SD 存储卡</view>
-      <view class="storage-usage">{{snapshot ? '本地预览' : (sd || (error ? '读取失败' : '同步中…'))}}</view>
+      <view class="storage-usage">{{diskBusy ? '电脑占用' : cardMissing ? '未检测到 SD 卡' : snapshot && pictures.length ? '本地预览' : sd || (error ? '读取失败' : '同步中…')}}</view>
     </view>
     <button wx:if="{{connected}}" aria-label="刷新图库" class="icon-circle-btn" bindtap="reload" disabled="{{busy || orderBusy || diskBusy || cardMissing}}">
       <view class="line-icon sm icon-refresh"></view>
     </button>
   </view>
 
-  <view class="section-head">
+  <view class="section-head" wx:if="{{pictures.length || (!cardMissing && !diskBusy)}}">
     <view class="section-title" wx:if="{{!pictures.length && (busy || (connected && !snapshot && !sd && !error))}}">相框画面 · 正在读取…</view>
     <view class="section-title" wx:elif="{{!pictures.length && !sd}}">相框画面</view>
     <view class="section-title" wx:else>画面 · {{orderBusy && !renameBusy ? '正在保存顺序…' : ((next ? '已加载 ' : '共 ') + pictures.length + ' 项')}}</view>
@@ -77,7 +77,7 @@
           catchtouchstart="onDragTouchStart"
           catchtouchmove="onDragTouchMove"
           catchtouchend="onDragTouchEnd"
-          catchtouchcancel="onDragTouchEnd"
+          catchtouchcancel="cancelDrag"
         >
           <view class="drag-bars">
             <view class="drag-bar"></view>
@@ -157,7 +157,7 @@
     </view>
   </view>
 
-  <view class="panel-card empty-card" wx:if="{{!pictures.length && !busy && !error && sd}}">
+  <view class="panel-card empty-card" wx:if="{{!pictures.length && !busy && !error && sd && !cardMissing && !diskBusy}}">
     <view class="line-icon icon-crop"></view>
     <view class="heading">{{sdMounted ? '这里还没有图片' : '未检测到 SD 卡'}}</view>
     <view class="muted">{{sdMounted ? '从手机相册选择照片，预览后发送到相框。' : '请检查相框的 SD 卡，然后刷新图库。'}}</view>

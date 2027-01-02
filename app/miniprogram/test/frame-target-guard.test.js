@@ -243,3 +243,47 @@ test("图库跨板切换会话时取消拖动并阻止按新板列表提交排�
   await page.onDragTouchEnd()
   assert.equal(orderCalls.length, 0)
 })
+
+test("系统取消、切页、拔卡和 USB 接管均撤销拖动，迟到的松手不提交排序", async () => {
+  installRuntime()
+  let writes = 0
+  const session = { identity: "A", playlist() { writes++ } }
+  for (const reason of ["cancel", "hide", "remove", "usb"]) {
+    const page = loadGalleryPage(session)
+    page.cachedSession = session
+    page.setData = patch => Object.assign(page.data, patch)
+    page.data.pictures = [
+      { id: "a.bin", dragStyle: "transform: translateY(80px);" },
+      { id: "b.bin", dragStyle: "transform: translateY(-80px);" },
+    ]
+    page.dragActive = true
+    page.dragFrom = page.data.draggingIndex = 0
+    page.dragTo = 1
+    if (reason === "cancel") page.cancelDrag()
+    else if (reason === "hide") page.onHide()
+    else {
+      page.data.diskBusy = reason === "usb"
+      page.onFrameStatus(session, { mounted: reason !== "remove" })
+    }
+    await page.onDragTouchEnd()
+    assert.equal(writes, 0, reason)
+    assert.equal(page.data.draggingIndex, -1)
+    assert.deepEqual(page.data.pictures.map(item => item.id), ["a.bin", "b.bin"])
+    assert.ok(page.data.pictures.every(item => !item.dragStyle))
+  }
+})
+
+test("切页清理长按计时器并忽略迟到的长按事件", () => {
+  installRuntime()
+  const page = loadGalleryPage({})
+  page.setData = patch => Object.assign(page.data, patch)
+  page.data.pictures = [{ id: "a.bin" }, { id: "b.bin" }]
+  const event = { currentTarget: { dataset: { index: 0 } }, touches: [{ clientX: 15, clientY: 12 }] }
+  page.onDragTouchStart(event)
+  assert.ok(page.dragHoldTimer)
+  page.onHide()
+  assert.equal(page.dragHoldTimer, null)
+  page.startDrag(event)
+  assert.equal(page.data.dragPressedIndex, -1)
+  assert.equal(page.dragActive, false)
+})

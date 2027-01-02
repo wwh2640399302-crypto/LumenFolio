@@ -34,9 +34,7 @@
       <view class="task-content"><view class="task-meta">{{item.label}} · {{item.rule ? (item.rule.enabled ? item.rule.label : '已关闭轮播') : '已保存'}}</view><view class="task-title dyn-font {{songReady ? 'dyn-ready' : ''}}">{{item.title}}</view></view>
     </button>
     <button wx:if="{{connected && !itemsReady && !itemsLoading && !diskBusy && !cardMissing}}" class="quiet" bindtap="loadItems">重新读取组件</button>
-    <view class="lock-reason" wx:if="{{busy || diskBusy}}">
-      {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : '正在同步组件，请稍候'}}
-    </view>
+    <view class="lock-reason" wx:if="{{busy && !diskBusy && !cardMissing}}">正在同步组件，请稍候</view>
     <button class="primary" wx:if="{{connected}}" bindtap="goGallery">到图库调整轮播</button>
   </block>
   <block wx:elif="{{kind === 'weather'}}">
@@ -51,8 +49,8 @@
         <view class="row"><view class="line-icon sm icon-weather"></view><view class="heading">天气</view></view>
         <switch color="#249970" checked="{{playlist.weather.configured && playlist.weather.credential_configured && playlist.weather.enabled}}" disabled="{{diskBusy || playlistBusy || busy || !playlist.weather.configured || !playlist.weather.credential_configured}}" bindchange="toggleWeather" />
       </view>
-      <view class="lock-reason" wx:if="{{!editingPlace && !weatherBusy && (diskBusy || playlistBusy || busy)}}">
-        {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : playlistBusy ? '正在同步天气设置' : '相框正在执行其他任务'}}
+      <view class="lock-reason" wx:if="{{!editingPlace && !weatherBusy && !diskBusy && (playlistBusy || busy)}}">
+        {{playlistBusy ? '正在同步天气设置' : '相框正在执行其他任务'}}
       </view>
       <view class="muted" wx:if="{{!playlist.weather.credential_configured}}">尚未启用天气服务，请先完成服务配置。</view>
       <view class="lock-reason" wx:elif="{{!playlist.weather.location_configured}}">请先设置城市，保存后即可显示天气。</view>
@@ -84,8 +82,8 @@
         </view>
       </block>
       <block wx:if="{{editingPlace}}">
-        <view class="lock-reason" wx:if="{{diskBusy || playlistBusy || busy}}">
-          {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : playlistBusy ? '正在同步天气设置' : '相框正在执行其他任务'}}
+        <view class="lock-reason" wx:if="{{!diskBusy && (playlistBusy || busy)}}">
+          {{playlistBusy ? '正在同步天气设置' : '相框正在执行其他任务'}}
         </view>
         <view class="field-group">
           <view class="field-label">城市名称</view>
@@ -130,8 +128,8 @@
         <view class="task-content"><view class="task-meta">{{playlist.weather.status}}</view><view class="task-title">{{weatherBusy ? '相框正在处理' : '立即更新并显示'}}</view></view>
         <view class="task-pill">天气</view>
       </button>
-      <view class="lock-reason" wx:if="{{weatherVisible && (diskBusy || cardMissing || liveBusy || weatherBusy || busy || playlistBusy || editingPlace)}}">
-        {{diskBusy || cardMissing || liveBusy ? liveActivity : editingPlace ? '请先保存位置或取消编辑' : weatherBusy ? '正在更新天气' : '正在同步设置'}}
+      <view class="lock-reason" wx:if="{{weatherVisible && !diskBusy && !cardMissing && !liveBusy && (weatherBusy || busy || playlistBusy || editingPlace)}}">
+        {{editingPlace ? '请先保存位置或取消编辑' : weatherBusy ? '正在更新天气' : '正在同步设置'}}
       </view>
     </view>
   </block>
@@ -144,8 +142,8 @@
           <switch color="#249970" checked="{{editingRule.enabled}}" disabled="{{diskBusy || playlistBusy || busy}}" bindchange="toggleWidgetRule" />
         </view>
       </view>
-      <view class="lock-reason" wx:if="{{editingRule && (diskBusy || playlistBusy || busy)}}">
-        {{diskBusy ? '电脑正在管理 SD 卡，请先在电脑上安全弹出' : playlistBusy ? '正在同步轮播设置' : '相框正在执行其他任务'}}
+      <view class="lock-reason" wx:if="{{editingRule && !diskBusy && (playlistBusy || busy)}}">
+        {{playlistBusy ? '正在同步轮播设置' : '相框正在执行其他任务'}}
       </view>
       <view class="muted">相框每月自动翻页。</view>
       <view class="field-group" wx:if="{{editingRule && !cardMissing}}">
@@ -175,8 +173,8 @@
       <button wx:if="{{connected}}" class="primary" bindtap="save" disabled="{{diskBusy || cardMissing || liveBusy || busy || fontLoading || playlistBusy || !previewReady}}">
         {{busy ? '正在同步…' : editingRule && !editingRule.enabled ? '保存修改' : editing ? '更新并显示' : '保存到相框并显示'}}
       </button>
-      <view class="lock-reason" wx:if="{{connected && !busy && !previewError && (diskBusy || cardMissing || liveBusy || playlistBusy || !previewReady)}}">
-        {{diskBusy || cardMissing || liveBusy ? liveActivity : playlistBusy ? '正在同步轮播设置' : '正在生成预览…'}}
+      <view class="lock-reason" wx:if="{{connected && !busy && !previewError && !diskBusy && !cardMissing && !liveBusy && (playlistBusy || !previewReady)}}">
+        {{playlistBusy ? '正在同步轮播设置' : '正在生成预览…'}}
       </view>
     </view>
   </block>
@@ -271,8 +269,8 @@
       <button wx:if="{{connected}}" class="primary" bindtap="save" disabled="{{diskBusy || cardMissing || liveBusy || busy || fontLoading || playlistBusy || !previewReady}}">
         {{busy ? '正在同步…' : editingRule && !editingRule.enabled ? '保存修改' : editing ? '更新并显示' : '保存到相框并显示'}}
       </button>
-      <view class="lock-reason" wx:if="{{connected && !busy && !previewError && (diskBusy || cardMissing || liveBusy || playlistBusy || !previewReady)}}">
-        {{diskBusy || cardMissing || liveBusy ? liveActivity : playlistBusy ? '正在同步轮播设置' : '正在生成预览…'}}
+      <view class="lock-reason" wx:if="{{connected && !busy && !previewError && !diskBusy && !cardMissing && !liveBusy && (playlistBusy || !previewReady)}}">
+        {{playlistBusy ? '正在同步轮播设置' : '正在生成预览…'}}
       </view>
       <button class="danger-btn" wx:if="{{connected && editing && !template && kind !== 'weather' && kind !== 'calendar'}}" bindtap="closeWidget" disabled="{{diskBusy || cardMissing || liveBusy || busy || playlistBusy}}">从相框移除</button>
     </view>

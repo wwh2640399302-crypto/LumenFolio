@@ -126,7 +126,7 @@ Page({
       this.orderRequest = (this.orderRequest || 0) + 1
       this.cancelPrefetch()
       this.cancelThumb()
-      this.resetDragState()
+      this.cancelDrag()
       this.setData({
         snapshot: true, renameOpen: false, sd: "", sdMounted: false,
         orderBusy: false, dragPressedIndex: -1, draggingIndex: -1,
@@ -546,6 +546,7 @@ Page({
   },
 
   onHide() {
+    this.cancelDrag()
     const keepPreview = Boolean(this.previewingImage && this.data.selected && this.data.preview)
     this.previewingImage = false
     this.resumingPreview = keepPreview
@@ -570,7 +571,6 @@ Page({
 
   onUnload() {
     this.onHide()
-    this.resetDragState()
     this.holdPreview("")
   },
 
@@ -622,7 +622,18 @@ Page({
 
   noop() {},
 
+  cancelDrag() {
+    const active = this.dragActive
+    const pressed = this.data.dragPressedIndex !== -1
+    this.resetDragState()
+    if (!active && !pressed) return
+    const patch = { dragPressedIndex: -1, draggingIndex: -1 }
+    if (active) patch.pictures = this.data.pictures.map(item => ({ ...item, dragStyle: "" }))
+    this.setData(patch)
+  },
+
   resetDragState() {
+    this.dragTicket = (this.dragTicket || 0) + 1
     clearTimeout(this.dragHoldTimer)
     this.dragHoldTimer = null
     this.dragActive = false
@@ -636,6 +647,7 @@ Page({
   },
 
   onDragTouchStart(event) {
+    if (this.pageHidden || this.dragActive) return
     if (this.data.snapshot || this.data.busy || this.data.orderBusy || this.savingRule || this.data.pictures.length < 2) return
     const index = Number(event.currentTarget.dataset.index)
     const touch = event.touches && event.touches[0]
@@ -653,11 +665,12 @@ Page({
   },
 
   startDrag(event) {
+    const index = Number(event.currentTarget.dataset.index)
+    if (this.pageHidden || this.dragActive || this.dragTouchIndex !== index) return
     if (this.data.snapshot || this.data.busy || this.data.orderBusy || this.savingRule) {
       if (!this.data.snapshot) wx.showToast({ title: "正在处理，请稍候", icon: "none" })
       return
     }
-    const index = Number(event.currentTarget.dataset.index)
     const touch = (event.touches && event.touches[0]) || (event.changedTouches && event.changedTouches[0])
     if (touch) {
       this.dragStartX = touch.clientX
@@ -668,12 +681,14 @@ Page({
   },
 
   activateDrag(index) {
-    if (this.data.pictures[index]?.enabled === false || this.data.next) return
+    if (this.pageHidden || this.data.pictures[index]?.enabled === false || this.data.next) return
     if (this.dragActive || this.data.snapshot || this.data.busy || this.data.orderBusy ||
         this.savingRule || this.data.pictures.length < 2) return
     if (!Number.isInteger(index) || index < 0 || index >= this.data.pictures.length) return
     clearTimeout(this.dragHoldTimer)
     this.dragHoldTimer = null
+    this.dragTicket = (this.dragTicket || 0) + 1
+    const ticket = this.dragTicket
     this.dragActive = true
     this.dragFrom = index
     this.dragTo = index
@@ -682,12 +697,12 @@ Page({
     if (wx.vibrateShort) wx.vibrateShort({ type: "light" })
 
     const collapse = this.data.selected ? { selected: "", preview: "", previewLoading: false, previewError: "", rule: null } : {}
-    this.setData({ ...collapse, dragPressedIndex: -1, draggingIndex: index, error: "" }, () => this.measureDragStep())
+    this.setData({ ...collapse, dragPressedIndex: -1, draggingIndex: index, error: "" }, () => this.measureDragStep(ticket))
   },
 
-  measureDragStep() {
+  measureDragStep(ticket) {
     wx.createSelectorQuery().in(this).selectAll(".gallery-item").boundingClientRect((rects) => {
-      if (!this.dragActive || !rects || rects.length === 0) return
+      if (ticket !== this.dragTicket || !this.dragActive || !rects || rects.length === 0) return
       if (rects.length >= 2) {
         this.dragStepPx = Math.max(40, rects[1].top - rects[0].top)
       } else {
@@ -745,10 +760,10 @@ Page({
   },
 
   async onDragTouchEnd() {
-    const hadPressed = this.data.dragPressedIndex !== -1
-    if (!this.dragActive) {
-      this.resetDragState()
-      if (hadPressed) this.setData({ dragPressedIndex: -1 })
+    const session = workspace.current()
+    if (!this.dragActive || this.pageHidden || this.data.snapshot || this.data.diskBusy ||
+        this.data.cardMissing || !session || (this.cachedSession && session !== this.cachedSession)) {
+      this.cancelDrag()
       return
     }
     const from = this.dragFrom
@@ -765,11 +780,6 @@ Page({
     next.splice(to, 0, moved)
     this.setData({ dragPressedIndex: -1, draggingIndex: -1, pictures: next, orderBusy: true, error: "" })
 
-    const session = workspace.current()
-    if (!session || (this.cachedSession && session !== this.cachedSession)) {
-      this.setData({ orderBusy: false })
-      return
-    }
     const orderRequest = (this.orderRequest = (this.orderRequest || 0) + 1)
     const volume = this.picturesVolume || this.loadedStorage
     const guard = frameVolumeGuard(volume)
