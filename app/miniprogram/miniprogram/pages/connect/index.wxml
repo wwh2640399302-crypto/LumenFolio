@@ -187,7 +187,7 @@
         <view class="guide-extras {{guideTab === 'lights' ? 'show-lights' : ''}}">
           <view class="guide-notes" wx:if="{{guideTab === 'keys'}}">
             <view wx:if="{{afterReset}}" class="notice-banner">请先在手机系统蓝牙中忽略旧相框，再重新配对。</view>
-            <view wx:else class="guide-text">灯暗首按亮电量灯 5 秒，无操作熄灭；5 秒内再短按重刷，长按 2 秒配对。</view>
+            <view wx:else class="guide-text">灯暗首按亮电量灯 5 秒，5 秒内再操作；已亮灯可直接短按重刷或长按 2 秒配对。</view>
           </view>
           <view class="guide-notes" wx:elif="{{guideTab === 'photos'}}">
             <view class="guide-text">取景选图 → 裁剪 → 六色预览 → 发送</view>

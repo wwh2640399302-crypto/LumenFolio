@@ -35,14 +35,14 @@ const COVER_PATTERNS = [
 ]
 const COVER_OPTIONS = [...COVER_COLORS, ...COVER_PATTERNS]
 const GUIDE_LIGHTS = [
-  { id: "white-slow", lamp: "white", short: "白色慢闪", title: "白色慢闪 · 等待配对", desc: "灯暗时先按重刷键亮电量灯，5 秒内再长按 2 秒配对（60 秒可发现）；连上蓝牙/Wi-Fi 时轻亮一次。" },
+  { id: "white-slow", lamp: "white", short: "白色慢闪", title: "白色慢闪 · 等待配对", desc: "灯暗时先按重刷键亮电量灯，5 秒内再长按 2 秒配对（60 秒可发现）；充电等灯已亮时直接长按 2 秒，连上蓝牙/Wi-Fi 轻亮一次。" },
   { id: "white-double", lamp: "white", short: "白色双闪", title: "白色双闪 · 连接被占用", desc: "已连着其他手机时再按重刷键触发，先断开原手机蓝牙即可换机。" },
-  { id: "yellow", lamp: "yellow", short: "黄色慢闪", title: "黄色慢闪 · 刷屏中", desc: "刷新电子纸（约 35 秒），结束时绿灯闪一次；刷屏中再按键或无图时黄灯短闪。" },
+  { id: "yellow", lamp: "yellow", short: "黄色慢闪", title: "黄色慢闪 · 刷屏中", desc: "刷新电子纸（约 35 秒），结束或重挂 TF 卡成功时绿灯闪一次；刷屏中再按键或无图时黄灯短闪。" },
   { id: "blue", lamp: "blue", short: "蓝色快闪", title: "蓝色快闪 · 蓝牙传输", desc: "正在通过蓝牙收发照片、缩略图或升级固件，请保持手机靠近。" },
-  { id: "cyan", lamp: "cyan", short: "青色快闪", title: "青色快闪 · Wi-Fi 传输", desc: "正在通过局域网收发照片、缩略图或升级固件，速度更快。" },
+  { id: "cyan", lamp: "cyan", short: "青色快闪", title: "青色快闪 · Wi-Fi 传输", desc: "正在通过局域网收发照片、缩略图、更新天气或升级固件，速度更快。" },
   { id: "violet", lamp: "violet", short: "紫色常亮", title: "紫色常亮 · 移动磁盘", desc: "连接电脑作 U 盘使用，读写 SD 卡时紫灯会快闪，安全弹出后恢复。" },
-  { id: "battery", lamp: "battery", short: "电量色常亮", title: "电量色常亮 · 充电与电量", desc: "充电红→黄→绿常亮；充满后绿灯常亮间歇暗一下（拔线清除）。灯暗首按重刷键亮 5 秒。" },
-  { id: "red", lamp: "red", short: "红色快闪", title: "红色快闪 · 异常与超时", desc: "面板、读图或拔卡等报错会快闪；联网/天气超时或低电唤醒则轻闪一次。" },
+  { id: "battery", lamp: "battery", short: "电量色常亮", title: "电量色常亮 · 充电与电量", desc: "充电红→黄→绿常亮；充满后绿灯常亮间歇暗一下（拔线清除）。灯暗首按亮 5 秒，已亮灯可直接操作。" },
+  { id: "red", lamp: "red", short: "红色快闪", title: "红色快闪 · 异常与超时", desc: "面板、读图或拔卡等报错快闪 10 次；联网/天气超时、配对窗开启失败或低电唤醒轻闪一次。" },
 ]
 
 function targetLabel(value) {
