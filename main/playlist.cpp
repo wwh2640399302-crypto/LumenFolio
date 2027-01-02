@@ -205,6 +205,11 @@ bool weather_has_user_data_locked()
     return weather_location_valid(options);
 }
 
+bool weather_ready_locked()
+{
+    return weather_snapshot_ready && weather_has_user_data_locked() && weather_configured();
+}
+
 bool weather_manageable_locked()
 {
     return board_sd_is_component_frame(kWeatherFile) && weather_has_user_data_locked();
@@ -225,7 +230,7 @@ bool component_visible_locked(const char *name)
     if (lumenfolio::storage::same_name(name, kWeatherFile)) {
         PhotoRule weather{};
         if (explicit_rule_locked(name, weather) && weather.daily_minute >= 0) {
-            return weather_snapshot_ready && weather_has_user_data_locked() && weather_configured();
+            return weather_ready_locked();
         }
         return weather_visible_locked();
     }
@@ -1896,12 +1901,14 @@ esp_err_t playlist_browse_page(const char *after, int limit, board_sd_frame_page
 
 bool playlist_can_display(const char *name, bool manual)
 {
-    if (manual && name && widget_filename_kind(name) != WidgetKind::none &&
-        !lumenfolio::storage::same_name(name, kWeatherFile)) {
-        std::lock_guard lock(config_lock);
-        return component_manageable_locked(name) && widget_has_user_data_locked(name);
+    if (!manual || !name) return playlist_frame_visible(name);
+    std::lock_guard lock(config_lock);
+    if (lumenfolio::storage::same_name(name, kWeatherFile)) {
+        // 手动更新沿用天气插播的就绪条件，轮播开关只决定自动播放。
+        return weather_ready_locked() && board_sd_is_component_frame(name);
     }
-    return playlist_frame_visible(name);
+    if (widget_filename_kind(name) == WidgetKind::none) return component_visible_locked(name);
+    return component_manageable_locked(name) && widget_has_user_data_locked(name);
 }
 
 bool playlist_frame_visible(const char *name)

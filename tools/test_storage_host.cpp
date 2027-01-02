@@ -1838,6 +1838,21 @@ void test_large_playlist()
     check(playlist_frame_at(128, path, sizeof(path)) == ESP_OK, "last index is accessible");
 }
 
+void test_manual_weather()
+{
+    Fixture fixture;
+    write_bytes(test_path("weather.bin"), photo_frame());
+    write_playlist(R"({"enabled":true,"minutes":30,"photos":{"weather.bin":{"enabled":false,"minutes":15}},"weather":{"enabled":false,"minutes":15,"hours":12,"latitude":31.23,"longitude":121.47,"location_configured":true}})");
+    load_playlist();
+    check(!playlist_can_display("weather.bin", true), "manual weather requires credentials");
+    hostNvsPutBlob("qweather", "jwt", "test", 4);
+    check(playlist_can_display("weather.bin", true), "manual weather ignores disabled carousel");
+    check(!playlist_can_display("weather.bin", false), "manual weather leaves automatic display disabled");
+    write_playlist(R"({"enabled":true,"minutes":30,"photos":{},"weather":{"enabled":false,"minutes":15,"hours":12,"location_configured":false}})");
+    load_playlist();
+    check(!playlist_can_display("weather.bin", true), "manual weather requires confirmed location");
+}
+
 void test_weather_interval()
 {
     Fixture fixture;
@@ -2605,6 +2620,7 @@ int main(int argc, char **argv)
          test_factory_reset_screen_marker_and_power_boundary},
         {"city_slots", test_city_slots},
         {"large_playlist", test_large_playlist},
+        {"manual_weather", test_manual_weather},
         {"weather_interval", test_weather_interval},
         {"display_coalescing", test_display_coalescing},
         {"daily_display_overlap", test_daily_display_overlap},

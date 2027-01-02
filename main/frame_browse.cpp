@@ -1678,6 +1678,9 @@ esp_err_t handle_frame_display(httpd_req_t *request)
     if (!playlist_frame_manageable(id)) {
         return httpd_resp_send_err(request, HTTPD_404_NOT_FOUND, "画面不存在或仍是空模板");
     }
+    if (!playlist_can_display(id, true)) {
+        return send_text(request, "409 Conflict", "画面未就绪，请检查组件内容或天气配置\n");
+    }
     size_t bytes;
     const esp_err_t err = board_sd_browse_open(id, bytes);
     if (err == ESP_OK) board_sd_browse_close();
